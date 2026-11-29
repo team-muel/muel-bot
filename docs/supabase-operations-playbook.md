@@ -110,17 +110,19 @@ remains disabled during that interval. Do not restore the job before step 2.
 
 For a guarded AI scheduler rollout, complete steps 2–3 above before continuing.
 
-First inspect pending state:
+Check the installed CLI version and confirm the intended hosted project before
+previewing pending migrations. The local Docker validation above still uses
+`db reset --local`.
 
-```powershell
-npx supabase db push --dry-run
-```
+| CLI | Hosted preview | Hosted apply (interactive) |
+| --- | --- | --- |
+| Repository CLI 2.108.0 | `npx supabase db push --linked --dry-run` | `npx supabase db push --linked` |
+| CLI 3.4.0 (local by default) | `npx supabase db push --remote=<ref> --dry-run` | `npx supabase db push --remote=<ref>` |
 
-If the dry run is clean, push normally:
-
-```powershell
-npx supabase db push
-```
+For v2, verify the linked project. For v3, replace `<ref>` with the intended
+project reference. Obtain separate approval for that project and the previewed
+migration list before applying. Unattended v3 applies also require confirmation
+(e.g. `--yes`) after approval.
 
 If dry run fails with `Remote migration versions not found in local migrations
 directory`, do not immediately repair remote history. This repo has had
