@@ -24,7 +24,7 @@ import {
   fetchYouTubeVideoMetadata,
   type YouTubeVideoMetadata,
 } from './youtubeMetadataClient.js';
-import { buildVideoItemInput, claimYouTubeDelivery, upsertYouTubeItem } from './youtubeItemStore.js';
+import { buildVideoItemInput, claimYouTubeDelivery, createYouTubeDeliveryRecorder, upsertYouTubeItem } from './youtubeItemStore.js';
 import { postOverflowInline, postOverflowToThread } from './rendering/discordDelivery.js';
 import { safeBreakIndex } from './rendering/discordText.js';
 import { renewYouTubeWebSubSubscriptions } from './youtubeWebSub.js';
@@ -72,6 +72,7 @@ let lastTickStatus: 'idle' | 'success' | 'error' | 'restricted' = 'idle';
 let lastTickMessage: string | null = null;
 let lastTickChecked = 0;
 let lastTickSent = 0;
+let lastTickFailed = 0;
 
 const formatUnknownError = (error: unknown): string => {
   if (error instanceof Error) {
@@ -272,7 +273,7 @@ const fetchRecentVideos = async (channelId: string): Promise<LatestEntry[]> => {
   );
 
   if (!response.ok) {
-    return [];
+    throw new Error(`YouTube video feed returned HTTP ${response.status}`);
   }
 
   return parseYouTubeVideoFeed(await response.text());
@@ -375,11 +376,7 @@ const fetchLatestCommunityPost = async (
   row: SourceRow,
 ): Promise<{ latest: LatestEntry; channelId: string } | null> => {
   const channelId = await parseYouTubeChannelId(row.url);
-  if (!channelId) {
-    return null;
-  }
-
-  if (!config.youtubeCommunityEnabled) return null;
+  if (!channelId) throw new Error('YouTube community URL did not resolve to a channel');
   const post = await scrapeLatestCommunityPostByInnerTube(
     channelId,
     config.youtubeFetchTimeoutMs,
@@ -505,11 +502,11 @@ const updateRow = async (row: SourceRow, latest: LatestEntry): Promise<void> => 
   }
 };
 
-const updateRowNoLatest = async (row: SourceRow): Promise<void> => {
+const updateRowNoLatest = async (row: SourceRow, reason = 'no_item_observed'): Promise<void> => {
   const { error } = await getSupabaseClient()
     .from('sources')
     .update({
-      last_check_status: 'no_latest',
+      last_check_status: reason,
       last_check_error: null,
       last_check_at: new Date().toISOString(),
     })
@@ -522,7 +519,7 @@ const updateRowNoLatest = async (row: SourceRow): Promise<void> => {
 const updateRowError = async (row: SourceRow, error: unknown): Promise<void> => {
   const message = formatUnknownError(error);
   const orphanedDestination = isOrphanedDiscordDestination(error);
-  await getSupabaseClient()
+  const { error: writeError } = await getSupabaseClient()
     .from('sources')
     .update({
       is_active: orphanedDestination ? false : row.is_active,
@@ -533,14 +530,12 @@ const updateRowError = async (row: SourceRow, error: unknown): Promise<void> => 
       last_check_at: new Date().toISOString(),
     })
     .eq('id', row.id);
+  if (writeError) throw writeError;
 };
 
-const processVideoRow = async (client: Client, row: SourceRow): Promise<number> => {
+const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () => void): Promise<number> => {
   const channelId = await parseYouTubeChannelId(row.url);
-  if (!channelId) {
-    await updateRowNoLatest(row);
-    return 0;
-  }
+  if (!channelId) throw new Error('YouTube source URL did not resolve to a channel');
 
   const entries = await fetchRecentVideos(channelId);
   if (entries.length === 0) {
@@ -629,7 +624,17 @@ const processVideoRow = async (client: Client, row: SourceRow): Promise<number> 
           }]
         : undefined,
     }];
-    await channel.send(renderDiscordMessage(intent));
+    const delivery = createYouTubeDeliveryRecorder(getSupabaseClient(), { sourceId: row.id, youtubeId: latest.id });
+    let sentMessage: { id?: string };
+    try {
+      sentMessage = await channel.send(renderDiscordMessage(intent));
+      await delivery.record(sentMessage);
+      await delivery.complete();
+      onDelivered();
+    } catch (error) {
+      await delivery.uncertain(error).catch((checkpointError) => console.warn('[youtube] delivery needs reconciliation; checkpoint failed', checkpointError));
+      throw error;
+    }
 
     void insertWeaveNode({
       sourceKind: 'community_video',
@@ -639,6 +644,7 @@ const processVideoRow = async (client: Client, row: SourceRow): Promise<number> 
       body: videoMetadata?.description || latest.title,
       tags: [videoMetadata?.channelTitle ?? latest.author].filter(Boolean),
       sourceRef: {
+        discord_message_id: sentMessage.id,
         youtube_id: latest.id,
         channel_id: channelId,
         url: displayLink(latest),
@@ -663,7 +669,11 @@ const processVideoRow = async (client: Client, row: SourceRow): Promise<number> 
   return sent;
 };
 
-const processCommunityRow = async (client: Client, row: SourceRow): Promise<number> => {
+const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: () => void): Promise<number> => {
+  if (!config.youtubeCommunityEnabled) {
+    await updateRowNoLatest(row, 'disabled_community');
+    return 0;
+  }
   const fetched = await fetchLatestCommunityPost(row);
   if (!fetched) {
     await updateRowNoLatest(row);
@@ -697,21 +707,6 @@ const processCommunityRow = async (client: Client, row: SourceRow): Promise<numb
       images: latest.images ?? [],
     },
   });
-
-  // Idempotency gate: atomically claim this item BEFORE sending. If it was
-  // already delivered (crash-after-send, job retry, or a concurrent poller) the
-  // claim fails and we skip re-sending — this is the fix for duplicate posts.
-  // We still persist the cheap marker so the fast path skips it next tick.
-  const claimed = await claimYouTubeDelivery(getSupabaseClient(), {
-    sourceId: row.id,
-    youtubeId: latest.id,
-    kind: 'community_post',
-    channelId: row.channel_id,
-  });
-  if (!claimed) {
-    await updateRow(row, latest);
-    return 0;
-  }
 
   const { preview, overflow } = splitCommunityBody(latest.content);
 
@@ -774,7 +769,43 @@ const processCommunityRow = async (client: Client, row: SourceRow): Promise<numb
   const communityMessage = config.discordComponentsV2Mode === 'off'
     ? renderDiscordMessage(intent)
     : renderDiscordComponentsV2WithFallback(intent);
-  const sentMessage = await channel.send(communityMessage);
+  // Reserve immediately before external delivery. Only a verified complete
+  // delivery may advance this cursor; pending/uncertain claims fail closed.
+  const claimed = await claimYouTubeDelivery(getSupabaseClient(), {
+    sourceId: row.id,
+    youtubeId: latest.id,
+    kind: 'community_post',
+    channelId: row.channel_id,
+  });
+  if (!claimed) {
+    await updateRow(row, latest);
+    return 0;
+  }
+
+  const delivery = createYouTubeDeliveryRecorder(getSupabaseClient(), { sourceId: row.id, youtubeId: latest.id });
+  let sentMessage: Awaited<ReturnType<typeof channel.send>> & { id?: string };
+  try {
+    sentMessage = await channel.send(communityMessage);
+    await delivery.record(sentMessage);
+
+    if (overflow) {
+      // DMs have no threads; deliver the rest inline so nothing is lost. The
+      // thread path also falls back inline if Discord refuses the thread.
+      const threaded = channel.type === ChannelType.DM
+        ? false
+        : await postOverflowToThread(sentMessage, threadTitle('이어서 보기', latest), overflow, {
+            footer: displayLink(latest), onSent: delivery.record,
+          });
+      if (!threaded) {
+        await postOverflowInline(channel, overflow, { footer: displayLink(latest), onSent: delivery.record });
+      }
+    }
+    await delivery.complete();
+    onDelivered();
+  } catch (error) {
+    await delivery.uncertain(error).catch((checkpointError) => console.warn('[youtube] delivery needs reconciliation; checkpoint failed', checkpointError));
+    throw error;
+  }
 
   void insertWeaveNode({
     sourceKind: 'community_post',
@@ -784,24 +815,12 @@ const processCommunityRow = async (client: Client, row: SourceRow): Promise<numb
     body: latest.content || latest.title,
     tags: [latest.author].filter(Boolean),
     sourceRef: {
+      discord_message_id: sentMessage.id,
       youtube_id: latest.id,
       channel_id: channelId,
       url: displayLink(latest),
     },
   });
-
-  if (overflow) {
-    // DMs have no threads; deliver the rest inline so nothing is lost. The
-    // thread path also falls back inline if Discord refuses the thread.
-    const threaded = channel.type === ChannelType.DM
-      ? false
-      : await postOverflowToThread(sentMessage, threadTitle('이어서 보기', latest), overflow, {
-          footer: displayLink(latest),
-        });
-    if (!threaded) {
-      await postOverflowInline(channel, overflow, { footer: displayLink(latest) });
-    }
-  }
 
   if (latest.content) {
     cachePost({
@@ -819,11 +838,11 @@ const processCommunityRow = async (client: Client, row: SourceRow): Promise<numb
   return 1;
 };
 
-const processRow = async (client: Client, row: SourceRow): Promise<number> => {
+const processRow = async (client: Client, row: SourceRow, onDelivered: () => void): Promise<number> => {
   if (getMode(row) === 'videos') {
-    return processVideoRow(client, row);
+    return processVideoRow(client, row, onDelivered);
   }
-  return processCommunityRow(client, row);
+  return processCommunityRow(client, row, onDelivered);
 };
 
 export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
@@ -843,37 +862,54 @@ export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
   lastTickStartedAt = new Date().toISOString();
   lastTickStatus = 'idle';
   lastTickMessage = null;
+  lastTickChecked = 0;
+  lastTickSent = 0;
+  lastTickFailed = 0;
   try {
     const rows = await loadRows();
     recordSupabaseDataApiSuccess();
-    const sentByRow = await mapWithConcurrency(
+    let failed = 0;
+    let sent = 0;
+    let checked = 0;
+    let restriction: string | null = null;
+    await mapWithConcurrency(
       rows,
       config.youtubeMonitorConcurrency,
-      async (row): Promise<number> => {
+      async (row): Promise<void> => {
+        if (isSupabaseDataApiRestricted()) return;
+        checked += 1;
         try {
-          return await processRow(client, row);
+          await processRow(client, row, () => { sent += 1; });
         } catch (error) {
           // A Supabase 402 reached directly by the monitor must open the shared
           // circuit so readiness and other consumers see the restriction.
-          if (observeSupabaseDataApiError(error)) throw error;
+          failed += 1;
+          if (observeSupabaseDataApiError(error)) {
+            restriction = formatUnknownError(error);
+            // Drain already-started rows before releasing the tick guard. This
+            // preserves their receipts/counts and prevents overlapping ticks.
+            return;
+          }
           console.warn(`[youtube] row ${row.id} failed`, error);
           try {
             await updateRowError(row, error);
           } catch (statusError) {
+            if (observeSupabaseDataApiError(statusError)) restriction = formatUnknownError(statusError);
             console.warn(`[youtube] row ${row.id} error status update failed`, statusError);
           }
-          return 0;
+          return;
         }
       },
     );
-    const sent = sentByRow.reduce((total, count) => total + count, 0);
 
-    lastTickChecked = rows.length;
+    lastTickChecked = checked;
     lastTickSent = sent;
-    lastTickStatus = 'success';
-    lastTickMessage = `checked=${rows.length} sent=${sent}`;
+    lastTickFailed = failed;
+    lastTickStatus = restriction ? 'restricted' : failed > 0 ? 'error' : 'success';
+    lastTickMessage = `checked=${checked} sent=${sent} failed=${failed}`
+      + (restriction ? ` supabase_data_api_restricted: ${restriction}`.slice(0, 200) : '');
     if (sent > 0) {
-      console.log(`[youtube] tick checked=${rows.length} sent=${sent}`);
+      console.log(`[youtube] tick checked=${checked} sent=${sent} failed=${failed}`);
     }
   } catch (error) {
     const message = formatUnknownError(error);
@@ -975,6 +1011,7 @@ export const getYouTubeMonitorStatus = () => ({
   lastTickMessage,
   lastTickChecked,
   lastTickSent,
+  lastTickFailed,
   webSubEnabled: config.youtubeWebSubEnabled,
   webSubConfigured: Boolean(config.youtubeWebSubCallbackUrl),
   webSubRenewing: Boolean(webSubTimer),

@@ -24,10 +24,11 @@ export const backfillStatus: WorkerStatus = {
   lastError: null,
 };
 
-export const attachmentCopyStatus: WorkerStatus = {
+export const attachmentCopyStatus: WorkerStatus & { lastBatch: { attempted: number; copied: number; failed: number } | null } = {
   running: false,
   lastCompletedAt: null,
   lastError: null,
+  lastBatch: null,
 };
 
 export const embedReconcileStatus: WorkerStatus = {
@@ -588,7 +589,7 @@ const attachmentIdFromUrl = (url: URL): string | null => {
     : null;
 };
 
-const fetchAttachmentBody = async (
+export const fetchAttachmentBody = async (
   client: Client<true>,
   scope: { guildId: string; channelId: string },
   row: { message_id: string; discord_url: string; filename: string | null },
@@ -608,11 +609,20 @@ const fetchAttachmentBody = async (
   if (!channel || !channel.isTextBased() || !('messages' in channel)) {
     throw new Error(`cannot refresh attachment URL for non-message channel ${scope.channelId}`);
   }
-  const message = await (channel as GuildTextBasedChannel).messages.fetch(row.message_id);
+  if (!('guildId' in channel) || channel.guildId !== scope.guildId) {
+    throw new Error('attachment source channel is outside the archived guild');
+  }
+  // fetch(id) may return an old cached message with the same expired CDN URL.
+  // A refresh must reach Discord; do not replace the live client cache either.
+  const message = await (channel as GuildTextBasedChannel).messages.fetch({
+    message: row.message_id, force: true, cache: false,
+  });
   const attachmentId = attachmentIdFromUrl(initialUrl);
-  const refreshedAttachment = (attachmentId ? message.attachments.get(attachmentId) : null)
-    ?? [...message.attachments.values()].find((attachment) => attachment.name === row.filename)
-    ?? null;
+  const named = [...message.attachments.values()].filter((attachment) => attachment.name === row.filename);
+  // Never replace a deleted attachment with a different object of the same name.
+  const refreshedAttachment = attachmentId
+    ? message.attachments.get(attachmentId) ?? null
+    : named.length === 1 ? named[0] : null;
   if (!refreshedAttachment) {
     throw new Error('attachment no longer exists on the source Discord message');
   }
@@ -623,16 +633,18 @@ const fetchAttachmentBody = async (
   return response;
 };
 
-const copyAttachmentBatch = async (
+export const copyAttachmentBatch = async (
   client: Client<true>,
   store: ArchiveStore,
   objectClient: S3Client,
-): Promise<number> => {
+): Promise<{ attempted: number; copied: number; failed: number }> => {
   const rows = await store.listUncopiedAttachments();
+  let copied = 0;
+  let failed = 0;
   for (const row of rows) {
     try {
       const scope = await store.getAttachmentMessageScope(row.message_id);
-      if (!scope || scope.guildId !== store.guildId) continue;
+      if (!scope || scope.guildId !== store.guildId) throw new Error('attachment source message scope is unavailable or outside the archived guild');
       const response = await fetchAttachmentBody(client, scope, row);
       const body = Buffer.from(await response.arrayBuffer());
       const objectKey = `${scope.guildId}/${scope.channelId}/${row.message_id}/${row.id}-${safeFilename(row.filename, row.id)}`;
@@ -644,11 +656,16 @@ const copyAttachmentBatch = async (
         ContentLength: body.length,
       }));
       await store.markAttachmentCopied(row.id, objectKey);
+      copied += 1;
     } catch (error) {
+      failed += 1;
+      // Persist a bounded delay so a failed first page cannot starve later rows,
+      // including after a process restart. A failed checkpoint aborts the tick.
+      await store.markAttachmentCopyFailed(row.id, row.copy_attempts, errorMessage(error));
       console.warn('[archivist] attachment copy failed', { attachmentId: row.id, error: errorMessage(error) });
     }
   }
-  return rows.length;
+  return { attempted: rows.length, copied, failed };
 };
 
 export const startAttachmentCopyWorker = (client: Client<true>, store: ArchiveStore): void => {
@@ -662,9 +679,11 @@ export const startAttachmentCopyWorker = (client: Client<true>, store: ArchiveSt
 
   const tick = async () => {
     try {
-      await copyAttachmentBatch(client, store, objectClient);
+      const batch = await copyAttachmentBatch(client, store, objectClient);
+      attachmentCopyStatus.lastBatch = batch;
       attachmentCopyStatus.lastCompletedAt = new Date().toISOString();
-      attachmentCopyStatus.lastError = null;
+      attachmentCopyStatus.lastError = batch.failed > 0
+        ? `${batch.failed} attachment(s) failed; retries are scheduled.` : null;
     } catch (error) {
       attachmentCopyStatus.lastError = errorMessage(error);
       console.warn('[archivist] attachment worker tick failed', { error: attachmentCopyStatus.lastError });
