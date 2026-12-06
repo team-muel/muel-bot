@@ -11,6 +11,13 @@ import {
 import { config } from '../config.js';
 import { mapWithConcurrency } from '../utils/concurrency.js';
 import { ArchiveStore } from './store.js';
+import {
+  parseAttachmentCopyControl,
+  readAttachmentWithinBudget,
+  type AttachmentCanaryPlan,
+  type AttachmentCanaryResult,
+  type AttachmentCopyControl,
+} from './attachmentCopyControl.js';
 
 type WorkerStatus = {
   running: boolean;
@@ -24,11 +31,17 @@ export const backfillStatus: WorkerStatus = {
   lastError: null,
 };
 
-export const attachmentCopyStatus: WorkerStatus & { lastBatch: { attempted: number; copied: number; failed: number } | null } = {
+export const attachmentCopyStatus: WorkerStatus & {
+  mode: 'disabled' | 'canary' | 'continuous';
+  lastBatch: { attempted: number; copied: number; failed: number } | null;
+  lastCanary: AttachmentCanaryResult | null;
+} = {
   running: false,
+  mode: 'disabled',
   lastCompletedAt: null,
   lastError: null,
   lastBatch: null,
+  lastCanary: null,
 };
 
 export const embedReconcileStatus: WorkerStatus = {
@@ -568,12 +581,14 @@ const validateDiscordAttachmentUrl = (raw: string): URL => {
 const safeFilename = (name: string | null, id: number): string =>
   (name?.trim() || `attachment-${id}`).replace(/[\\/\0]/g, '_');
 
-const getObjectClient = (): S3Client | null => {
+const getObjectClient = (canary = false): S3Client | null => {
   if (!config.archiveObjectAccessKey || !config.archiveObjectSecretKey) return null;
   return new S3Client({
     ...(config.archiveObjectEndpoint ? { endpoint: config.archiveObjectEndpoint } : {}),
     region: config.archiveObjectRegion,
     forcePathStyle: config.archiveObjectForcePathStyle,
+    // A failed canary PUT is not automatically retried by the SDK.
+    ...(canary ? { maxAttempts: 1 } : {}),
     credentials: {
       accessKeyId: config.archiveObjectAccessKey,
       secretAccessKey: config.archiveObjectSecretKey,
@@ -593,9 +608,10 @@ export const fetchAttachmentBody = async (
   client: Client<true>,
   scope: { guildId: string; channelId: string },
   row: { message_id: string; discord_url: string; filename: string | null },
+  download = (url: URL): Promise<Response> => fetch(url, { signal: AbortSignal.timeout(60_000) }),
 ): Promise<Response> => {
   const initialUrl = validateDiscordAttachmentUrl(row.discord_url);
-  let response = await fetch(initialUrl, { signal: AbortSignal.timeout(60_000) });
+  let response = await download(initialUrl);
   if (response.ok) return response;
 
   // Discord attachment CDN URLs are signed and expire. If the stored URL is
@@ -628,7 +644,7 @@ export const fetchAttachmentBody = async (
   }
 
   const refreshedUrl = validateDiscordAttachmentUrl(refreshedAttachment.url);
-  response = await fetch(refreshedUrl, { signal: AbortSignal.timeout(60_000) });
+  response = await download(refreshedUrl);
   if (!response.ok) throw new Error(`Discord refreshed download returned HTTP ${response.status}`);
   return response;
 };
@@ -668,10 +684,101 @@ export const copyAttachmentBatch = async (
   return { attempted: rows.length, copied, failed };
 };
 
-export const startAttachmentCopyWorker = (client: Client<true>, store: ArchiveStore): void => {
-  const objectClient = getObjectClient();
-  if (!objectClient || attachmentCopyStatus.running) {
-    if (!objectClient) attachmentCopyStatus.lastError = 'Archive object storage credentials are not configured.';
+export const runAttachmentCanary = async (
+  client: Client<true>,
+  store: ArchiveStore,
+  objectClient: S3Client,
+  plan: AttachmentCanaryPlan,
+): Promise<AttachmentCanaryResult> => {
+  // Claim before querying/downloading any attachment. Duplicate or uncertain
+  // runs never resume, including after a crash or from another process.
+  if (!await store.claimAttachmentCanary(plan)) {
+    throw new Error(`Canary ${plan.runId} was already claimed; reconcile it before approving a new run ID.`);
+  }
+  const result: AttachmentCanaryResult = {
+    runId: plan.runId, attempted: 0, copied: 0, failed: 0,
+    bytesRead: 0, bytesUploaded: 0, skipped: [], error: null,
+  };
+  const budget = { maxBytes: plan.maxBytes, bytesRead: 0 };
+  try {
+    const rows = new Map((await store.listCanaryAttachments(plan.attachmentIds)).map(row => [row.id, row]));
+    for (const id of plan.attachmentIds) {
+      const row = rows.get(id);
+      let skip: string | null = null;
+      if (!row) skip = 'missing or already copied';
+      else if (row.size_bytes === null || !Number.isSafeInteger(row.size_bytes) || row.size_bytes < 0) skip = 'size is unknown or invalid';
+      else if (budget.bytesRead >= budget.maxBytes || row.size_bytes > budget.maxBytes - budget.bytesRead) skip = 'size exceeds remaining byte budget';
+      else if (result.attempted >= plan.maxFiles) skip = 'file attempt limit reached';
+      if (skip || !row) {
+        result.skipped.push({ attachmentId: id, reason: skip ?? 'missing' });
+        continue;
+      }
+
+      // Scope must be established before even a failure checkpoint may write
+      // this row. A selected ID from another guild is not authority to mutate it.
+      const scope = await store.getAttachmentMessageScope(row.message_id);
+      if (!scope || scope.guildId !== store.guildId) {
+        result.skipped.push({ attachmentId: id, reason: 'message scope is unavailable or outside the archived guild' });
+        continue;
+      }
+      result.attempted += 1;
+      try {
+        let body: Buffer = Buffer.alloc(0);
+        const response = await fetchAttachmentBody(client, scope, row, async (url) => {
+          const controller = new AbortController();
+          const response = await fetch(url, {
+            redirect: 'error',
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]),
+          });
+          // Error responses and expired-URL refreshes share the same budget;
+          // failures never return their consumed bytes to the allowance.
+          body = await readAttachmentWithinBudget(response, budget, controller);
+          return response;
+        });
+        if (body.length !== row.size_bytes) throw new Error('Attachment size differs from the approved metadata; not uploaded.');
+        const objectKey = `${scope.guildId}/${scope.channelId}/${row.message_id}/${row.id}-${safeFilename(row.filename, row.id)}`;
+        await objectClient.send(new PutObjectCommand({
+          Bucket: config.archiveObjectBucket,
+          Key: objectKey,
+          Body: body,
+          ContentType: row.content_type ?? response.headers.get('content-type') ?? undefined,
+          ContentLength: body.length,
+        }));
+        result.bytesUploaded += body.length;
+        await store.markAttachmentCopied(row.id, objectKey);
+        result.copied += 1;
+      } catch (error) {
+        result.failed += 1;
+        await store.markAttachmentCopyFailed(row.id, row.copy_attempts, errorMessage(error));
+        console.warn('[archivist] attachment canary item failed', { runId: plan.runId, attachmentId: row.id, error: errorMessage(error) });
+      }
+    }
+  } catch (error) {
+    // A failed metadata/receipt checkpoint stops this run, not just this item.
+    result.error = errorMessage(error);
+  }
+  result.bytesRead = budget.bytesRead;
+  await store.completeAttachmentCanary(plan.runId, result);
+  return result;
+};
+
+export const startAttachmentCopyWorker = (client: Client<true>, store: ArchiveStore): Promise<void> | undefined => {
+  if (attachmentCopyStatus.running) return;
+  let control: AttachmentCopyControl;
+  try {
+    control = parseAttachmentCopyControl(config);
+  } catch (error) {
+    attachmentCopyStatus.mode = 'disabled';
+    attachmentCopyStatus.lastError = errorMessage(error);
+    console.warn('[archivist] attachment copying disabled', { error: attachmentCopyStatus.lastError });
+    return;
+  }
+  attachmentCopyStatus.mode = control.mode;
+  attachmentCopyStatus.lastError = null;
+  if (control.mode === 'disabled') return;
+  const objectClient = getObjectClient(control.mode === 'canary');
+  if (!objectClient) {
+    attachmentCopyStatus.lastError = 'Archive object storage credentials are not configured.';
     return;
   }
   attachmentCopyStatus.running = true;
@@ -679,17 +786,31 @@ export const startAttachmentCopyWorker = (client: Client<true>, store: ArchiveSt
 
   const tick = async () => {
     try {
-      const batch = await copyAttachmentBatch(client, store, objectClient);
+      let batch: { attempted: number; copied: number; failed: number };
+      let canaryError: string | null = null;
+      if (control.mode === 'canary') {
+        const result = await runAttachmentCanary(client, store, objectClient, control);
+        attachmentCopyStatus.lastCanary = result;
+        canaryError = result.error;
+        batch = result;
+      } else {
+        batch = await copyAttachmentBatch(client, store, objectClient);
+      }
       attachmentCopyStatus.lastBatch = batch;
       attachmentCopyStatus.lastCompletedAt = new Date().toISOString();
-      attachmentCopyStatus.lastError = batch.failed > 0
-        ? `${batch.failed} attachment(s) failed; retries are scheduled.` : null;
+      attachmentCopyStatus.lastError = canaryError ?? (batch.failed > 0
+        ? `${batch.failed} attachment(s) failed; ${control.mode === 'canary' ? 'canary stopped without automatic retry' : 'retries are scheduled'}.` : null);
     } catch (error) {
       attachmentCopyStatus.lastError = errorMessage(error);
       console.warn('[archivist] attachment worker tick failed', { error: attachmentCopyStatus.lastError });
     } finally {
-      setTimeout(tick, Math.max(5_000, config.archiveAttachmentCopyIntervalMs)).unref();
+      if (control.mode === 'continuous') {
+        setTimeout(tick, Math.max(5_000, config.archiveAttachmentCopyIntervalMs)).unref();
+      } else {
+        attachmentCopyStatus.running = false;
+        objectClient.destroy();
+      }
     }
   };
-  void tick();
+  return tick();
 };
