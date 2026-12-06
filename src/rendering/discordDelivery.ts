@@ -5,6 +5,8 @@ import { MUEL_BRAND_COLOR } from '../uiColors.js';
 
 /** A Discord message we can open a thread off of (structural — testable). */
 type ThreadableMessage = {
+  id?: string;
+  channelId?: string;
   startThread?: (options: {
     name: string;
     autoArchiveDuration: ThreadAutoArchiveDuration;
@@ -20,13 +22,14 @@ type ChannelSend = {
 /**
  * Move overflow text into a thread off `message`, rendered as EMBEDS (not raw
  * text) so long continuations stay readable and branded. The body is split
- * URL-safely; nothing is dropped. Returns true if a thread was created.
+ * URL-safely; nothing is dropped. Returns true only after every chunk succeeds.
+ * A partial send throws; callers must not fall back inline and duplicate it.
  */
 export const postOverflowToThread = async (
   message: ThreadableMessage,
   name: string,
   body: string,
-  opts: { color?: number; reason?: string; footer?: string } = {},
+  opts: { color?: number; reason?: string; footer?: string; onSent?: (message: unknown) => Promise<void> } = {},
 ): Promise<boolean> => {
   if (typeof message.startThread !== 'function') return false;
   const chunks = splitForDiscord(body, DISCORD_SAFE.infoDescription);
@@ -54,12 +57,13 @@ export const postOverflowToThread = async (
       if (opts.footer && i === chunks.length - 1) {
         embed.setFooter({ text: opts.footer.slice(0, DISCORD_LIMITS.embedFooter) });
       }
-      await thread.send({ embeds: [embed] });
+      const sent = await thread.send({ embeds: [embed] });
+      await opts.onSent?.(sent);
     }
     return true;
   } catch (error) {
     console.warn('[discord] overflow thread send failed after thread was opened; not falling back inline', error);
-    return true;
+    throw error;
   }
 };
 
@@ -77,9 +81,9 @@ type EmbedChannelSend = {
 export const postOverflowInline = async (
   channel: EmbedChannelSend,
   body: string,
-  opts: { color?: number; footer?: string } = {},
+  opts: { color?: number; footer?: string; onSent?: (message: unknown) => Promise<void> } = {},
 ): Promise<number> => {
-  if (typeof channel.send !== 'function') return 0;
+  if (typeof channel.send !== 'function') throw new Error('Discord overflow destination cannot send');
   const chunks = splitForDiscord(body, DISCORD_SAFE.infoDescription);
   let sent = 0;
   for (let i = 0; i < chunks.length; i += 1) {
@@ -89,7 +93,8 @@ export const postOverflowInline = async (
     if (opts.footer && i === chunks.length - 1) {
       embed.setFooter({ text: opts.footer.slice(0, DISCORD_LIMITS.embedFooter) });
     }
-    await channel.send({ embeds: [embed] });
+    const message = await channel.send({ embeds: [embed] });
+    await opts.onSent?.(message);
     sent += 1;
   }
   return sent;

@@ -110,14 +110,10 @@ export async function upsertYouTubeItem(
 /**
  * Atomically claim a YouTube/community item for delivery, keyed per source.
  *
- * Returns true only for the caller that actually inserted the ledger row (first
- * delivery); false if the item was already claimed/delivered. This is the
- * idempotency gate that makes duplicate posts impossible even across crashes,
- * job retries, or concurrent pollers — call it right before sending to Discord.
- *
- * Fails OPEN (returns true) on a ledger error so a transient DB hiccup never
- * silently blocks a legitimate delivery; the cheap last_post_id check still
- * guards the common repeat case.
+ * Returns true for the new claim, false only for a confirmed complete delivery.
+ * A pending, partial, or legacy claim is not delivery evidence: fail closed and
+ * leave the source cursor unchanged for operator reconciliation. Discord and
+ * Postgres are separate systems, so an ambiguous send must not be blindly retried.
  */
 export async function claimYouTubeDelivery(
   supabase: SupabaseClient,
@@ -131,19 +127,56 @@ export async function claimYouTubeDelivery(
         youtube_id: input.youtubeId,
         kind: input.kind,
         channel_id: input.channelId ?? null,
-        delivered_at: new Date().toISOString(),
+        status: 'pending',
+        claimed_at: new Date().toISOString(),
+        delivered_at: null,
       },
       { onConflict: 'source_id,youtube_id', ignoreDuplicates: true },
     )
     .select('youtube_id');
 
   if (error) {
-    console.warn('[youtube] delivery claim failed (continuing)', error);
-    return true;
+    throw new Error(`YouTube delivery claim failed: ${error.message}`, { cause: error });
   }
   // ignoreDuplicates => conflicting rows are NOT returned. A non-empty result
   // means THIS caller inserted the row (first delivery); empty means it existed.
-  return Array.isArray(data) && data.length > 0;
+  if (Array.isArray(data) && data.length > 0) return true;
+  const existing = await supabase.from('muel_youtube_deliveries')
+    .select('status').eq('source_id', input.sourceId).eq('youtube_id', input.youtubeId).single();
+  if (existing.error) throw new Error(`YouTube delivery state lookup failed: ${existing.error.message}`, { cause: existing.error });
+  if (existing.data?.status === 'delivered') return false;
+  throw new Error(`YouTube delivery ${input.youtubeId} needs reconciliation (state=${existing.data?.status ?? 'unknown'}); source cursor preserved`);
+}
+
+/** Checkpoint actual Discord receipts before recording complete delivery. */
+export function createYouTubeDeliveryRecorder(
+  supabase: SupabaseClient,
+  input: { sourceId: number; youtubeId: string },
+) {
+  const receipts: Array<{ message_id: string; channel_id: string | null }> = [];
+  const update = async (patch: Record<string, unknown>) => {
+    const { data, error } = await supabase.from('muel_youtube_deliveries').update(patch)
+      .eq('source_id', input.sourceId).eq('youtube_id', input.youtubeId).eq('status', 'pending')
+      .select('youtube_id');
+    if (error) throw new Error(`YouTube delivery checkpoint failed: ${error.message}`, { cause: error });
+    if (!Array.isArray(data) || data.length !== 1) throw new Error('YouTube delivery claim changed before checkpoint');
+  };
+  return {
+    async record(message: unknown) {
+      const receipt = message as { id?: unknown; channelId?: unknown } | null;
+      if (typeof receipt?.id !== 'string' || !receipt.id) throw new Error('Discord send returned no message receipt');
+      receipts.push({ message_id: receipt.id, channel_id: typeof receipt.channelId === 'string' ? receipt.channelId : null });
+      await update({ message_receipts: [...receipts] });
+    },
+    async complete() {
+      if (receipts.length === 0) throw new Error('Cannot complete delivery without a Discord receipt');
+      await update({ status: 'delivered', delivered_at: new Date().toISOString(), message_receipts: [...receipts], last_error: null });
+    },
+    async uncertain(error: unknown) {
+      await update({ status: 'uncertain', message_receipts: [...receipts],
+        last_error: (error instanceof Error ? error.message : String(error)).slice(0, 1000) });
+    },
+  };
 }
 
 export async function getYouTubeItemByOrigin(

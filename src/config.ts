@@ -148,6 +148,13 @@ export const config = {
   archivePolicyUrl: optionalEnv('ARCHIVE_POLICY_URL'),
   archivePersonalToken: optionalEnv('ARCHIVE_PERSONAL_TOKEN'),
   archiveBackfillEnabled: booleanEnv('ENABLE_ARCHIVE_BACKFILL', true),
+  // Attachment copying needs an explicit operating scope. Message ingestion
+  // and other Archivist workers remain enabled when this worker is disabled.
+  archiveAttachmentCopyMode: optionalEnv('ARCHIVE_ATTACHMENT_COPY_MODE') ?? 'disabled',
+  archiveAttachmentCanaryRunId: optionalEnv('ARCHIVE_ATTACHMENT_CANARY_RUN_ID'),
+  archiveAttachmentCanaryIds: optionalEnv('ARCHIVE_ATTACHMENT_CANARY_IDS'),
+  archiveAttachmentCanaryMaxFiles: Number(process.env.ARCHIVE_ATTACHMENT_CANARY_MAX_FILES ?? 3),
+  archiveAttachmentCanaryMaxBytes: Number(process.env.ARCHIVE_ATTACHMENT_CANARY_MAX_BYTES ?? 10 * 1024 * 1024),
   archiveAttachmentCopyIntervalMs: Number(process.env.ARCHIVE_ATTACHMENT_COPY_INTERVAL_MS ?? 30_000),
   // Provider-neutral S3-compatible attachment mirror. Legacy NCP_* variables
   // remain read-only aliases so an older deployment can be migrated without

@@ -8,6 +8,7 @@ import {
 } from 'discord.js';
 import { config } from '../config.js';
 import { getSupabaseClient } from '../supabase.js';
+import type { AttachmentCanaryPlan, AttachmentCanaryResult } from './attachmentCopyControl.js';
 import {
   decodeArchiveKey,
   decryptIdentity,
@@ -32,6 +33,7 @@ type AttachmentRow = {
   filename: string | null;
   content_type: string | null;
   size_bytes: number | null;
+  copy_attempts: number;
 };
 
 const requireValue = (name: string, value: string | null): string => {
@@ -712,12 +714,45 @@ export class ArchiveStore {
 
   async listUncopiedAttachments(limit = 25): Promise<AttachmentRow[]> {
     const { data, error } = await this.db.from('attachments')
-      .select('id, message_id, discord_url, filename, content_type, size_bytes')
+      .select('id, message_id, discord_url, filename, content_type, size_bytes, copy_attempts')
       .is('stored_object_key', null)
+      .or(`copy_next_attempt_at.is.null,copy_next_attempt_at.lte.${new Date().toISOString()}`)
+      .order('copy_next_attempt_at', { ascending: true, nullsFirst: true })
       .order('id', { ascending: true })
       .limit(limit);
     throwIfError('uncopied attachment query failed', error);
     return (data ?? []) as AttachmentRow[];
+  }
+
+  async listCanaryAttachments(ids: number[]): Promise<AttachmentRow[]> {
+    const { data, error } = await this.db.from('attachments')
+      .select('id, message_id, discord_url, filename, content_type, size_bytes, copy_attempts')
+      .in('id', ids)
+      .is('stored_object_key', null);
+    throwIfError('canary attachment query failed', error);
+    return (data ?? []) as AttachmentRow[];
+  }
+
+  async claimAttachmentCanary(plan: AttachmentCanaryPlan): Promise<boolean> {
+    const { error } = await this.db.from('attachment_copy_canary_runs').insert({
+      run_id: plan.runId,
+      guild_id: this.guildId,
+      attachment_ids: plan.attachmentIds,
+      max_files: plan.maxFiles,
+      max_bytes: plan.maxBytes,
+    });
+    if (error?.code === '23505') return false;
+    throwIfError('attachment canary claim failed', error);
+    return true;
+  }
+
+  async completeAttachmentCanary(runId: string, result: AttachmentCanaryResult): Promise<void> {
+    const { error } = await this.db.from('attachment_copy_canary_runs').update({
+      completed_at: new Date().toISOString(),
+      result,
+    }).eq('run_id', runId).eq('guild_id', this.guildId).is('completed_at', null)
+      .select('run_id').single();
+    throwIfError('attachment canary completion checkpoint failed', error);
   }
 
   async getAttachmentMessageScope(messageId: string): Promise<{ guildId: string; channelId: string } | null> {
@@ -733,7 +768,22 @@ export class ArchiveStore {
     const { error } = await this.db.from('attachments').update({
       stored_object_key: objectKey,
       copied_at: new Date().toISOString(),
+      copy_last_error: null,
+      copy_next_attempt_at: null,
     }).eq('id', id).is('stored_object_key', null);
     throwIfError(`attachment copy update failed (${id})`, error);
+  }
+
+  async markAttachmentCopyFailed(id: number, previousAttempts: number, message: string): Promise<void> {
+    const attempts = (previousAttempts ?? 0) + 1;
+    const now = Date.now();
+    const delayMs = Math.min(24 * 60 * 60_000, 60_000 * 2 ** Math.min(attempts - 1, 11));
+    const { error } = await this.db.from('attachments').update({
+      copy_attempts: attempts,
+      copy_last_attempt_at: new Date(now).toISOString(),
+      copy_next_attempt_at: new Date(now + delayMs).toISOString(),
+      copy_last_error: message.slice(0, 1000),
+    }).eq('id', id).is('stored_object_key', null);
+    throwIfError(`attachment retry checkpoint failed (${id})`, error);
   }
 }
