@@ -24,7 +24,7 @@ import {
   fetchYouTubeVideoMetadata,
   type YouTubeVideoMetadata,
 } from './youtubeMetadataClient.js';
-import { buildVideoItemInput, claimYouTubeDelivery, createYouTubeDeliveryRecorder, upsertYouTubeItem } from './youtubeItemStore.js';
+import { buildVideoItemInput, claimYouTubeDelivery, createYouTubeDeliveryRecorder, peekYouTubeDeliveryState, upsertYouTubeItem } from './youtubeItemStore.js';
 import { postOverflowInline, postOverflowToThread } from './rendering/discordDelivery.js';
 import { safeBreakIndex } from './rendering/discordText.js';
 import { renewYouTubeWebSubSubscriptions } from './youtubeWebSub.js';
@@ -732,6 +732,15 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     if (Math.random() < 0.05) {
       await updateRow(row, latest);
     }
+    return 0;
+  }
+
+  // Check the ledger before the AI edit. Without this, a post whose claim is
+  // pending/uncertain was re-edited by the model every tick (every 5 minutes)
+  // only for claimYouTubeDelivery to throw "needs reconciliation" afterwards.
+  const ledgerState = await peekYouTubeDeliveryState(getSupabaseClient(), { sourceId: row.id, youtubeId: latest.id });
+  if (ledgerState === 'delivered') {
+    await updateRow(row, latest);
     return 0;
   }
 

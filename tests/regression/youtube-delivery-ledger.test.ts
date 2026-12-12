@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { claimYouTubeDelivery, createYouTubeDeliveryRecorder } from '../../src/youtubeItemStore.js';
+import { claimYouTubeDelivery, createYouTubeDeliveryRecorder, peekYouTubeDeliveryState } from '../../src/youtubeItemStore.js';
 import { postOverflowToThread, postOverflowInline } from '../../src/rendering/discordDelivery.js';
 
 const item = { sourceId: 1, youtubeId: 'post', kind: 'community_post', channelId: 'channel' };
@@ -13,7 +13,7 @@ function ledger() {
       if (row) return { data: [], error: null };
       row = { ...value }; return { data: [{ youtube_id: row.youtube_id }], error: null };
     } }),
-    select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: row, error: null }) }) }) }),
+    select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: row, error: null }), maybeSingle: async () => (fail ? { data: null, error: { message: 'database unavailable' } } : { data: row, error: null }) }) }) }),
     update: (patch: any) => ({ eq: () => ({ eq: () => ({ eq: (_field: string, expected: string) => ({ select: async () => {
       if (fail) return { data: null, error: { message: 'database unavailable' } };
       if (!row || row.status !== expected) return { data: [], error: null };
@@ -102,4 +102,18 @@ test('thread creation denial allows fallback, while inline chunk failures remain
   assert.equal(await postOverflowToThread({ startThread: async () => { throw new Error('forbidden'); } }, 'thread', 'text'), false);
   await assert.rejects(postOverflowInline({ send: async () => { throw new Error('forbidden'); } }, 'text'), /forbidden/);
   await assert.rejects(postOverflowInline({}, 'text'), /cannot send/);
+});
+
+test('peeking the ledger never claims and blocks stuck items before any expensive work', async () => {
+  const db = ledger();
+  assert.equal(await peekYouTubeDeliveryState(db.client, item), 'new');
+  assert.equal(db.row(), null, 'a peek must not create a claim');
+  for (const status of ['legacy_claimed', 'pending', 'uncertain']) {
+    db.set({ status });
+    await assert.rejects(peekYouTubeDeliveryState(db.client, item), /needs reconciliation/);
+  }
+  db.set({ status: 'delivered' });
+  assert.equal(await peekYouTubeDeliveryState(db.client, item), 'delivered');
+  db.fail();
+  await assert.rejects(peekYouTubeDeliveryState(db.client, item), /database unavailable/);
 });
