@@ -99,6 +99,11 @@ export const config = {
   enableSocialRead: booleanEnv('MUEL_SOCIAL_READ', true),
   nvidiaHeavyModel: optionalEnv('NVIDIA_HEAVY_MODEL') ?? 'deepseek-ai/deepseek-v4-flash',
   hubUrl: optionalEnv('HUB_URL') ?? 'https://muel-tree.vercel.app',
+  // Community posts go through the AI edit only when they need translation or
+  // are longer than this; short Korean posts use the deterministic layout.
+  youtubeAiEditLongChars: positiveIntegerEnv('YOUTUBE_AI_EDIT_LONG_CHARS', 1500),
+  // Operator alert (ops_outbox) when a delivery claim stays unresolved this long.
+  youtubeStaleDeliveryAlertHours: positiveIntegerEnv('YOUTUBE_STALE_DELIVERY_ALERT_HOURS', 3),
   youtubeMonitorIntervalMs: Number(process.env.YOUTUBE_MONITOR_INTERVAL_MS ?? 5 * 60_000),
   youtubeFetchTimeoutMs: Number(process.env.YOUTUBE_FETCH_TIMEOUT_MS ?? 20_000),
   youtubeMonitorConcurrency: positiveIntegerEnv('YOUTUBE_MONITOR_CONCURRENCY', 3),
@@ -163,6 +168,9 @@ export const config = {
   ownedGuildId: optionalEnv('OWNED_GUILD_ID'),
   // Operator DM outbox (ops_outbox). The single allowlisted recipient; unset
   // disables the poller. Row content never chooses the recipient.
+  // Mention replies may search community digests only when this is on. The
+  // digest summarizer runs either way; digests are internal by default.
+  communityDigestToolEnabled: booleanEnv('MUEL_COMMUNITY_DIGEST_TOOL_ENABLED', false),
   opsOperatorDiscordUserId: optionalEnv('OPS_OPERATOR_DISCORD_USER_ID'),
   opsOutboxPollMs: positiveIntegerEnv('OPS_OUTBOX_POLL_MS', 30_000),
   archiveSalt: optionalEnv('ARCHIVE_SALT'),

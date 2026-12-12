@@ -56,10 +56,9 @@ await check('agent tool surface has no external search tool', async () => {
     'get_subscription_status',
     'get_thread',
     'get_user_profile',
-    'search_community_docs',
     'search_my_memos',
     'search_semantic_memory',
-  ], 'only the documented read-only Discord/Muel tools remain');
+  ], 'only the documented read-only Discord/Muel tools remain; community digests stay internal by default');
 });
 
 // Tool-lane routing in muelContextWindow never depended on NAVER; these cases

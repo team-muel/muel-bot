@@ -185,7 +185,7 @@ const classifyResearchError = (error: unknown): {
       status: 'failure',
       errorClass: `AiqClientError(${error.status}:${error.kind})`,
       errorMessage: error.message,
-      userMessage: '리서치 백엔드 호출에 실패했어요. AI-Q 상태, 인증, 검색 쿼터를 따로 확인해야 해요.',
+      userMessage: '리서치 백엔드 호출에 실패했어요. 백엔드 상태와 검색 쿼터를 따로 확인해야 해요.',
     };
   }
   if (isPostgresConstraintError(error)) {

@@ -42,7 +42,7 @@
     "archive:tombstone": "node --import tsx src/archiveTombstone.ts",
     "legacy:eval:embeddings": "tsx tests/embeddings/embedding-eval.ts",
     "test:regression:delivery-ledger": "node --import tsx --test tests/regression/youtube-delivery-ledger.test.ts tests/regression/youtube-monitor-outcomes.test.ts",
-    "test:regression:ops-outbox": "node --import tsx --test tests/regression/ops-outbox.test.ts"
+    "test:regression:ops-outbox": "node --import tsx --test tests/regression/ops-outbox.test.ts tests/regression/youtube-delivery-insights.test.ts"
   },
   "engines": {
     "node": ">=24"

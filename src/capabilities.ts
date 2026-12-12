@@ -188,7 +188,8 @@ export const getPreflightGuard = (
   if (MODEL_INFO_RE.test(text)) {
     return {
       reason: 'model_information',
-      reply: '현재 운영 구성은 Gemini 2.5 Flash를 주 모델로 쓰고, DeepSeek 계열 모델을 보조/fallback으로 둘 수 있는 구조야. 세부 라우팅과 모델은 운영 중 바뀔 수 있어.',
+      // Operator rule (2026-12-12): the engine behind Muel is internal only.
+      reply: '나는 Muel 이야. 어떤 엔진으로 돌아가는지는 따로 공개하지 않아.',
     };
   }
 
