@@ -65,7 +65,7 @@ test('a source blocked by a legacy claim is recognized from its error text', () 
 
 // Minimal chainable Supabase stand-in: each table answers from a function of
 // the recorded filters; ops_outbox writes honour dedupe_key like the real index.
-const fakeSupabase = (tables: { deliveries: any[]; sources?: any[]; outbox?: any[] }) => {
+const fakeSupabase = (tables: { deliveries: any[]; sources?: any[]; outbox?: any[]; failOutboxLookup?: boolean }) => {
   const outbox = tables.outbox ?? [];
   const from = (table: string) => {
     const filters: Array<[string, string, unknown]> = [];
@@ -80,6 +80,7 @@ const fakeSupabase = (tables: { deliveries: any[]; sources?: any[]; outbox?: any
         outbox.push(stored);
         return { data: [{ id: stored.id }], error: null };
       }
+      if (table === 'ops_outbox' && tables.failOutboxLookup) return { data: null, error: { message: 'lookup unavailable' } };
       const source = table === 'ops_outbox' ? outbox : table === 'sources' ? (tables.sources ?? []) : tables.deliveries;
       let rows = source.filter((r) => filters.every(([op, col, v]) =>
         op === 'in' ? (v as unknown[]).includes(r[col]) : op === 'lt' ? r[col] < (v as string) : op === 'eq' ? r[col] === v : true));
@@ -134,4 +135,48 @@ test('one run queues at most the per-run cap, and the next run continues with th
   const now = Date.parse('2026-12-12T12:00:00Z');
   assert.equal(await alertStaleYouTubeDeliveries(db.client, now), STALE_ALERTS_PER_RUN);
   assert.equal(await alertStaleYouTubeDeliveries(db.client, now), 5);
+});
+
+const staleRows = (n: number, prefix = 'p') => Array.from({ length: n }, (_, i) => ({
+  source_id: 16, youtube_id: `${prefix}${i}`, kind: 'community_post', status: 'pending', channel_id: '1',
+  claimed_at: new Date(Date.parse('2026-12-10T00:00:00Z') + i * 60_000).toISOString(),
+}));
+const NOW = Date.parse('2026-12-12T12:00:00Z');
+
+test('no stale claims and an empty outbox queue nothing', async () => {
+  const db = fakeSupabase({ deliveries: [] });
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), 0);
+  assert.equal(db.outbox.length, 0);
+});
+
+test('exactly the cap queues all of them in one run, and nothing on the next', async () => {
+  const db = fakeSupabase({ deliveries: staleRows(STALE_ALERTS_PER_RUN) });
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), STALE_ALERTS_PER_RUN);
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), 0);
+  assert.equal(db.outbox.length, STALE_ALERTS_PER_RUN);
+});
+
+test('one over the cap spills exactly one alert into the next run', async () => {
+  const db = fakeSupabase({ deliveries: staleRows(STALE_ALERTS_PER_RUN + 1) });
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), STALE_ALERTS_PER_RUN);
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), 1);
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), 0);
+  assert.equal(new Set(db.outbox.map((r) => r.dedupe_key)).size, STALE_ALERTS_PER_RUN + 1);
+});
+
+test('when the dedupe lookup fails, already-alerted claims are still not counted or sent twice', async () => {
+  const rows = staleRows(3);
+  const outbox = rows.slice(0, 2).map((row, i) => ({ id: `x${i}`, dedupe_key: `youtube-stale:${row.source_id}:${row.youtube_id}` }));
+  const db = fakeSupabase({ deliveries: rows, outbox, failOutboxLookup: true });
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), 1);
+  assert.equal(db.outbox.length, 3);
+});
+
+test('a source blocked by a claim that is also a stale row is alerted once', async () => {
+  const row = { source_id: 4, youtube_id: 'QLoJA4VZoZk', kind: 'video', status: 'pending', channel_id: '9', claimed_at: '2026-12-12T00:22:01Z' };
+  const sources = [{ id: 4, channel_id: '9', last_check_status: 'error', last_check_error: 'YouTube delivery QLoJA4VZoZk needs reconciliation (state=pending); source cursor preserved' }];
+  const db = fakeSupabase({ deliveries: [row], sources });
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), 1);
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), 0);
+  assert.deepEqual(db.outbox.map((r) => r.dedupe_key), ['youtube-stale:4:QLoJA4VZoZk']);
 });
