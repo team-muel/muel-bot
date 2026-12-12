@@ -37,14 +37,29 @@ test('database errors fail closed without granting permission to send', async ()
   assert.equal(db.row(), null);
 });
 
-test('legacy, pending, and uncertain claims cannot masquerade as completed deliveries', async () => {
+test('pending and uncertain claims cannot masquerade as completed deliveries', async () => {
   const db = ledger();
-  for (const status of ['legacy_claimed', 'pending', 'uncertain']) {
+  for (const status of ['pending', 'uncertain']) {
     db.set({ status });
     await assert.rejects(claimYouTubeDelivery(db.client, item), /needs reconciliation/);
   }
   db.set({ status: 'delivered' });
   assert.equal(await claimYouTubeDelivery(db.client, item), false);
+  db.set({ status: 'skipped' });
+  assert.equal(await claimYouTubeDelivery(db.client, item), false);
+});
+
+test('a legacy claim is settled as skipped: never re-sent and no longer blocks its source', async () => {
+  const db = ledger();
+  db.set({ status: 'legacy_claimed', delivered_at: null });
+  assert.equal(await claimYouTubeDelivery(db.client, item), false, 'must not grant a send');
+  assert.equal(db.row().status, 'skipped');
+  assert.equal(db.row().delivered_at, null, 'a skip is not a delivery');
+  assert.match(db.row().last_error, /legacy claim/);
+  assert.equal(await claimYouTubeDelivery(db.client, item), false);
+  db.set({ status: 'legacy_claimed' });
+  assert.equal(await peekYouTubeDeliveryState(db.client, item), 'delivered');
+  assert.equal(db.row().status, 'skipped');
 });
 
 test('all root and overflow receipts are checkpointed before complete delivery', async () => {
@@ -108,7 +123,7 @@ test('peeking the ledger never claims and blocks stuck items before any expensiv
   const db = ledger();
   assert.equal(await peekYouTubeDeliveryState(db.client, item), 'new');
   assert.equal(db.row(), null, 'a peek must not create a claim');
-  for (const status of ['legacy_claimed', 'pending', 'uncertain']) {
+  for (const status of ['pending', 'uncertain']) {
     db.set({ status });
     await assert.rejects(peekYouTubeDeliveryState(db.client, item), /needs reconciliation/);
   }
