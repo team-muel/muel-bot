@@ -737,7 +737,7 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
 
   // Check the ledger before the AI edit. Without this, a post whose claim is
   // pending/uncertain was re-edited by the model every tick (every 5 minutes)
-  // only for claimYouTubeDelivery to throw "needs reconciliation" afterwards.
+  // only for the delivery claim to throw "needs reconciliation" afterwards.
   const ledgerState = await peekYouTubeDeliveryState(getSupabaseClient(), { sourceId: row.id, youtubeId: latest.id });
   if (ledgerState === 'delivered') {
     await updateRow(row, latest);
