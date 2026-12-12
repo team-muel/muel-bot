@@ -144,12 +144,26 @@ file. Do not relabel it as copied or delete its metadata to make a count fall.
 
 | State | Meaning | Automatic resend |
 | --- | --- | --- |
-| `legacy_claimed` | Old code reserved the item before sending; completion unknown | No |
+| `legacy_claimed` | Old code reserved the item before sending; completion unknown | No (settled as `skipped` when next seen) |
 | `pending` | One caller owns the claim; complete delivery is not established | No |
 | `uncertain` | A send or receipt checkpoint failed; saved receipts identify known sends | No |
 | `delivered` | Every required root/overflow send returned a receipt and completion was saved | No |
+| `skipped` | Deliberately not sent (operator decision, or a legacy claim settled automatically); `delivered_at` stays null | No |
 
-Only `delivered` may advance a source cursor when a claim already exists.
+Only `delivered` and `skipped` may advance a source cursor when a claim already
+exists. The old reserve-then-send code was at-most-once, so when the monitor
+meets a `legacy_claimed` row it marks it `skipped` with a `last_error` note,
+queues one operator DM (`ops_outbox`, kind `youtube_legacy_skip`), and moves on
+to the next item instead of blocking the source. It never re-sends that item.
+To skip one stuck item by hand (for example a `pending` claim you have checked
+is absent and do not want sent):
+
+```sql
+update public.muel_youtube_deliveries
+set status = 'skipped', last_error = 'operator skip: <reason>'
+where source_id = <id> and youtube_id = '<youtube id>' and status <> 'delivered';
+```
+
 Ledger read/write failure blocks a new send. Each actual returned Discord
 message ID and channel ID is checkpointed before completion. A failed overflow
 chunk propagates an error; it does not trigger a duplicate inline continuation.

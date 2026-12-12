@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { YouTubeChannelMetadata, YouTubeVideoMetadata } from './youtubeMetadataClient.js';
+import { enqueueOpsAlert } from './opsOutbox.js';
 
 export type YouTubeItemKind = 'video' | 'shorts' | 'community_post';
 
@@ -110,9 +111,11 @@ export async function upsertYouTubeItem(
 /**
  * Atomically claim a YouTube/community item for delivery, keyed per source.
  *
- * Returns true for the new claim, false only for a confirmed complete delivery.
- * A pending, partial, or legacy claim is not delivery evidence: fail closed and
- * leave the source cursor unchanged for operator reconciliation. Discord and
+ * Returns true for the new claim, false when the item must not be sent: a
+ * confirmed delivery, an operator skip, or an old-code legacy claim (settled
+ * as skipped, never re-sent). A pending or partial claim is not delivery
+ * evidence: fail closed and leave the source cursor unchanged for operator
+ * reconciliation. Discord and
  * Postgres are separate systems, so an ambiguous send must not be blindly retried.
  */
 export async function claimYouTubeDelivery(
@@ -152,16 +155,69 @@ export async function claimYouTubeDelivery(
   const existing = await supabase.from('muel_youtube_deliveries')
     .select('status').eq('source_id', input.sourceId).eq('youtube_id', input.youtubeId).single();
   if (existing.error) throw new Error(`YouTube delivery state lookup failed: ${existing.error.message}`, { cause: existing.error });
-  if (existing.data?.status === 'delivered') return false;
-  throw new Error(`YouTube delivery ${input.youtubeId} needs reconciliation (state=${existing.data?.status ?? 'unknown'}); source cursor preserved`);
+  await settleExistingDelivery(supabase, input, existing.data?.status);
+  return false;
+}
+
+/** Ledger states that mean "do not send; the source cursor may move on". */
+const SETTLED_STATES = new Set(['delivered', 'skipped']);
+
+export const LEGACY_SKIP_NOTE = 'auto-skipped: legacy claim with unknown completion; not re-sent';
+
+/**
+ * Resolve an existing ledger row. Returns normally when the item must not be
+ * sent and the cursor may advance; throws when an operator has to decide.
+ *
+ * `legacy_claimed` rows were written by the old reserve-then-send code, whose
+ * contract was at-most-once: an existing claim meant "already handled". A new
+ * upload sitting behind one of them used to block its source forever. Such a
+ * row is now settled as `skipped` (never re-sent, so no duplicate is possible)
+ * and the operator gets one DM. pending/uncertain rows come from the current
+ * code and still fail closed, because their Discord outcome is genuinely open.
+ */
+async function settleExistingDelivery(
+  supabase: SupabaseClient,
+  input: { sourceId: number; youtubeId: string },
+  status: string | null | undefined,
+): Promise<void> {
+  if (status && SETTLED_STATES.has(status)) return;
+  if (status === 'legacy_claimed') {
+    const { data, error } = await supabase.from('muel_youtube_deliveries')
+      .update({ status: 'skipped', last_error: LEGACY_SKIP_NOTE })
+      .eq('source_id', input.sourceId).eq('youtube_id', input.youtubeId).eq('status', 'legacy_claimed')
+      .select('youtube_id');
+    if (error) throw new Error(`YouTube delivery legacy settle failed: ${error.message}`, { cause: error });
+    if (Array.isArray(data) && data.length === 1) {
+      await enqueueOpsAlert(supabase, {
+        kind: 'youtube_legacy_skip',
+        title: 'YouTube 예전 예약 건을 건너뛰었어요',
+        body: [
+          `소스 ${input.sourceId} · 항목 ${input.youtubeId}`,
+          '예전 코드가 보내기 전에 예약만 남긴 건이라 실제로 올라갔는지 알 수 없어요.',
+          '중복을 막으려고 다시 보내지 않고 건너뛰었고, 이 소스의 다음 항목부터는 정상 발송돼요.',
+        ].join('\n'),
+        link: /^[A-Za-z0-9_-]{11}$/.test(input.youtubeId) ? `https://www.youtube.com/watch?v=${input.youtubeId}` : null,
+        dedupeKey: `youtube-legacy-skip:${input.sourceId}:${input.youtubeId}`,
+      });
+      return;
+    }
+    // Someone changed the row between our read and the update: re-read once.
+    const again = await supabase.from('muel_youtube_deliveries')
+      .select('status').eq('source_id', input.sourceId).eq('youtube_id', input.youtubeId).maybeSingle();
+    if (again.error) throw new Error(`YouTube delivery state lookup failed: ${again.error.message}`, { cause: again.error });
+    if (again.data?.status && SETTLED_STATES.has(again.data.status)) return;
+    status = again.data?.status ?? 'unknown';
+  }
+  throw new Error(`YouTube delivery ${input.youtubeId} needs reconciliation (state=${status ?? 'unknown'}); source cursor preserved`);
 }
 
 /**
  * Read-only look at an item's delivery ledger state, without claiming it.
  *
- * Returns 'new' when no row exists, 'delivered' for a confirmed delivery, and
- * throws the same reconciliation error as claimYouTubeDelivery for pending,
- * uncertain, or legacy claims. Callers use this before expensive work (the AI
+ * Returns 'new' when no row exists, 'delivered' when the item must not be sent
+ * (confirmed delivery, or a skipped/legacy claim, settled as in
+ * claimYouTubeDelivery), and throws the same reconciliation error for pending
+ * or uncertain claims. Callers use this before expensive work (the AI
  * edit) so an item stuck awaiting reconciliation is not re-edited every tick.
  */
 export async function peekYouTubeDeliveryState(
@@ -172,8 +228,8 @@ export async function peekYouTubeDeliveryState(
     .select('status').eq('source_id', input.sourceId).eq('youtube_id', input.youtubeId).maybeSingle();
   if (error) throw new Error(`YouTube delivery state lookup failed: ${error.message}`, { cause: error });
   if (!data) return 'new';
-  if (data.status === 'delivered') return 'delivered';
-  throw new Error(`YouTube delivery ${input.youtubeId} needs reconciliation (state=${data.status ?? 'unknown'}); source cursor preserved`);
+  await settleExistingDelivery(supabase, input, data.status);
+  return 'delivered';
 }
 
 /** Checkpoint actual Discord receipts before recording complete delivery. */
