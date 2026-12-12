@@ -30,6 +30,7 @@ import { safeBreakIndex } from './rendering/discordText.js';
 import { renewYouTubeWebSubSubscriptions } from './youtubeWebSub.js';
 import { runYouTubeApiDataLifecycle } from './youtubeLifecycle.js';
 import { mapWithConcurrency } from './utils/concurrency.js';
+import { withDeadline } from './utils/deadline.js';
 import {
   isSupabaseDataApiProbeDue,
   isSupabaseDataApiRestricted,
@@ -279,6 +280,53 @@ const fetchRecentVideos = async (channelId: string): Promise<LatestEntry[]> => {
   return parseYouTubeVideoFeed(await response.text());
 };
 
+const uploadsToEntries = (
+  uploads: Awaited<ReturnType<typeof fetchYouTubeUploadsPlaylistItems>>,
+): LatestEntry[] => uploads.map((item): LatestEntry => ({
+  id: item.videoId,
+  title: item.title,
+  content: item.description || item.title,
+  link: `https://www.youtube.com/watch?v=${item.videoId}`,
+  author: item.channelTitle ?? 'YouTube Channel',
+  published: item.publishedAt ?? '',
+}));
+
+/**
+ * The public RSS endpoint intermittently answers 403/503 to Render's egress
+ * (2026-12-09 503 bursts, 2026-12-11 21:12-23:17 UTC 403 every tick for the
+ * only video source). When the feed fails and a Data API key is configured,
+ * read the same recent uploads from the channel's uploads playlist instead
+ * (channels.list + playlistItems.list = 2 quota units, only on feed failure).
+ * Returns null when no fallback is possible so the caller keeps the feed error.
+ */
+const fetchRecentVideosViaDataApi = async (
+  channelId: string,
+  feedError: unknown,
+  sourceId: number,
+): Promise<LatestEntry[] | null> => {
+  if (!config.youtubeDataApiKey) return null;
+  try {
+    const channel = await fetchYouTubeChannelMetadata(channelId);
+    if (!channel?.uploadsPlaylistId) return null;
+    const entries = uploadsToEntries(await fetchYouTubeUploadsPlaylistItems(channel.uploadsPlaylistId, 15));
+    console.warn('[youtube] video feed failed; used Data API uploads playlist', {
+      sourceId,
+      channelId,
+      feedError: formatUnknownError(feedError),
+      entries: entries.length,
+    });
+    return entries;
+  } catch (fallbackError) {
+    console.warn('[youtube] video feed failed and Data API fallback failed', {
+      sourceId,
+      channelId,
+      feedError: formatUnknownError(feedError),
+      fallbackError: formatUnknownError(fallbackError),
+    });
+    return null;
+  }
+};
+
 const recoverVideoEntries = async (
   channelId: string,
   row: SourceRow,
@@ -291,15 +339,7 @@ const recoverVideoEntries = async (
   try {
     const channel = await fetchYouTubeChannelMetadata(channelId);
     if (!channel?.uploadsPlaylistId) return feedEntries.slice(0, 1);
-    const uploads = await fetchYouTubeUploadsPlaylistItems(channel.uploadsPlaylistId, 50);
-    const entries = uploads.map((item): LatestEntry => ({
-      id: item.videoId,
-      title: item.title,
-      content: item.description || item.title,
-      link: `https://www.youtube.com/watch?v=${item.videoId}`,
-      author: item.channelTitle ?? 'YouTube Channel',
-      published: item.publishedAt ?? '',
-    }));
+    const entries = uploadsToEntries(await fetchYouTubeUploadsPlaylistItems(channel.uploadsPlaylistId, 50));
     const fromPrevious = selectUnseenVideoEntries(entries, row.last_post_id);
     if (fromPrevious.length > 0) return fromPrevious;
 
@@ -537,7 +577,14 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
   const channelId = await parseYouTubeChannelId(row.url);
   if (!channelId) throw new Error('YouTube source URL did not resolve to a channel');
 
-  const entries = await fetchRecentVideos(channelId);
+  let entries: LatestEntry[];
+  try {
+    entries = await fetchRecentVideos(channelId);
+  } catch (feedError) {
+    const fallback = await fetchRecentVideosViaDataApi(channelId, feedError, row.id);
+    if (!fallback) throw feedError;
+    entries = fallback;
+  }
   if (entries.length === 0) {
     await updateRowNoLatest(row);
     return 0;
@@ -879,7 +926,13 @@ export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
         if (isSupabaseDataApiRestricted()) return;
         checked += 1;
         try {
-          await processRow(client, row, () => { sent += 1; });
+          // A row that never settles (e.g. a Discord send or receipt write that
+          // hangs) must not hold the tick, and through it the job queue, open.
+          await withDeadline(
+            processRow(client, row, () => { sent += 1; }),
+            config.youtubeRowTimeoutMs,
+            `youtube row ${row.id}`,
+          );
         } catch (error) {
           // A Supabase 402 reached directly by the monitor must open the shared
           // circuit so readiness and other consumers see the restriction.
