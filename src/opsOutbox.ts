@@ -22,7 +22,7 @@ import {
  * last_error so a human decides, rather than risking a duplicate DM.
  */
 
-export const OPS_MESSAGE_LIMIT = 1900;
+export { OPS_MESSAGE_LIMIT, chunkForDiscord } from './opsOutboxRendering.js';
 const POLL_BATCH = 5;
 const SNOWFLAKE = /^\d{17,20}$/;
 
@@ -49,23 +49,6 @@ export type OpsDmSender = (payload: MessageCreateOptions) => Promise<string>;
 
 export const isValidOperatorId = (value: string | null | undefined): value is string =>
   typeof value === 'string' && SNOWFLAKE.test(value);
-
-/** Split text into Discord-sized chunks, preferring paragraph, then line breaks. */
-export const chunkForDiscord = (text: string, limit = OPS_MESSAGE_LIMIT): string[] => {
-  const chunks: string[] = [];
-  let rest = text.trim();
-  while (rest.length > limit) {
-    const window = rest.slice(0, limit);
-    let cut = window.lastIndexOf('\n\n');
-    if (cut < limit * 0.5) cut = window.lastIndexOf('\n');
-    if (cut < limit * 0.5) cut = window.lastIndexOf(' ');
-    if (cut < limit * 0.5) cut = limit;
-    chunks.push(rest.slice(0, cut).trimEnd());
-    rest = rest.slice(cut).trimStart();
-  }
-  if (rest.length > 0) chunks.push(rest);
-  return chunks;
-};
 
 export const formatOpsMessage = (row: Pick<OpsOutboxRow, 'title' | 'body' | 'link'>): string => {
   const parts = [`**${row.title.trim()}**`];

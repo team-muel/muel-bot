@@ -67,6 +67,24 @@ type Row = {
   kind: string; title: string; body: string; link: string | null;
   format?: OpsFormat; render_parts?: unknown;
 };
+export const OPS_MESSAGE_LIMIT = 1900;
+/** Split text into Discord-sized chunks, preferring paragraph, then line breaks. */
+export const chunkForDiscord = (text: string, limit = OPS_MESSAGE_LIMIT): string[] => {
+  const chunks: string[] = [];
+  let rest = text.trim();
+  while (rest.length > limit) {
+    const window = rest.slice(0, limit);
+    let cut = window.lastIndexOf('\n\n');
+    if (cut < limit * 0.5) cut = window.lastIndexOf('\n');
+    if (cut < limit * 0.5) cut = window.lastIndexOf(' ');
+    if (cut < limit * 0.5) cut = limit;
+    chunks.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest.length > 0) chunks.push(rest);
+  return chunks;
+};
+
 const noMentions = { parse: [] as [], repliedUser: false };
 
 /** Build and validate the complete DM plan before the first network send. */
@@ -77,7 +95,7 @@ export function buildOpsPayloads(row: Row, legacyText: string): MessageCreateOpt
     throw new Error('render_parts requires auto, card or embed');
   }
   if (format === 'text' || (format === 'auto' && !parts && !row.link && row.body.length <= 500)) {
-    return splitForDiscord(legacyText).map((content) => ({ content, allowedMentions: noMentions }));
+    return chunkForDiscord(legacyText).map((content) => ({ content, allowedMentions: noMentions }));
   }
   if (format === 'file') {
     // Generate the attachment locally from the queued text, never from a remote URL or filesystem path.
