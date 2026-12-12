@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { MessageFlags } from 'discord.js';
+import { buildOpsPayloads } from '../../src/opsOutboxRendering.js';
 import {
   chunkForDiscord,
   deliverOpsOutboxRow,
@@ -20,6 +22,7 @@ const memoryStore = (rows: OpsOutboxRow[] = []) => {
     async claim() { const out = rows.splice(0); return out; },
     async markDelivered(id, ids) { log.push(`delivered:${id}:${ids.join(',')}`); },
     async release(id) { log.push(`released:${id}`); },
+    async reject(id) { log.push(`rejected:${id}`); },
     async markFailedAfterPartialSend(id, ids) { log.push(`partial:${id}:${ids.join(',')}`); },
   };
   return { store, log };
@@ -75,7 +78,71 @@ test('a failure after a partial send is not retried, so the DM is never duplicat
 test('a tick delivers each claimed row once', async () => {
   const { store, log } = memoryStore([row({ id: 'a' }), row({ id: 'b' })]);
   const result = await runOpsOutboxTick(store, async () => 'm');
-  assert.deepEqual(result, { delivered: 2, released: 0, partial: 0 });
-  assert.deepEqual(await runOpsOutboxTick(store, async () => 'm'), { delivered: 0, released: 0, partial: 0 });
+  assert.deepEqual(result, { delivered: 2, released: 0, partial: 0, rejected: 0 });
+  assert.deepEqual(await runOpsOutboxTick(store, async () => 'm'), { delivered: 0, released: 0, partial: 0, rejected: 0 });
   assert.equal(log.length, 2);
+});
+
+
+test('legacy rows remain text and auto can select a rich card', () => {
+  const legacy = buildOpsPayloads(row(), '**Title**\n\nBody');
+  assert.equal(legacy[0]?.content, '**Title**\n\nBody');
+  const auto = buildOpsPayloads(row({ format: 'auto', link: 'https://example.com' }), 'text');
+  assert.equal(auto[0]?.flags, MessageFlags.IsComponentsV2);
+  assert.deepEqual(auto[0]?.allowedMentions?.parse, []);
+});
+
+test('structured community card uses the same V2 renderer and supports an embed alternative', () => {
+  const parts = [{
+    type: 'youtube-community-post-card', title: 'Update', authorName: 'Publisher',
+    body: 'Body', sourceUrl: 'https://example.com/post', imageUrls: ['https://example.com/image.png'],
+    highlights: ['Highlight'],
+  }];
+  const card = buildOpsPayloads(row({ format: 'card', render_parts: parts }), 'fallback')[0]!;
+  assert.equal(card.flags, MessageFlags.IsComponentsV2);
+  const components = JSON.stringify(card.components);
+  assert.match(components, /Update/);
+  assert.match(components, /image.png/);
+  const embed = buildOpsPayloads(row({ format: 'embed', render_parts: parts }), 'fallback')[0]!;
+  assert.equal(embed.embeds?.length, 1);
+  assert.match(JSON.stringify(embed.embeds), /Update/);
+});
+
+test('mixed plans send in order; file mode generates a local markdown attachment', async () => {
+  const { store, log } = memoryStore();
+  const seen: unknown[] = [];
+  const outcome = await deliverOpsOutboxRow(store, async payload => {
+    seen.push(payload); return 'm' + seen.length;
+  }, row({ format: 'card', render_parts: [
+    { type: 'text', text: 'intro' }, { type: 'info-card', title: 'card', body: 'detail' },
+  ] }));
+  assert.equal(outcome, 'delivered');
+  assert.equal(seen.length, 2);
+  assert.deepEqual(log, ['delivered:r1:m1,m2']);
+  const file = buildOpsPayloads(row({ format: 'file' }), 'full report')[0]!;
+  assert.equal(file.files?.length, 1);
+  assert.equal((file.files?.[0] as { name: string }).name, 'muel-report.md');
+});
+
+test('long generic card is split before rendering, not silently truncated', () => {
+  const chunks = buildOpsPayloads(row({ format: 'card', body: 'x'.repeat(12000) }), 'fallback');
+  assert.equal(chunks.length, 5);
+  assert.equal(JSON.stringify(chunks).includes('[일부 생략됨]'), false);
+});
+
+test('strict render intent rejects recipient, custom actions, bad URLs and oversize fields before any DM', async () => {
+  for (const part of [
+    { type: 'info-card', title: 'test', recipient: 'other' },
+    { type: 'info-card', title: 'test', actionButtons: [{ label: 'run', customId: 'admin:run' }] },
+    { type: 'info-card', title: 'test', sourceUrl: 'http://example.com' },
+    { type: 'info-card', title: 'test', body: 'x'.repeat(2601) },
+  ]) {
+    const { store, log } = memoryStore();
+    let sends = 0;
+    const outcome = await deliverOpsOutboxRow(store, async () => { sends++; return 'm'; },
+      row({ format: 'card', render_parts: [{ type: 'text', text: 'valid first' }, part] }));
+    assert.equal(outcome, 'rejected');
+    assert.equal(sends, 0);
+    assert.deepEqual(log, ['rejected:r1']);
+  }
 });
