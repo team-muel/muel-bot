@@ -13,7 +13,7 @@ reaches guild channels or other users.
 
 The operator must share a server with the bot and allow DMs from server members.
 
-## Send a note
+## Send a note (legacy text)
 
 Insert a row with the service role (Supabase SQL editor or connector):
 
@@ -30,12 +30,62 @@ values ('claude_duet', '제목', '본문 (최대 12000자)', 'https://claude.ai/
 The poller (every `OPS_OUTBOX_POLL_MS`, default 30s) claims up to 5 rows,
 splits each into ≤1900-character DMs and sends them with mentions disabled.
 
+## Private Dot / ChatGPT delivery
+
+Use the same operator-only queue from a trusted Supabase connector when the
+operator requests a delivery. No Discord recipient or guild channel is accepted
+from the producer. Do not expose service-role credentials or add an anonymous
+HTTP enqueue endpoint. The `kind` value is a provenance label (e.g. `dot` or
+`chatgpt`), **not** proof of identity; only trusted operator-controlled writers
+may insert. Existing internal alerts retain their original kinds.
+
+Apply `20261212181800_ops_outbox_render_parts.sql` before using the new columns
+and deploy the new worker before enqueueing new formats. Old workers ignore
+presentation fields. An old text-only producer continues to work unchanged.
+
+| Format | Behavior |
+| --- | --- |
+| `text` (default) | Markdown title/body/link; splits into <=1900 character DMs |
+| `auto` | Short unstructured note: text; structured or longer note: card |
+| `card` | Shared Discord Components V2 renderer; same card layout as community posts |
+| `embed` | Shared legacy Discord embed renderer |
+| `file` | Locally generated UTF-8 Markdown attachment from the title/body/link |
+
+`render_parts` is optional for auto/card/embed. Without it, a generic rich card
+is generated from title/body/link, with long bodies split into follow-up cards.
+With it, the array is the complete presentation; title/body/link are queue
+metadata/legacy fallback and do not get duplicated. Each part becomes a
+separate DM, in order. Allowed kinds: text, info-card, rich-card,
+announcement-card, youtube-community-post-card, release-note-card, video-card.
+At most 8 parts. Structured fields have conservative size limits; oversized
+or malformed intents are rejected before any DM. Use separate text parts or a
+file for long reports. HTTPS image links and read-only link buttons are allowed;
+custom IDs, select menus, arbitrary Discord payloads and remote file fetching are
+not. The file mode does not upload arbitrary binary files.
+
+Example (only after both migration and deploy):
+
+```sql
+insert into public.ops_outbox (kind, title, body, link, format, render_parts, dedupe_key)
+values ('dot', 'Private report', 'Report summary', 'https://example.com/report',
+  'card', '[{"type":"rich-card","title":"Private report","body":"Report summary",
+    "tone":"neutral","sections":[{"header":"Next","content":"Review the result"}],
+    "linkButton":{"label":"Open report","url":"https://example.com/report"}}]'::jsonb,
+  'example-report-unique-key')
+on conflict (dedupe_key) do nothing;
+```
+
+Do not use a real recipient ID in SQL or source code. The bot must retain
+the operator's already configured environment allowlist. Send only when the
+operator requests it or has explicitly authorized an automated notification.
+
 ## Delivery states
 
 | delivered_at | claimed_at | last_error | Meaning |
 | --- | --- | --- | --- |
 | null | null | null | queued |
 | null | null | set | send failed before any DM; retried (max 5 attempts) |
+| null | set | `invalid payload: ...` | invalid presentation; fix the row before manual retry |
 | null | set | `partial send: ...` | some chunks sent, then failed; **not retried** |
 | null | set | null | claimed, outcome write failed or still sending; not retried |
 | set | set | null | delivered (`message_ids` lists every DM) |
