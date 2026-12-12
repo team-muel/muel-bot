@@ -161,6 +161,10 @@ export const config = {
   // it is unset, every archivist handler is a no-op and existing deployments
   // keep their current behaviour.
   ownedGuildId: optionalEnv('OWNED_GUILD_ID'),
+  // Operator DM outbox (ops_outbox). The single allowlisted recipient; unset
+  // disables the poller. Row content never chooses the recipient.
+  opsOperatorDiscordUserId: optionalEnv('OPS_OPERATOR_DISCORD_USER_ID'),
+  opsOutboxPollMs: positiveIntegerEnv('OPS_OUTBOX_POLL_MS', 30_000),
   archiveSalt: optionalEnv('ARCHIVE_SALT'),
   archiveEncKey: optionalEnv('ARCHIVE_ENC_KEY'),
   archivePolicyUrl: optionalEnv('ARCHIVE_POLICY_URL'),
