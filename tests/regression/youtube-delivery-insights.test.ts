@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 process.env.DISCORD_BOT_TOKEN ??= 'smoke-test-dummy';
+process.env.OPS_OPERATOR_DISCORD_USER_ID ??= '100000000000000001';
 const {
   detectSourceLanguage,
   shouldUseAiEdit,
@@ -8,7 +9,10 @@ const {
   formatStaleDeliveryAlert,
   summarizeReactions,
   parseBlockedSourceError,
+  alertStaleYouTubeDeliveries,
+  STALE_ALERTS_PER_RUN,
 } = await import('../../src/youtubeDeliveryInsights.js');
+const { enqueueOpsAlert } = await import('../../src/opsOutbox.js');
 
 test('source language is detected from script, ignoring links and tags', () => {
   assert.equal(detectSourceLanguage('오늘 방송은 저녁 8시에 시작합니다! 많이 와주세요 https://youtu.be/abcdefghijk'), 'ko');
@@ -57,4 +61,77 @@ test('a source blocked by a legacy claim is recognized from its error text', () 
   );
   assert.equal(parseBlockedSourceError('YouTube video feed returned HTTP 503'), null);
   assert.equal(parseBlockedSourceError(null), null);
+});
+
+// Minimal chainable Supabase stand-in: each table answers from a function of
+// the recorded filters; ops_outbox writes honour dedupe_key like the real index.
+const fakeSupabase = (tables: { deliveries: any[]; sources?: any[]; outbox?: any[] }) => {
+  const outbox = tables.outbox ?? [];
+  const from = (table: string) => {
+    const filters: Array<[string, string, unknown]> = [];
+    let limit = Infinity;
+    let write: null | { kind: 'insert' | 'upsert'; row: any } = null;
+    const run = async () => {
+      if (table === 'ops_outbox' && write) {
+        if (write.row.dedupe_key && outbox.some((r) => r.dedupe_key === write!.row.dedupe_key)) {
+          return { data: write.kind === 'upsert' ? [] : null, error: write.kind === 'upsert' ? null : { message: 'duplicate key' } };
+        }
+        const stored = { id: `o${outbox.length + 1}`, ...write.row };
+        outbox.push(stored);
+        return { data: [{ id: stored.id }], error: null };
+      }
+      const source = table === 'ops_outbox' ? outbox : table === 'sources' ? (tables.sources ?? []) : tables.deliveries;
+      let rows = source.filter((r) => filters.every(([op, col, v]) =>
+        op === 'in' ? (v as unknown[]).includes(r[col]) : op === 'lt' ? r[col] < (v as string) : op === 'eq' ? r[col] === v : true));
+      rows = rows.slice(0, limit);
+      return { data: rows, error: null };
+    };
+    const builder: any = {
+      select: () => builder,
+      in: (c: string, v: unknown[]) => { filters.push(['in', c, v]); return builder; },
+      lt: (c: string, v: string) => { filters.push(['lt', c, v]); return builder; },
+      eq: (c: string, v: unknown) => { filters.push(['eq', c, v]); return builder; },
+      ilike: () => builder,
+      order: () => builder,
+      limit: (n: number) => { limit = n; return builder; },
+      insert: (row: any) => { write = { kind: 'insert', row }; return builder; },
+      upsert: (row: any) => { write = { kind: 'upsert', row }; return builder; },
+      then: (resolve: any, reject: any) => run().then(resolve, reject),
+    };
+    return builder;
+  };
+  return { client: { from } as never, outbox };
+};
+
+test('an alert whose dedupe key already exists is not counted as queued', async () => {
+  const db = fakeSupabase({ deliveries: [] });
+  const alert = { kind: 'test', title: 't', dedupeKey: 'k1' };
+  assert.equal(await enqueueOpsAlert(db.client, alert), true);
+  assert.equal(await enqueueOpsAlert(db.client, alert), false, 'duplicate must report false');
+  assert.equal(db.outbox.length, 1);
+});
+
+test('old unresolved claims that were already alerted cannot starve newer stale claims', async () => {
+  const old = Array.from({ length: 30 }, (_, i) => ({
+    source_id: 16, youtube_id: `old${i}`, kind: 'community_post', status: 'pending', channel_id: '1',
+    claimed_at: `2026-12-0${1 + (i % 5)}T00:00:${String(i).padStart(2, '0')}Z`,
+  }));
+  const newer = { source_id: 22, youtube_id: 'newer', kind: 'community_post', status: 'uncertain', channel_id: '2', claimed_at: '2026-12-11T00:00:00Z' };
+  const outbox = old.map((row, i) => ({ id: `x${i}`, dedupe_key: `youtube-stale:${row.source_id}:${row.youtube_id}` }));
+  const db = fakeSupabase({ deliveries: [...old, newer], outbox });
+  const queued = await alertStaleYouTubeDeliveries(db.client, Date.parse('2026-12-12T12:00:00Z'));
+  assert.equal(queued, 1);
+  assert.equal(db.outbox.at(-1).dedupe_key, 'youtube-stale:22:newer');
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, Date.parse('2026-12-12T13:00:00Z')), 0, 'a second run queues nothing new');
+});
+
+test('one run queues at most the per-run cap, and the next run continues with the rest', async () => {
+  const rows = Array.from({ length: STALE_ALERTS_PER_RUN + 5 }, (_, i) => ({
+    source_id: 16, youtube_id: `p${i}`, kind: 'community_post', status: 'pending', channel_id: '1',
+    claimed_at: `2026-12-10T00:${String(i).padStart(2, '0')}:00Z`,
+  }));
+  const db = fakeSupabase({ deliveries: rows });
+  const now = Date.parse('2026-12-12T12:00:00Z');
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, now), STALE_ALERTS_PER_RUN);
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, now), 5);
 });

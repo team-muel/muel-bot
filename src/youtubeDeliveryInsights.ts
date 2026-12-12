@@ -78,7 +78,7 @@ export const parseBlockedSourceError = (error: string | null | undefined): { you
   return match ? { youtubeId: match[1]!, status: match[2]! } : null;
 };
 
-type StaleRow = {
+export type StaleRow = {
   source_id: number;
   youtube_id: string;
   kind: string;
@@ -95,8 +95,42 @@ export const formatStaleDeliveryAlert = (row: StaleRow, staleHours: number) => (
     `종류: ${row.kind} · 채널: ${row.channel_id ?? '없음'} · 예약 시각: ${row.claimed_at ?? '알 수 없음'}`,
     '자동 재발송은 하지 않아요. Discord에 실제로 올라갔는지 확인한 뒤 docs/delivery-recovery.md 절차대로 처리해 주세요.',
   ].join('\n'),
-  dedupeKey: `youtube-stale:${row.source_id}:${row.youtube_id}`,
+  dedupeKey: staleAlertKey(row),
 });
+
+/** Most alerts queued per run; the rest wait for the next hourly run. */
+export const STALE_ALERTS_PER_RUN = 20;
+/** Rows scanned per run. Large enough that old unresolved claims can't hide newer ones. */
+const STALE_SCAN_LIMIT = 500;
+const DEDUPE_LOOKUP_CHUNK = 100;
+
+export const staleAlertKey = (row: Pick<StaleRow, 'source_id' | 'youtube_id'>): string =>
+  `youtube-stale:${row.source_id}:${row.youtube_id}`;
+
+/**
+ * Drop rows whose alert is already in ops_outbox. Without this, the same
+ * oldest unresolved claims filled every run's quota and newer stale claims
+ * were never alerted. On a lookup error, keep every row: enqueue's dedupe
+ * still stops a second DM.
+ */
+export const dropAlreadyAlerted = async (supabase: SupabaseClient, rows: StaleRow[]): Promise<StaleRow[]> => {
+  const keys = [...new Set(rows.map(staleAlertKey))];
+  const existing = new Set<string>();
+  for (let i = 0; i < keys.length; i += DEDUPE_LOOKUP_CHUNK) {
+    const { data, error } = await supabase
+      .from('ops_outbox')
+      .select('dedupe_key')
+      .in('dedupe_key', keys.slice(i, i + DEDUPE_LOOKUP_CHUNK));
+    if (error) {
+      console.warn('[youtube] stale alert dedupe lookup failed', error.message);
+      return rows;
+    }
+    for (const entry of (data ?? []) as Array<{ dedupe_key: string | null }>) {
+      if (entry.dedupe_key) existing.add(entry.dedupe_key);
+    }
+  }
+  return rows.filter((row) => !existing.has(staleAlertKey(row)));
+};
 
 export const alertStaleYouTubeDeliveries = async (
   supabase: SupabaseClient,
@@ -111,7 +145,7 @@ export const alertStaleYouTubeDeliveries = async (
     .in('status', STALE_STATES)
     .lt('claimed_at', cutoff)
     .order('claimed_at', { ascending: true })
-    .limit(20);
+    .limit(STALE_SCAN_LIMIT);
   if (error) {
     console.warn('[youtube] stale delivery scan failed', error.message);
     return 0;
@@ -123,7 +157,7 @@ export const alertStaleYouTubeDeliveries = async (
     .select('id,channel_id,last_check_error')
     .eq('last_check_status', 'error')
     .ilike('last_check_error', '%needs reconciliation%')
-    .limit(20);
+    .limit(STALE_SCAN_LIMIT);
   if (blocked.error) {
     console.warn('[youtube] blocked source scan failed', blocked.error.message);
   } else {
@@ -134,8 +168,9 @@ export const alertStaleYouTubeDeliveries = async (
     }
   }
 
+  const fresh = (await dropAlreadyAlerted(supabase, rows)).slice(0, STALE_ALERTS_PER_RUN);
   let queued = 0;
-  for (const row of rows) {
+  for (const row of fresh) {
     if (await enqueueOpsAlert(supabase, formatStaleDeliveryAlert(row, staleHours))) queued += 1;
   }
   return queued;
