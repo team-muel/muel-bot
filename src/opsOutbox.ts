@@ -162,7 +162,12 @@ export type OpsAlertInput = {
   dedupeKey?: string | null;
 };
 
-/** Queue an internal alert for the operator. Best-effort; never throws. */
+/**
+ * Queue an internal alert for the operator. Best-effort; never throws.
+ * Returns true only when a new row was inserted: a dedupe_key that already
+ * exists is skipped by the database and reported as false, so callers can
+ * count alerts that will actually be sent.
+ */
 export const enqueueOpsAlert = async (supabase: SupabaseClient, input: OpsAlertInput): Promise<boolean> => {
   if (!isValidOperatorId(config.opsOperatorDiscordUserId)) return false;
   if (isSupabaseDataApiRestricted()) return false;
@@ -177,16 +182,18 @@ export const enqueueOpsAlert = async (supabase: SupabaseClient, input: OpsAlertI
       ...(input.format === undefined ? {} : { format: input.format }),
       ...(input.renderParts === undefined ? {} : { render_parts: input.renderParts }),
     };
+    // ignoreDuplicates => a conflicting row is not returned, so an empty
+    // result means the alert was already queued earlier.
     const query = input.dedupeKey
-      ? supabase.from('ops_outbox').upsert(row, { onConflict: 'dedupe_key', ignoreDuplicates: true })
-      : supabase.from('ops_outbox').insert(row);
-    const { error } = await query;
+      ? supabase.from('ops_outbox').upsert(row, { onConflict: 'dedupe_key', ignoreDuplicates: true }).select('id')
+      : supabase.from('ops_outbox').insert(row).select('id');
+    const { data, error } = await query;
     if (error) {
       if (isSupabaseQuotaRestriction(error)) recordSupabaseQuotaRestriction(error);
       console.warn('[ops-outbox] enqueue failed', error.message);
       return false;
     }
-    return true;
+    return Array.isArray(data) && data.length > 0;
   } catch (error) {
     console.warn('[ops-outbox] enqueue failed', errorText(error));
     return false;
