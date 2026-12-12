@@ -32,6 +32,13 @@ import { runYouTubeApiDataLifecycle } from './youtubeLifecycle.js';
 import { mapWithConcurrency } from './utils/concurrency.js';
 import { withDeadline } from './utils/deadline.js';
 import {
+  alertStaleYouTubeDeliveries,
+  collectYouTubeDeliveryReactions,
+  detectSourceLanguage,
+  insightColumns,
+  shouldUseAiEdit,
+} from './youtubeDeliveryInsights.js';
+import {
   isSupabaseDataApiProbeDue,
   isSupabaseDataApiRestricted,
   observeSupabaseDataApiError,
@@ -66,6 +73,8 @@ let timer: NodeJS.Timeout | null = null;
 let webSubTimer: NodeJS.Timeout | null = null;
 let lifecycleTimer: NodeJS.Timeout | null = null;
 let lifecycleRunning = false;
+let insightsTimer: NodeJS.Timeout | null = null;
+let insightsRunning = false;
 let running = false;
 let lastTickStartedAt: string | null = null;
 let lastTickFinishedAt: string | null = null;
@@ -327,6 +336,38 @@ const fetchRecentVideosViaDataApi = async (
   }
 };
 
+/**
+ * The RSS feed has been serving new uploads to Render's egress up to ~20h
+ * late (first-seen times cluster once or twice a day while the 5-minute tick
+ * runs around the clock). With a Data API key, also read the channel's uploads
+ * playlist on every tick (playlistItems.list = 1 quota unit; the uploads id is
+ * derived from the channel id, so no channels.list call) and merge it with the
+ * feed. Failure here never fails the tick; the feed result stands.
+ */
+export const mergeVideoEntries = (feed: LatestEntry[], extra: LatestEntry[]): LatestEntry[] => {
+  const seen = new Set(feed.map((entry) => entry.id));
+  return [...feed, ...extra.filter((entry) => !seen.has(entry.id))];
+};
+
+const uploadsPlaylistIdFor = (channelId: string): string | null =>
+  /^UC[\w-]{22}$/.test(channelId) ? `UU${channelId.slice(2)}` : null;
+
+const fetchUploadsAlongsideFeed = async (channelId: string, sourceId: number): Promise<LatestEntry[]> => {
+  if (!config.youtubeDataApiKey) return [];
+  const playlistId = uploadsPlaylistIdFor(channelId);
+  if (!playlistId) return [];
+  try {
+    return uploadsToEntries(await fetchYouTubeUploadsPlaylistItems(playlistId, 10));
+  } catch (error) {
+    console.warn('[youtube] uploads playlist poll failed; using feed only', {
+      sourceId,
+      channelId,
+      error: formatUnknownError(error),
+    });
+    return [];
+  }
+};
+
 const recoverVideoEntries = async (
   channelId: string,
   row: SourceRow,
@@ -465,6 +506,25 @@ const preserveSourceLiterals = (rawContent: string, data: EditedCommunityPost): 
   };
 };
 
+/**
+ * Hard length caps on the AI edit, so a verbose model answer can't push the
+ * card past Discord limits or bury the post. The original text still goes to
+ * the overflow thread when it is long.
+ */
+export const clampEditedPost = (data: EditedCommunityPost): EditedCommunityPost => {
+  const clip = (value: string, max: number): string => {
+    const text = value.trim();
+    if (text.length <= max) return text;
+    return `${text.slice(0, safeBreakIndex(text, max - 1)).trimEnd()}…`;
+  };
+  return {
+    title: clip(data.title, 60),
+    subtitle: data.subtitle ? clip(data.subtitle, 120) : undefined,
+    body: clip(data.body, 1500),
+    highlights: data.highlights?.slice(0, 6).map((item) => clip(item, 160)),
+  };
+};
+
 export const editCommunityPost = async (authorName: string, rawContent: string): Promise<{ data: EditedCommunityPost, modelId: string } | null> => {
   const resolvedModel = getPrimaryTextModel('summary');
   if (!resolvedModel) {
@@ -505,7 +565,7 @@ ${rawContent}`,
       providerMetadata,
       metadata: { step: 'edit_community_post', authorName },
     });
-    return { data: preserveSourceLiterals(rawContent, object), modelId: resolvedModel.modelId };
+    return { data: preserveSourceLiterals(rawContent, clampEditedPost(object)), modelId: resolvedModel.modelId };
   } catch (error) {
     const errClass = error instanceof Error ? error.name : typeof error;
     const errMsg = error instanceof Error ? error.message : String(error);
@@ -580,6 +640,15 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
   let entries: LatestEntry[];
   try {
     entries = await fetchRecentVideos(channelId);
+    const uploads = await fetchUploadsAlongsideFeed(channelId, row.id);
+    const merged = mergeVideoEntries(entries, uploads);
+    if (merged.length > entries.length) {
+      console.log('[youtube] uploads playlist found entries missing from feed', {
+        sourceId: row.id,
+        ids: merged.slice(entries.length).map((entry) => entry.id),
+      });
+    }
+    entries = merged;
   } catch (feedError) {
     const fallback = await fetchRecentVideosViaDataApi(channelId, feedError, row.id);
     if (!fallback) throw feedError;
@@ -599,8 +668,9 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
     candidates = await recoverVideoEntries(channelId, row, entries);
   }
   if (candidates.length === 0) {
-    // This is the critical quota fast path: unchanged feeds do not touch the
-    // Data API, video watch HTML, or the YouTube item table.
+    // This is the critical quota fast path: unchanged sources make no further
+    // Data API calls (only the 1-unit uploads poll above), no video watch
+    // HTML request, and no YouTube item write.
     if (entries.some((entry) => entry.id === row.last_post_id) && Math.random() < 0.05) {
       await updateRow(row, entries.find((entry) => entry.id === row.last_post_id)!);
     }
@@ -649,6 +719,13 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
       youtubeId: latest.id,
       kind: isShorts ? 'shorts' : 'video',
       channelId: row.channel_id,
+      insight: insightColumns({
+        editMode: 'none',
+        editModel: null,
+        editReason: 'video_card',
+        sourceLanguage: null,
+        sourcePublishedAt: videoMetadata?.publishedAt ?? latest.published,
+      }),
     });
     if (!claimed) {
       await updateRow(row, latest);
@@ -781,8 +858,21 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     },
   };
 
-  // Attempt to use AI to edit the post
-  const aiResult = await editCommunityPost(latest.author, latest.content);
+  // The AI edit is reserved for posts that need translation or condensing.
+  // Which path ran, and with which model, is recorded on the ledger row only;
+  // nothing about it is rendered to Discord users.
+  const sourceLanguage = detectSourceLanguage(latest.content);
+  const wantsAiEdit = shouldUseAiEdit(sourceLanguage, latest.content);
+  const aiResult = wantsAiEdit ? await editCommunityPost(latest.author, latest.content) : null;
+  const editInsight = insightColumns({
+    editMode: aiResult ? 'ai' : 'heuristic',
+    editModel: aiResult?.modelId ?? null,
+    editReason: aiResult
+      ? (sourceLanguage === 'ko' ? 'ai_long_post' : 'ai_translation')
+      : wantsAiEdit ? 'ai_failed_fallback' : 'short_korean_post',
+    sourceLanguage,
+    sourcePublishedAt: latest.published || null,
+  });
   if (aiResult) {
     intentBase = {
       ...intentBase,
@@ -792,7 +882,6 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
       highlights: aiResult.data.highlights,
       metadata: {
         editor: 'ai',
-        editorModel: aiResult.modelId,
         editedAt: new Date().toISOString(),
       },
     };
@@ -832,6 +921,7 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     youtubeId: latest.id,
     kind: 'community_post',
     channelId: row.channel_id,
+    insight: editInsight,
   });
   if (!claimed) {
     await updateRow(row, latest);
@@ -1061,6 +1151,29 @@ export const startYouTubeMonitor = (client: Client): void => {
   }
   runLifecycle();
   lifecycleTimer = setInterval(runLifecycle, config.youtubeLifecycleIntervalMs);
+
+  // Hourly internal upkeep: alert the operator about unresolved delivery
+  // claims and take one reaction snapshot per day-old delivery. Both are
+  // read-only toward Discord channels and independent of the tick.
+  const runInsights = () => {
+    if (insightsRunning || isSupabaseDataApiRestricted()) return;
+    insightsRunning = true;
+    const supabase = getSupabaseClient();
+    void Promise.allSettled([
+      alertStaleYouTubeDeliveries(supabase),
+      collectYouTubeDeliveryReactions(client, supabase),
+    ])
+      .then(([alerts, reactions]) => {
+        const queued = alerts.status === 'fulfilled' ? alerts.value : 0;
+        const observed = reactions.status === 'fulfilled' ? reactions.value : 0;
+        if (queued || observed) console.log('[youtube-insights] upkeep', { queued, observed });
+      })
+      .finally(() => {
+        insightsRunning = false;
+      });
+  };
+  setTimeout(runInsights, 60_000).unref?.();
+  insightsTimer = setInterval(runInsights, 60 * 60_000);
 };
 
 export const getYouTubeMonitorStatus = () => ({
@@ -1079,4 +1192,5 @@ export const getYouTubeMonitorStatus = () => ({
   webSubRenewing: Boolean(webSubTimer),
   lifecycleRunning,
   lifecycleScheduled: Boolean(lifecycleTimer),
+  insightsScheduled: Boolean(insightsTimer),
 });

@@ -1,4 +1,5 @@
 import { tool } from 'ai';
+import { config } from './config.js';
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchServerContext } from './muelContext.js';
@@ -81,7 +82,7 @@ const summarizeSubscriptionRows = (rows: Awaited<ReturnType<typeof listYouTubeSu
 };
 
 export const buildAgentTools = (ctx: AgentToolContext) => {
-  return {
+  const tools = {
     get_server_context: tool({
       description:
         'Fetch a cross-product snapshot: YouTube subscriptions, recent dreams (Weave), and the latest community post cache. Use this only when the user asks about recent news, posts, or dream context broadly.',
@@ -346,7 +347,15 @@ export const buildAgentTools = (ctx: AgentToolContext) => {
         return lines.join('\n');
       },
     }),
+  };
 
+  // Community digests summarize whole channel conversations, including
+  // channels the asker may not read. They stay internal by default (operator
+  // decision 2026-12-12); the summarizer itself keeps running. When enabled,
+  // results are limited to the asker's guild.
+  if (!config.communityDigestToolEnabled) return tools;
+  return {
+    ...tools,
     search_community_docs: tool({
       description:
         'Search summarized community digests (muel_community_digests) by keyword. Use when the user asks about a past channel surge, recap, or summary topic.',
@@ -355,10 +364,12 @@ export const buildAgentTools = (ctx: AgentToolContext) => {
         limit: z.number().int().min(1).max(8).default(5),
       }),
       execute: async ({ query, limit }: { query: string; limit: number }) => {
+        if (!ctx.currentGuildId) return '관련된 다이제스트가 없어.';
         const ilike = `%${query.replaceAll('%', '\\%').replaceAll('_', '\\_')}%`;
         const { data, error } = await ctx.supabase
           .from('muel_community_digests')
           .select('title, summary, highlights, created_at, channel_id')
+          .eq('guild_id', ctx.currentGuildId)
           .or(`title.ilike.${ilike},summary.ilike.${ilike}`)
           .order('created_at', { ascending: false })
           .limit(limit);

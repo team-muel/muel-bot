@@ -117,12 +117,20 @@ export async function upsertYouTubeItem(
  */
 export async function claimYouTubeDelivery(
   supabase: SupabaseClient,
-  input: { sourceId: number; youtubeId: string; kind: string; channelId?: string | null },
+  input: {
+    sourceId: number;
+    youtubeId: string;
+    kind: string;
+    channelId?: string | null;
+    /** Internal-only bookkeeping columns written with the new claim. */
+    insight?: Record<string, unknown>;
+  },
 ): Promise<boolean> {
   const { data, error } = await supabase
     .from('muel_youtube_deliveries')
     .upsert(
       {
+        ...(input.insight ?? {}),
         source_id: input.sourceId,
         youtube_id: input.youtubeId,
         kind: input.kind,

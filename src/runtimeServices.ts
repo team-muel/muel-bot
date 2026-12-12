@@ -4,6 +4,7 @@ import { startArchivist } from './archivist/index.js';
 import { configureJobWorker, runJobWorkerLoop } from './jobWorker.js';
 import { getSupabaseClient } from './supabase.js';
 import { startFeedbackObserver } from './feedbackObserver.js';
+import { startOpsOutbox } from './opsOutbox.js';
 import { runProviderHealthcheck } from './providerHealthcheck.js';
 import { initPromptOverlays } from './promptOverlays.js';
 import { runSocialEval } from './socialEval.js';
@@ -32,6 +33,7 @@ export const startRuntimeServices = async (client: Client<true>): Promise<void> 
   if (config.enableYoutubeMonitor) startYouTubeMonitor(client);
   startProactiveScheduler(client, supabase);
   startFeedbackObserver(client, supabase);
+  startOpsOutbox(client, supabase);
 
   if (!isSupabaseDataApiRestricted()) {
     void runSocialEval(supabase).catch((error) => {

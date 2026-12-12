@@ -233,7 +233,7 @@ export const generateMuelReply = async (
 
   if (!config.googleGenerativeAiApiKey && !config.mindlogicApiKey && !config.nvidiaApiKey) {
     return {
-      text: localFallback ?? 'AI 응답 엔진이 아직 연결되지 않았어. Gemini, MindLogic 또는 NVIDIA API 키를 설정해야 해.',
+      text: localFallback ?? '지금은 대답할 준비가 안 돼 있어. 조금 뒤에 다시 불러줘.',
       model: localFallback ? 'local-fallback' : 'not-configured',
       provider: 'none',
       metadata: {
