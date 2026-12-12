@@ -148,6 +148,26 @@ export async function claimYouTubeDelivery(
   throw new Error(`YouTube delivery ${input.youtubeId} needs reconciliation (state=${existing.data?.status ?? 'unknown'}); source cursor preserved`);
 }
 
+/**
+ * Read-only look at an item's delivery ledger state, without claiming it.
+ *
+ * Returns 'new' when no row exists, 'delivered' for a confirmed delivery, and
+ * throws the same reconciliation error as claimYouTubeDelivery for pending,
+ * uncertain, or legacy claims. Callers use this before expensive work (the AI
+ * edit) so an item stuck awaiting reconciliation is not re-edited every tick.
+ */
+export async function peekYouTubeDeliveryState(
+  supabase: SupabaseClient,
+  input: { sourceId: number; youtubeId: string },
+): Promise<'new' | 'delivered'> {
+  const { data, error } = await supabase.from('muel_youtube_deliveries')
+    .select('status').eq('source_id', input.sourceId).eq('youtube_id', input.youtubeId).maybeSingle();
+  if (error) throw new Error(`YouTube delivery state lookup failed: ${error.message}`, { cause: error });
+  if (!data) return 'new';
+  if (data.status === 'delivered') return 'delivered';
+  throw new Error(`YouTube delivery ${input.youtubeId} needs reconciliation (state=${data.status ?? 'unknown'}); source cursor preserved`);
+}
+
 /** Checkpoint actual Discord receipts before recording complete delivery. */
 export function createYouTubeDeliveryRecorder(
   supabase: SupabaseClient,

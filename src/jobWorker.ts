@@ -34,6 +34,8 @@ import {
   type SupabaseRestrictionStatus,
 } from './serviceRestriction.js';
 import { mapWithConcurrency } from './utils/concurrency.js';
+import { withDeadline } from './utils/deadline.js';
+import { getJobDeadlineMs } from './jobDeadlines.js';
 
 type JobRow = {
   id: string;
@@ -281,7 +283,10 @@ const processClaimedJob = async (
   job: JobRow,
 ): Promise<void> => {
   try {
-    await processJob(job);
+    // The loop awaits the whole claimed batch, so a job that never settles
+    // would stall every later job (2026-12-11: 8h+ stall, ~100 jobs queued).
+    // On deadline the job goes through the normal fail_job retry path.
+    await withDeadline(processJob(job), getJobDeadlineMs(job.type), `job ${job.type} ${job.id}`);
     const { error } = await supabase.rpc('complete_job', { p_job_id: job.id });
     if (error) throw error;
     workerStatus.lastProcessedJobId = job.id;

@@ -65,6 +65,11 @@ const getMindlogicProvider = () => {
       name: 'mindlogic',
       baseURL: 'https://factchat-cloud.mindlogic.ai/v1/gateway',
       apiKey: config.mindlogicApiKey,
+      // The gateway's Chat Completions accepts response_format json_schema.
+      // Without this flag Output.object() is downgraded to json_object (AI SDK
+      // warning "responseFormat is not supported"), the model guesses keys and
+      // summary/extract calls fail schema validation.
+      supportsStructuredOutputs: config.mindlogicStructuredOutputs,
     });
   }
   return mindlogicProvider;
@@ -103,7 +108,7 @@ export const getGeminiTextModel = (task: MuelModelTask): ResolvedMuelModel | nul
   const primary = withTelemetry(google(modelId) as any, { provider: 'gemini', modelId, task });
   const gateway = buildGatewayLaneModel(task);
   return {
-    model: withFallback(primary, gateway, { fromModelId: modelId, toModelId: `mindlogic:${config.mindlogicModel}`, task }),
+    model: withFallback(primary, gateway, { fromModelId: modelId, toModelId: `mindlogic:${config.mindlogicModel}`, task, paymentCooldownMs: config.aiPrimaryPaymentCooldownMs }),
     provider: 'gemini',
     modelId,
     task,
@@ -168,7 +173,7 @@ export const getMindlogicTextModel = (modelId: string, task: MuelModelTask): Res
     ? withTelemetry(google(geminiId) as any, { provider: 'gemini', modelId: geminiId, task })
     : null;
   return {
-    model: withFallback(primary, reverseFallback, { fromModelId: fullId, toModelId: geminiId, task }),
+    model: withFallback(primary, reverseFallback, { fromModelId: fullId, toModelId: geminiId, task, paymentCooldownMs: config.aiPrimaryPaymentCooldownMs }),
     provider: 'mindlogic',
     modelId: fullId,
     task,
@@ -190,7 +195,7 @@ export const getNvidiaLaneModel = (task: MuelModelTask): ResolvedMuelModel | nul
     ? withTelemetry(google(geminiId) as any, { provider: 'gemini', modelId: geminiId, task })
     : null;
   return {
-    model: withFallback(primary, reverseFallback, { fromModelId: fullId, toModelId: geminiId, task }),
+    model: withFallback(primary, reverseFallback, { fromModelId: fullId, toModelId: geminiId, task, paymentCooldownMs: config.aiPrimaryPaymentCooldownMs }),
     provider: 'nvidia',
     modelId: fullId,
     task,

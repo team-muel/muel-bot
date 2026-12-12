@@ -148,19 +148,84 @@ const markFallback = (result: any, ctx: { fromModelId: string; toModelId: string
   };
 };
 
+// ── Payment-required circuit (402) ─────────────────────────────────────────
+// Gemini prepay ("Your prepayment credits are depleted") answers HTTP 402 and
+// will keep doing so until someone tops up; Google advises not to retry it.
+// Credits are per provider account, so the circuit is keyed by provider and
+// shared by every lane that uses it as primary.
+const DEFAULT_PAYMENT_COOLDOWN_MS = 10 * 60_000;
+const paymentBlockedUntil = new Map<string, number>();
+
+export const isPaymentRequiredError = (err: unknown): boolean => {
+  const anyErr = err as { statusCode?: unknown; status?: unknown; lastError?: { statusCode?: unknown } } | null;
+  const status = anyErr?.statusCode ?? anyErr?.status ?? anyErr?.lastError?.statusCode;
+  if (status === 402) return true;
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return /prepayment credits are depleted|payment required/i.test(message);
+};
+
+export const primaryProviderKey = (fromModelId: string): string => {
+  const prefix = fromModelId.includes(':') ? fromModelId.split(':', 1)[0] : '';
+  return prefix || 'gemini';
+};
+
+export const isPrimaryPaymentBlocked = (providerKey: string, now = Date.now()): boolean => {
+  const until = paymentBlockedUntil.get(providerKey);
+  if (until === undefined) return false;
+  if (until <= now) {
+    paymentBlockedUntil.delete(providerKey);
+    return false;
+  }
+  return true;
+};
+
+export const resetPaymentCircuitForTests = (): void => {
+  paymentBlockedUntil.clear();
+};
+
+const openPaymentCircuit = (providerKey: string, cooldownMs: number, err: unknown): void => {
+  const alreadyOpen = isPrimaryPaymentBlocked(providerKey);
+  paymentBlockedUntil.set(providerKey, Date.now() + cooldownMs);
+  if (!alreadyOpen) {
+    console.warn('[ai-fallback] primary payment required; skipping primary', {
+      provider: providerKey,
+      cooldownMs,
+      error: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200),
+    });
+  }
+};
+
+type FallbackContext = {
+  fromModelId: string;
+  toModelId: string;
+  task?: string;
+  /** How long to skip the primary after a 402. Defaults to 10 minutes. */
+  paymentCooldownMs?: number;
+};
+
 export const withFallback = (
   primary: WrappableLM,
   fallback: WrappableLM | null,
-  ctx: { fromModelId: string; toModelId: string; task?: string },
+  ctx: FallbackContext,
 ): WrappableLM => {
   if (!fallback) return primary;
+  const providerKey = primaryProviderKey(ctx.fromModelId);
+  const cooldownMs = ctx.paymentCooldownMs ?? DEFAULT_PAYMENT_COOLDOWN_MS;
+  const noteFailure = (err: unknown): void => {
+    if (isPaymentRequiredError(err)) openPaymentCircuit(providerKey, cooldownMs, err);
+  };
   return wrapLanguageModel({
     model: primary,
     middleware: {
       wrapGenerate: async ({ doGenerate, params }) => {
+        if (isPrimaryPaymentBlocked(providerKey)) {
+          const result = await (fallback as any).doGenerate(stripGoogleNativeTools(params));
+          return markFallback(result, ctx);
+        }
         try {
           return await doGenerate();
         } catch (err) {
+          noteFailure(err);
           console.warn('[ai-fallback] generate primary->fallback', {
             from: ctx.fromModelId,
             to: ctx.toModelId,
@@ -173,9 +238,14 @@ export const withFallback = (
         }
       },
       wrapStream: async ({ doStream, params }) => {
+        if (isPrimaryPaymentBlocked(providerKey)) {
+          const result = await (fallback as any).doStream(stripGoogleNativeTools(params));
+          return markFallback(result, ctx);
+        }
         try {
           return await doStream();
         } catch (err) {
+          noteFailure(err);
           console.warn('[ai-fallback] stream primary->fallback', {
             from: ctx.fromModelId,
             to: ctx.toModelId,

@@ -58,6 +58,9 @@ export const config = {
   port: Number(process.env.PORT ?? 3000),
   supabaseUrl: optionalEnv('SUPABASE_URL'),
   supabaseServiceRoleKey: optionalEnv('SUPABASE_SERVICE_ROLE_KEY') ?? optionalEnv('SUPABASE_KEY'),
+  // supabase-js has no request timeout of its own; a stalled socket would hang
+  // the awaiting caller forever. Generous enough for storage uploads.
+  supabaseFetchTimeoutMs: positiveIntegerEnv('SUPABASE_FETCH_TIMEOUT_MS', 120_000),
   googleGenerativeAiApiKey: optionalEnv('GOOGLE_GENERATIVE_AI_API_KEY') ?? optionalEnv('GEMINI_API_KEY'),
   muelAiModel: optionalEnv('MUEL_AI_MODEL') ?? DEFAULT_LANE_MODEL,
   muelChatModel: optionalEnv('MUEL_CHAT_MODEL') ?? optionalEnv('MUEL_AI_MODEL') ?? DEFAULT_LANE_MODEL,
@@ -73,6 +76,14 @@ export const config = {
   nvidiaModel: optionalEnv('NVIDIA_MODEL') ?? 'deepseek-ai/deepseek-v4-pro',
   mindlogicApiKey: optionalEnv('MINDLOGIC_API_KEY'),
   mindlogicModel: optionalEnv('MINDLOGIC_MODEL') ?? 'gemini-3.6-flash',
+  // MindLogic Chat Completions accepts response_format json_schema. Without it
+  // the AI SDK downgrades Output.object to json_object, the model guesses the
+  // keys, and summary/extract calls fail schema validation. Kill switch: false.
+  mindlogicStructuredOutputs: booleanEnv('MINDLOGIC_STRUCTURED_OUTPUTS', true),
+  // After a 402 (e.g. Gemini "prepayment credits are depleted") skip the
+  // primary and go straight to the fallback for this long. Google advises not
+  // to retry 402s; retrying cost ~10s per call while credits were empty.
+  aiPrimaryPaymentCooldownMs: positiveIntegerEnv('AI_PRIMARY_PAYMENT_COOLDOWN_MS', 10 * 60_000),
   // chat 레인 프로바이더 스위치 — 잡담/lightweight 턴의 소셜 캘리브레이션(반어·드립·답장 문맥)
   // 개선용. mindlogic 이면 chat 레인만 MindLogic 게이트웨이의 frontier 모델로 라우팅.
   chatProvider: (optionalEnv('MUEL_CHAT_PROVIDER') ?? 'gemini') as 'gemini' | 'mindlogic',
@@ -91,6 +102,9 @@ export const config = {
   youtubeMonitorIntervalMs: Number(process.env.YOUTUBE_MONITOR_INTERVAL_MS ?? 5 * 60_000),
   youtubeFetchTimeoutMs: Number(process.env.YOUTUBE_FETCH_TIMEOUT_MS ?? 20_000),
   youtubeMonitorConcurrency: positiveIntegerEnv('YOUTUBE_MONITOR_CONCURRENCY', 3),
+  // Upper bound for one source row (feed fetch + AI edit + Discord send +
+  // receipts). A row that exceeds it is recorded as failed so the tick ends.
+  youtubeRowTimeoutMs: positiveIntegerEnv('YOUTUBE_ROW_TIMEOUT_MS', 3 * 60_000),
   youtubeDataApiKey: optionalEnv('YOUTUBE_DATA_API_KEY'),
   // Community Posts still have no supported Data API resource. Product behavior
   // remains enabled, but it has an immediate kill switch because the experimental
@@ -122,6 +136,10 @@ export const config = {
   spamBlockMentionMinConfidence: Number(process.env.MUEL_SPAM_BLOCK_MENTION_MIN_CONFIDENCE ?? 0.95),
   enableJobWorker: booleanEnv('ENABLE_JOB_WORKER', booleanEnv('ENABLE_MEMORY_WORKER', true)),
   jobWorkerConcurrency: positiveIntegerEnv('JOB_WORKER_CONCURRENCY', 2),
+  // Upper bound for one claimed job (research jobs get the AI-Q poll budget
+  // plus margin instead). Past it the job is failed and retried so one hung
+  // await can no longer freeze the whole queue.
+  jobTimeoutMs: positiveIntegerEnv('JOB_TIMEOUT_MS', 15 * 60_000),
   enableYoutubeMonitor: booleanEnv('ENABLE_YOUTUBE_MONITOR', true),
   enableHttpInteractions: booleanEnv('ENABLE_HTTP_INTERACTIONS', false),
   registerDiscordCommandsOnReady: booleanEnv('REGISTER_DISCORD_COMMANDS_ON_READY', false),
