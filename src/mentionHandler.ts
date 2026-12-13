@@ -160,7 +160,7 @@ const handlePrivacyLimitedMention = async (client: Client<true>, message: Messag
   }
   try {
     const reply = await withDeadline(generateMuelReply({
-      mode: 'text-only', supabase: getSupabaseClient(), userText: text,
+      mode: 'text-only', userText: text,
     }), config.mentionReplyTimeoutMs, 'privacyLimitedReply');
     const chunks = toDiscordReplyChunks(reply.text);
     const sent = await message.reply({ content: chunks[0]!, allowedMentions: { parse: [], repliedUser: false } });

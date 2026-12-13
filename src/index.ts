@@ -47,8 +47,6 @@ startRuntimeHttpServer({
     gomdoriReady: !gomdoriClient || gomdoriClient.isReady(),
     gomdoriLoginError: gomdoriConnection.loginError,
   })),
-  getMuelConnectionStatus: () => ({ ...muelConnection }),
-  getGomdoriConnectionStatus: () => ({ ...gomdoriConnection }),
 });
 
 usePublicDiscordGateway(client, 'muel');

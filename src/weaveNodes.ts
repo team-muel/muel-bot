@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseClient } from './supabase.js';
 import { embedMuelText } from './muelEmbeddings.js';
+import { isPrivacyHoldActive } from './privacyHold.js';
 import { config } from './config.js';
 
 /**
@@ -65,6 +66,9 @@ const MAX_TAGS = 12;
  * 절대 throw 하지 않는다.
  */
 export const insertWeaveNode = async (input: InsertWeaveNodeInput): Promise<string | null> => {
+  // This is a secondary copy, independent of the direct memo and delivery
+  // ledgers. Guard every producer before embedding or obtaining a DB client.
+  if (isPrivacyHoldActive()) return null;
   const body = input.body?.trim();
   if (!body) return null;
 

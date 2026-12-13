@@ -104,13 +104,9 @@ Expected runtime shape:
 - `/live` returns `200 OK` whenever the HTTP process is alive; do not use it as the Render deployment health check.
 - `/ready` returns `200` when ready, `503` with `degradedReasons` when not.
 - `/discord/interactions` is configured only when HTTP interactions are intentionally enabled.
-- JSON root has `ok: true`.
-- `muel.wsStatus` is `0` after warmup.
-- `gomdori.wsStatus` is `0` after warmup when `GOMDORI_BOT_TOKEN` is set.
-- `loginError` is `null`; if it is not null, treat the service as degraded.
-- A null `loginError` does not establish readiness: a pending login can have no error yet. Check `wsStatus`, `/health`, and the `[muel-connection]` / `[gomdori-connection]` logs for gateway discovery, REST rate limits, and shard transitions. Respect Discord's reported retry delay.
-- Root JSON `commit` identifies `RENDER_GIT_COMMIT` for deployment verification.
-- Root JSON `muel.retryAt` / `gomdori.retryAt` exposes an active Gateway discovery rate-limit deadline; `/ready` remains 503 until the bots actually connect. Do not restart or change IPs to bypass a Discord restriction. discord.js retries after the server's deadline.
+- `/` and `/ready` publish selected service flags, stable degradation reasons and counters with caching disabled. Use the Render deployment record for the commit and restricted logs for connection details. Unknown routes return 404.
+- Use the exact path `POST /admin/reregister-commands` with the header `Authorization: Bearer <MUEL_ADMIN_TOKEN>` for authorized manual registration. Never put the token in a URL.
+- While the privacy hold is active, explicit text questions use only the configured chat provider. An unavailable provider can interrupt replies. Check the selected provider and its quota before rollout. Automatic Weave copies and shared video cache writes are paused. Verify YouTube delivery using the delivery ledger.
 
 ## 2026-09-05 Discord connection incident
 

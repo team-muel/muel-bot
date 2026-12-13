@@ -112,10 +112,12 @@ const dependencies = {
   getRuntimeStatus: () => ({
     ok: false,
     degradedReasons: ['supabase_test_failure'],
-    youtubeMonitor: {}, jobWorker: {}, archivist: {}, commands: {}, supabaseRestriction: {},
+    youtubeMonitor: { lastTickMessage: 'hidden-detail' },
+    jobWorker: { lastProcessedJobId: 'hidden-job', lastError: 'hidden-detail' },
+    archivist: { channelHistoryReconcile: { channelIds: ['hidden-channel'] }, lastError: 'hidden-error' },
+    commands: { registered: ['hidden-command'] },
+    supabaseRestriction: { reason: 'hidden-reason' },
   }),
-  getMuelConnectionStatus: () => ({ readyAt: null, loginError: null }),
-  getGomdoriConnectionStatus: () => ({ readyAt: null, loginError: null }),
 };
 
 const server = createRuntimeHttpServer(dependencies);
@@ -123,6 +125,26 @@ server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 try {
+  for (const path of ['/', '/ready', '/ready?probe=1', '/unknown']) {
+    const response = await fetch(baseUrl + path);
+    assert.equal(response.status, path === '/' ? 200 : path === '/unknown' ? 404 : 503);
+    assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+    const body = await response.json();
+    assert.doesNotMatch(JSON.stringify(body), /hidden-|loginError|channelIds|lastProcessedJobId|registered/);
+    if (path !== '/unknown') assert.deepEqual(body.degradedReasons, ['supabase_test_failure']);
+  }
+  const saved = process.env.MUEL_ADMIN_TOKEN;
+  try {
+    process.env.MUEL_ADMIN_TOKEN = 'test-fixture';
+    const admin = baseUrl + '/admin/reregister-commands';
+    assert.equal((await fetch(admin + '?token=test-fixture', { method: 'POST' })).status, 404);
+    assert.equal((await fetch(admin, { method: 'POST', headers: { authorization: 'Bearer test-invalid' } })).status, 403);
+    // Gateway is deliberately offline. This checks authentication without publishing anything.
+    assert.equal((await fetch(admin, { method: 'POST', headers: { authorization: 'Bearer test-fixture' } })).status, 503);
+  } finally {
+    if (saved === undefined) delete process.env.MUEL_ADMIN_TOKEN;
+    else process.env.MUEL_ADMIN_TOKEN = saved;
+  }
   assert.equal((await fetch(`${baseUrl}/live`)).status, 200);
   assert.equal((await fetch(`${baseUrl}/health`)).status, 503, 'pending login must fail deployment health');
   recordDiscordRetryAfter('muel', '60');

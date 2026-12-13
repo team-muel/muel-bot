@@ -6,7 +6,7 @@ import {
   getCommandRegistrationStatus,
   registerMuelCommands,
 } from './discordCommandRegistry.js';
-import { getHubChannelStatus } from './hubChannels.js';
+import { timingSafeEqual } from 'node:crypto';
 import {
   getArchiveOpenApiDocument,
   handleArchivePersonalRequest,
@@ -16,17 +16,10 @@ import { handleYouTubeWebSubRequest } from './youtubeWebSub.js';
 import { getDiscordRetryAt } from './discordConnection.js';
 import type { RuntimeStatus } from './runtimeStatus.js';
 
-type ConnectionStatus = {
-  readyAt: string | null;
-  loginError: string | null;
-};
-
 type RuntimeHttpServerDependencies = {
   client: Client;
   gomdoriClient: Client | null;
   getRuntimeStatus: () => RuntimeStatus;
-  getMuelConnectionStatus: () => ConnectionStatus;
-  getGomdoriConnectionStatus: () => ConnectionStatus;
 };
 
 const writeJson = (
@@ -39,6 +32,38 @@ const writeJson = (
   response.end(JSON.stringify(body));
 };
 
+// Preserve monitoring signals without serializing internal state, IDs or
+// exception text. New fields are private until explicitly added here.
+const publicStatus = (state: RuntimeStatus) => ({
+  ok: state.ok,
+  degradedReasons: state.degradedReasons,
+  youtubeMonitor: {
+    running: state.youtubeMonitor.running,
+    lastTickStatus: state.youtubeMonitor.lastTickStatus,
+    lastTickChecked: state.youtubeMonitor.lastTickChecked,
+    lastTickFailed: state.youtubeMonitor.lastTickFailed,
+  },
+  jobWorker: { running: state.jobWorker.running, currentDelayMs: state.jobWorker.currentDelayMs },
+  archivist: {
+    ready: state.archivist.ready,
+    retryScheduled: state.archivist.retryScheduled,
+    backfillRunning: Boolean(state.archivist.backfill?.running),
+    backfillFailed: Boolean(state.archivist.backfill?.lastError),
+  },
+  supabaseRestriction: {
+    active: state.supabaseRestriction.active,
+    nextProbeAt: state.supabaseRestriction.nextProbeAt,
+  },
+});
+
+const adminAuthorized = (request: http.IncomingMessage): boolean => {
+  const token = process.env.MUEL_ADMIN_TOKEN?.trim();
+  if (!token) return false;
+  const expected = Buffer.from('Bearer ' + token);
+  const supplied = Buffer.from(request.headers.authorization ?? '');
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+};
+
 export const createRuntimeHttpServer = (
   dependencies: RuntimeHttpServerDependencies,
 ): http.Server => {
@@ -46,18 +71,18 @@ export const createRuntimeHttpServer = (
     client,
     gomdoriClient,
     getRuntimeStatus,
-    getMuelConnectionStatus,
-    getGomdoriConnectionStatus,
   } = dependencies;
 
   return http.createServer((request, response) => {
-    if (request.url === '/live') {
+    response.setHeader('cache-control', 'private, no-store');
+    const path = request.url?.split('?', 1)[0];
+    if (path === '/live') {
       response.writeHead(200, { 'content-type': 'text/plain' });
       response.end('OK');
       return;
     }
 
-    if (request.url === '/health') {
+    if (path === '/health') {
       const muelReady = client.isReady();
       const gomdoriReady = !gomdoriClient || gomdoriClient.isReady();
       if (muelReady && gomdoriReady) {
@@ -82,9 +107,9 @@ export const createRuntimeHttpServer = (
       return;
     }
 
-    if (request.url === '/ready') {
+    if (path === '/ready' || path === '/') {
       const runtime = getRuntimeStatus();
-      writeJson(response, runtime.ok ? 200 : 503, runtime);
+      writeJson(response, path === '/' || runtime.ok ? 200 : 503, publicStatus(runtime));
       return;
     }
 
@@ -112,11 +137,9 @@ export const createRuntimeHttpServer = (
       return;
     }
 
-    if (request.url?.startsWith('/admin/reregister-commands') && request.method === 'POST') {
+    if (request.url === '/admin/reregister-commands' && request.method === 'POST') {
       void (async () => {
-        const adminToken = process.env.MUEL_ADMIN_TOKEN?.trim();
-        const url = new URL(request.url ?? '/', 'http://localhost');
-        if (!adminToken || url.searchParams.get('token') !== adminToken) {
+        if (!adminAuthorized(request)) {
           writeJson(response, 403, { error: 'forbidden' });
           return;
         }
@@ -133,63 +156,17 @@ export const createRuntimeHttpServer = (
             lastRegisteredAt: commands.lastRegisteredAt,
             lastRegisteredCommandNames: commands.registered,
           });
-        } catch (error) {
+        } catch {
           writeJson(response, 500, {
             ok: false,
-            error: error instanceof Error ? error.message : String(error),
+            error: 'registration_failed',
           });
         }
       })();
       return;
     }
 
-    const runtime = getRuntimeStatus();
-    const muelConnection = getMuelConnectionStatus();
-    const gomdoriConnection = getGomdoriConnectionStatus();
-    writeJson(response, 200, {
-      ok: runtime.ok,
-      degradedReasons: runtime.degradedReasons,
-      muel: {
-        bot: client.user?.tag ?? null,
-        retryAt: getDiscordRetryAt('muel'),
-        ...muelConnection,
-        wsStatus: client.ws.status,
-        ai: {
-          primaryProvider: config.googleGenerativeAiApiKey
-            ? 'gemini'
-            : config.nvidiaApiKey
-              ? 'nvidia'
-              : null,
-          geminiConfigured: Boolean(config.googleGenerativeAiApiKey),
-          geminiModel: config.muelAiModel,
-          nvidiaConfigured: Boolean(config.nvidiaApiKey),
-          nvidiaModel: config.nvidiaModel,
-        },
-      },
-      gomdori: gomdoriClient
-        ? {
-            bot: gomdoriClient.user?.tag ?? null,
-            retryAt: getDiscordRetryAt('gomdori'),
-            ...gomdoriConnection,
-            wsStatus: gomdoriClient.ws.status,
-          }
-        : null,
-      uptimeSeconds: Math.floor(process.uptime()),
-      commit: process.env.RENDER_GIT_COMMIT ?? null,
-      youtubeMonitor: runtime.youtubeMonitor,
-      jobWorker: runtime.jobWorker,
-      archivist: runtime.archivist,
-      supabaseRestriction: runtime.supabaseRestriction,
-      runtime: {
-        enableJobWorker: config.enableJobWorker,
-        enableYoutubeMonitor: config.enableYoutubeMonitor,
-        mentionReplyTimeoutMs: config.mentionReplyTimeoutMs,
-        enableHttpInteractions: config.enableHttpInteractions,
-        registerDiscordCommandsOnReady: config.registerDiscordCommandsOnReady,
-      },
-      hub: getHubChannelStatus(),
-      commands: runtime.commands,
-    });
+    writeJson(response, 404, { error: 'not_found' });
   });
 };
 

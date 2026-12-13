@@ -13,6 +13,7 @@ import {
   getGeminiTextModel,
   getGoogleSearchTool,
   getLaneModel,
+  getPrivateChatModel,
   type MuelModelTask,
 } from './modelRegistry.js';
 import { buildAgentTools } from './agentTools.js';
@@ -210,8 +211,10 @@ type Conversation = {
 };
 
 // A limited request carries no Discord identity, images or conversation data.
-type ReplyRequest = { userText: string; supabase: SupabaseClient }
-  & (Conversation | { mode: 'text-only' });
+type ReplyRequest = { userText: string } & (
+  | (Conversation & { supabase: SupabaseClient })
+  | { mode: 'text-only'; supabase?: never }
+);
 
 export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgentResult> => {
   const { userText, supabase } = request;
@@ -231,7 +234,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
   // stale weights.
   const preflightGuard = getPreflightGuard(userText);
   if (preflightGuard) {
-    if (databaseAvailable) {
+    if (databaseAvailable && supabase) {
       await saveGeneratedReply(supabase, chatId, preflightGuard.reply, 'none', `policy:${preflightGuard.reason}`);
     }
     return {
@@ -266,7 +269,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     : null;
 
   const contextWindow = await buildMuelContextWindow({
-    supabase,
+    supabase: supabase ?? null,
     baseSystemPrompt: privacyLimited ? 'You are Muel, a helpful Discord assistant. Answer in Korean unless asked otherwise. Use only the current request; do not infer or disclose personal data about other people, claim prior memory, or claim access to any server data. Do not request secrets. Be clear when information is unavailable.' : composeSystemPrompt(),
     userText,
     authorName,
@@ -291,13 +294,13 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     diagnostics: contextDiagnostics,
   } = contextWindow;
 
-  const allTools = buildAgentTools({
+  const allTools = databaseAvailable && supabase ? buildAgentTools({
     supabase,
     currentChannelId,
     currentGuildId: guildId,
     relevantUserIds,
     currentUserId: sourceUserId ?? null,
-  });
+  }) : {};
   // During a known Supabase Fair Use restriction no tool is useful: memory,
   // hub, subscription, and community tools all depend on the unavailable
   // database and would only waste the tool budget. (The former external
@@ -333,7 +336,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
   ): Promise<MuelAgentResult> => {
     const { text, usage } = await generateText({
       model: aiModel,
-      maxRetries: 1,
+      maxRetries: privacyLimited ? 0 : 1,
       instructions: system,
       messages,
       tools: modelTools,
@@ -372,7 +375,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     // final step here), so persisted telemetry now reflects the whole turn.
     const tokens = normalizeUsage(usage as GenerateTextUsage | undefined);
 
-    if (databaseAvailable) {
+    if (databaseAvailable && supabase) {
       await saveGeneratedReply(supabase, chatId, finalText, provider, modelName);
     }
     return {
@@ -399,7 +402,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     : lightweightTurn
       ? CHAT_MODEL_TASK
       : 'heavy';
-  const primary = getLaneModel(chatLane);
+  const primary = privacyLimited ? getPrivateChatModel() : getLaneModel(chatLane);
   if (primary) {
     try {
       // Web search (Google grounding) is Gemini-only. DB tools remain gated.
