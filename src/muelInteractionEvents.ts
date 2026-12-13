@@ -46,7 +46,7 @@ const buildHelpMessage = () => renderDiscordMessage([{
   title: '명령어',
   body: [
     '/구독 - 유튜브 채널 구독 알림',
-    '/메모 - 뮤엘에게 기억시키기',
+    '/메모 - 개인 메모 작성·목록·삭제',
     '/허브 - 자동 대화 응답 (개인정보 보호 검토 중 제한)',
     '/개인정보 - 처리 안내',
     '/롤링페이퍼 - 멤버끼리 한 줄 남기기',
@@ -158,7 +158,7 @@ export const registerMuelInteractionEvents = (client: Client): void => {
         type: 'info-card',
         tone: 'warning',
         title: '알 수 없는 명령어',
-        body: '내가 아는 명령은 /도움말 /구독 /메모 /허브 /ping 이야.',
+        body: '/도움말 에서 사용 가능한 명령을 확인해 줘.',
       }]),
       flags: [MessageFlags.Ephemeral],
     });

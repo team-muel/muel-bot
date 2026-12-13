@@ -70,7 +70,17 @@ assert(
   `unexpected callers: ${JSON.stringify(unexpected)}`,
 );
 
-const mention = readFileSync(join(SRC, 'mentionHandler.ts'), 'utf8');
+const handler = readFileSync(join(SRC, 'mentionHandler.ts'), 'utf8');
+const mention = handler.slice(handler.indexOf('export const handleMuelMention ='));
+const limited = handler.slice(handler.indexOf('const handlePrivacyLimitedMention ='), handler.indexOf('export const handleMuelMention ='));
+assert('both mention paths are accounted for', (handler.match(/\bgenerateMuelReply\s*\(/g) ?? []).length === 2);
+assert('privacy path gates generation without classification, logging or persistence',
+  limited.indexOf('acquireMentionSlot(') >= 0 &&
+  limited.indexOf('acquireMentionSlot(') < limited.indexOf('generateMuelReply(') &&
+  !/classifyMentionIntent|logMuel|saveMessage|fetchUserHistory/.test(limited) &&
+  /finally\s*\{\s*limit.release/.test(limited));
+assert('privacy path returns before entering the router',
+  /if \(isPrivacyHoldActive\(\)\) \{\s*await handlePrivacyLimitedMention\(client, message\);\s*return;/.test(mention));
 assert(
   'mentionHandler still gates with shouldMuelRespond',
   /if \(!\(await shouldMuelRespond\(message, client\)\)\)/.test(mention),

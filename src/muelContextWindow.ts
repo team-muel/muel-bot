@@ -242,7 +242,9 @@ export const buildMuelContextWindow = async (
   // deterministic preflight guard (getPreflightGuard, run at the top of
   // generateMuelReply before any model call) still blocks the sensitive
   // categories regardless of the prompt.
-  if (lightweightTurn) {
+  if (opts.privacyLimited) {
+    pushSection('limitedCapabilities', 'Only text replies are available. Direct users to /개인정보 for details.', false);
+  } else if (lightweightTurn) {
     pushSection('capabilitiesCompact', CAPABILITY_BOUNDARIES_COMPACT, false);
   } else {
     pushSection('capabilities', formatCapabilityRegistryForPrompt(), false);
@@ -316,7 +318,9 @@ export const buildMuelContextWindow = async (
     }
   }
 
-  const { messages, hasImage } = buildConversationMessages(opts.history, maxMessages, opts.authorName);
+  const { messages, hasImage } = opts.privacyLimited
+    ? { messages: [{ role: 'user', content: [{ type: 'text', text: opts.userText }] }], hasImage: false }
+    : buildConversationMessages(opts.history, maxMessages, opts.authorName);
 
   if (hasImage) {
     pushSection('imageInstruction', [

@@ -151,10 +151,10 @@ const BARE_MENTION_PROMPT =
 
 /** No channel history, identifiers, persistent chat, personalization, or telemetry on this path. */
 const handlePrivacyLimitedMention = async (client: Client<true>, message: Message): Promise<void> => {
-  const text = minimizeDiscordPrompt(stripBotMention(message.content, client.user.id));
-  if (!text || text === '!muel' || text === '/muel') {
+  const text = minimizeDiscordPrompt(stripBotMention(message.content, client.user.id).replace(/^[!/]muel(?:\s+|$)/, ''));
+  if (!text) {
     await message.reply({
-      content: message.attachments.size > 0 ? '개인정보 보호 모드에서는 첨부 분석이 잠시 중단됐어. 질문을 텍스트로 보내줘.' : '왔어. 무엇을 도와줄까? 개인정보 안내는 /개인정보에서 볼 수 있어.',
+      content: message.attachments.size > 0 ? '개인정보 보호 모드에서는 첨부 분석이 잠시 중단됐어. 질문을 텍스트로 보내줘.' : '어떤 도움이 필요해? 예를 들어 “이 문장을 두 줄로 줄여줘”처럼 질문과 내용을 함께 보내줘. 지금은 이번 메시지만 읽어. 자세한 안내는 /개인정보에서 볼 수 있어.',
       allowedMentions: { parse: [], repliedUser: false },
     });
     return;

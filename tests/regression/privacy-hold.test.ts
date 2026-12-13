@@ -27,3 +27,20 @@ test('message ingress, worker reads, feedback, and direct reply have privacy gat
   assert.match(src('muelAgent.ts'), /databaseAvailable = databaseAvailable && !privacyLimited/);
   assert.match(src('muelAgent.ts'), /!privacyLimited && primary\.provider === 'gemini'/);
 });
+
+test('prefixes need a word boundary and current text cannot inherit context', async () => {
+  for (const content of ['!mueller', '/muelXYZ', 'ordinary !muel']) {
+    assert.equal(isExplicitPrivacyRequest({ directMessage: false, mentionedBot: false, repliedToBot: false, content }), false);
+  }
+  const { buildMuelContextWindow } = await import('../../src/muelContextWindow.js');
+  const result = await buildMuelContextWindow({
+    privacyLimited: true, userText: '오늘 일정', baseSystemPrompt: 'base',
+    supabase: new Proxy({} as any, { get() { throw Error('unexpected database access'); } }),
+    authorName: 'SENSITIVE', sourceUserId: 'SENSITIVE', guildTopology: 'SENSITIVE',
+    channelActivity: 'SENSITIVE', socialReadSection: 'SENSITIVE',
+    history: [{ id: 'old', role: 'user', parts: [{type: 'text', text: 'SENSITIVE'}, {type: 'image', image: 'SENSITIVE'}] } as any],
+  });
+  assert.deepEqual(result.messages, [{ role: 'user', content: [{type: 'text', text: '오늘 일정'}] }]);
+  assert.doesNotMatch(result.system, /SENSITIVE/);
+  assert.equal(result.hasImage || result.toolsEnabled, false);
+});

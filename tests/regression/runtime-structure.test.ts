@@ -13,6 +13,7 @@ const muelCommands = buildMuelGlobalCommands();
 const muelNames = muelCommands.map((command) => command.name);
 assert.deepEqual(muelNames, [
   '도움말',
+  '개인정보',
   '구독',
   'ping',
   '메모',
