@@ -1,4 +1,5 @@
 import type { Client } from 'discord.js';
+import { isPrivacyHoldActive } from './privacyHold.js';
 import { config } from './config.js';
 import { startArchivist } from './archivist/index.js';
 import { configureJobWorker, runJobWorkerLoop } from './jobWorker.js';
@@ -43,6 +44,10 @@ export const startRuntimeServices = async (client: Client<true>): Promise<void> 
     });
   }
 
+  if (isPrivacyHoldActive()) {
+    const provider = config.chatProvider;
+    console.info('[privacy] text-only provider', provider === 'mindlogic' || provider === 'gemini' ? provider : 'unavailable');
+  }
   void runProviderHealthcheck(supabase).catch((error) => {
     console.warn('[provider-healthcheck] crashed', error);
   });

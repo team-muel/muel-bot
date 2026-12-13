@@ -228,6 +228,24 @@ export const getBareTextModel = (provider: MuelModelProvider, modelId: string): 
   }
 };
 
+// Restricted prompts use a direct SDK client. The normal lane wrappers
+// include cross-provider retries and telemetry, even for a primary request.
+export const privateChatConfigured = (): boolean =>
+  config.chatProvider === 'mindlogic' ? Boolean(config.mindlogicApiKey)
+    : config.chatProvider === 'gemini' && Boolean(config.googleGenerativeAiApiKey);
+
+export const getPrivateChatModel = (): ResolvedMuelModel | null => {
+  if (!privateChatConfigured()) return null;
+  if (config.chatProvider === 'mindlogic') {
+    const client = getMindlogicProvider();
+    const id = config.mindlogicChatModel;
+    return client ? { model: client(id), provider: 'mindlogic', modelId: 'mindlogic:' + id, task: 'chat' } : null;
+  }
+  const client = getGoogleProvider();
+  const id = normalizeGeminiModelName(config.muelChatModel);
+  return client ? { model: client(id), provider: 'gemini', modelId: id, task: 'chat' } : null;
+};
+
 // 레인 주력 모델. heavy 레인은 MUEL_HEAVY_PROVIDER=nvidia 면 NVIDIA(예: deepseek-v4-flash)로
 // 라우팅 — substantive 턴의 reasoning/tool-use 전용. 실패 시 Gemini 역방향 폴백.
 // chat 레인은 MUEL_CHAT_PROVIDER=mindlogic 이면 MindLogic frontier 모델(MINDLOGIC_CHAT_MODEL)으로

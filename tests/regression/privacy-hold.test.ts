@@ -73,3 +73,58 @@ test('both command transports advertise the hold, HTTP does not promise gateway-
     assert.equal(text.includes('/롤링페이퍼'), !http);
   }
 });
+
+test('all secondary Weave producers stop before embedding or persistence', async (t) => {
+  const { insertWeaveNode } = await import('../../src/weaveNodes.js');
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw Error('unexpected fetch'); });
+  let calls = 0;
+  const client = { rpc: async () => { calls++; return { data: 'unexpected' }; } };
+  for (const sourceKind of ['community_post', 'community_video', 'research_report', 'auto_memo', 'user_memo', 'dream', 'subscription_signal'] as const) {
+    for (const embedding of [undefined, [0.5]]) {
+      assert.equal(await insertWeaveNode({ sourceKind, body: 'synthetic text', client: client as any, embedding }), null);
+    }
+  }
+  assert.equal(calls, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('limited prompts do not reach a second provider or a database, even on errors', async t => {
+  const { config } = await import('../../src/config.js');
+  const { generateMuelReply } = await import('../../src/muelAgent.js');
+  const { privateChatConfigured } = await import('../../src/modelRegistry.js');
+  const saved = { chatProvider: config.chatProvider, googleGenerativeAiApiKey: config.googleGenerativeAiApiKey, mindlogicApiKey: config.mindlogicApiKey };
+  t.after(() => { Object.assign(config, saved); });
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  let success = false;
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    calls.push(new URL(input instanceof Request ? input.url : String(input)).hostname);
+    if (success) return Response.json({
+      id: 'fixture', object: 'chat.completion', created: 1, model: 'fixture',
+      choices: [{ index: 0, message: { role: 'assistant', content: '반가워요.' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 },
+    });
+    return Response.json({ error: { message: 'synthetic failure', code: 503, status: 'UNAVAILABLE' } }, { status: 503 });
+  });
+  Object.assign(config, { googleGenerativeAiApiKey: 'fixture', mindlogicApiKey: 'fixture' });
+  const run = () => generateMuelReply({ mode: 'text-only', userText: '간단한 봄맞이 인사말을 짧은 문장 세 개로 제안해 줘.' });
+  for (const provider of ['mindlogic', 'gemini'] as const) {
+    Object.assign(config, { chatProvider: provider });
+    assert.ok(privateChatConfigured());
+    calls.length = 0;
+    await assert.rejects(run, /LLM All Failed/);
+    assert.deepEqual(calls, [provider === 'mindlogic' ? 'factchat-cloud.mindlogic.ai' : 'generativelanguage.googleapis.com']);
+  }
+  calls.length = 0;
+  Object.assign(config, { chatProvider: 'mindlogic', mindlogicApiKey: null });
+  assert.equal(privateChatConfigured(), false);
+  await assert.rejects(run, /provider-unavailable/);
+  assert.deepEqual(calls, []);
+  Object.assign(config, { mindlogicApiKey: 'fixture' });
+  success = true;
+  const reply = await run();
+  assert.equal(reply.text, '반가워요.');
+  assert.equal(reply.provider, 'mindlogic');
+  assert.deepEqual(calls, ['factchat-cloud.mindlogic.ai']);
+});

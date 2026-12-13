@@ -36,7 +36,7 @@ export type MuelContextWindow = {
 };
 
 export type BuildMuelContextWindowOptions = {
-  supabase: SupabaseClient;
+  supabase: SupabaseClient | null;
   baseSystemPrompt: string;
   userText: string;
   authorName: string;
@@ -252,7 +252,7 @@ export const buildMuelContextWindow = async (
 
   if (opts.privacyLimited) {
     pushSection('privacyLimited', 'Privacy mode: answer only the current question. No stored memory, channel history, server data, browsing, or personalization. Do not claim these are available.');
-  } else if (opts.skipDatabaseContext) {
+  } else if (opts.skipDatabaseContext || !opts.supabase) {
     pushSection('databaseDegraded', [
       '--- DATABASE DEGRADED MODE ---',
       'Supabase persistence and database-backed context are temporarily unavailable.',
@@ -268,7 +268,7 @@ export const buildMuelContextWindow = async (
 
   // P5 소셜 프로필 — 유저의 대화 레지스터(반말/드립 성향 등). 잡담 개인화 재료라
   // lightweight 턴에도 주입한다(단일 select, 저비용·실패 무해).
-  if (opts.sourceUserId && !opts.skipDatabaseContext && !opts.privacyLimited) {
+  if (opts.supabase && opts.sourceUserId && !opts.skipDatabaseContext && !opts.privacyLimited) {
     const profileText = await fetchSocialProfileText(opts.supabase, opts.sourceUserId, opts.authorName);
     if (profileText) pushSection('socialProfile', profileText);
   }
@@ -283,7 +283,7 @@ export const buildMuelContextWindow = async (
   let memorySkippedReason: MuelContextWindowDiagnostics['memorySkippedReason'] = null;
   if (opts.privacyLimited) {
     memorySkippedReason = 'missing-user';
-  } else if (opts.skipDatabaseContext) {
+  } else if (opts.skipDatabaseContext || !opts.supabase) {
     memorySkippedReason = 'error';
   } else if (!opts.sourceUserId) {
     memorySkippedReason = 'missing-user';

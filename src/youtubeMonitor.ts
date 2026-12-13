@@ -8,6 +8,7 @@ import {
 } from './youtubeCommunityScraper.js';
 import { parseYouTubeChannelId } from './youtubeSubscriptionStore.js';
 import { fetchWithTimeout } from './utils/network.js';
+import { isPrivacyHoldActive } from './privacyHold.js';
 import { cachePost } from './youtubePostCache.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
 import { renderDiscordComponentsV2WithFallback } from './rendering/discordComponentsV2.js';
@@ -563,7 +564,7 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
       },
     });
 
-    if (latest.content) {
+    if (!privateRow && !isPrivacyHoldActive() && latest.content) {
       cachePost({
         id: latest.id,
         title: latest.title,
@@ -746,7 +747,7 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     },
   });
 
-  if (latest.content) {
+  if (!privateRow && !isPrivacyHoldActive() && latest.content) {
     cachePost({
       id: latest.id,
       title: latest.title,
