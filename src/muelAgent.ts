@@ -392,7 +392,9 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
 
   // 1. Primary lane: provider switches choose MindLogic chat, NVIDIA heavy, or
   // Gemini. Casual/lightweight turns stay on chat; substantive turns use heavy.
-  const chatLane: MuelModelTask = hasImage
+  // During the hold, all explicit text stays on the configured chat lane.
+  // The length of a question must not change the provider receiving it.
+  const chatLane: MuelModelTask = privacyLimited ? CHAT_MODEL_TASK : hasImage
     ? 'vision'
     : lightweightTurn
       ? CHAT_MODEL_TASK

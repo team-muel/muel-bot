@@ -62,7 +62,7 @@ const collectArchivedThreads = async (
 ): Promise<GuildBasedChannel[]> => {
   const threads = new Map<string, GuildBasedChannel>();
   try {
-    const active = await guild.channels.fetchActiveThreads(false);
+    const active = await guild.channels.fetchActiveThreads(true);
     for (const thread of active.threads.values()) threads.set(thread.id, thread);
   } catch (error) {
     console.warn('[archivist] active thread enumeration failed', { error: errorMessage(error) });
@@ -79,7 +79,9 @@ const collectArchivedThreads = async (
       let before: Date | undefined;
       for (;;) {
         try {
-          const page = await manager.fetchArchived({ type, limit: 100, before }, false);
+          // Discord message hydration resolves guild and channel via the client
+          // cache. An uncached archived thread can produce incomplete messages.
+          const page = await manager.fetchArchived({ type, limit: 100, before }, true);
           const rows = [...page.threads.values()] as GuildBasedChannel[];
           if (rows.length === 0) break;
           for (const thread of rows) threads.set(thread.id, thread);
@@ -289,6 +291,21 @@ const reconcileRegisteredThreadHistories = async (
   });
 };
 
+// Require the complete page to belong to this exact source before advancing.
+// A cache miss must never be mistaken for a channel with no messages.
+export const validateArchivePage = (
+  rows: Pick<Message<true>, 'id' | 'guildId' | 'channelId' | 'author'>[],
+  guildId: string, channelId: string, before?: string,
+): void => {
+  for (const row of rows) {
+    if (!row || row.guildId !== guildId || row.channelId !== channelId)
+      throw new Error('Incomplete or foreign archive page');
+    if (!row.author?.id) throw new Error('Missing message author in archive page');
+    if (!/^\d+$/.test(row.id) || (before && BigInt(row.id) >= BigInt(before)))
+      throw new Error('Archive cursor did not move backwards');
+  }
+};
+
 const backfillChannel = async (
   store: ArchiveStore,
   channel: GuildTextBasedChannel,
@@ -303,7 +320,9 @@ const backfillChannel = async (
     // discord.js REST owns the rate-limit buckets and automatically sleeps on
     // 429. The runtime logs its rateLimited event so pauses remain observable.
     const page = await channel.messages.fetch({ limit: 100, ...(cursor ? { before: cursor } : {}) });
-    const rows = [...page.values()].sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+    const rows = [...page.values()];
+    validateArchivePage(rows, store.guildId, channel.id, cursor);
+    rows.sort((a, b) => BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0);
     if (rows.length === 0) {
       await store.saveChannelBackfillState(channel.id, cursor ?? null, true);
       return;
@@ -400,6 +419,7 @@ export const runArchiveBackfill = async (client: Client<true>, store: ArchiveSto
         console.warn('[archivist] archived thread backfill failed; cursor remains resumable', {
           channelId: channel.id,
           error: errorMessage(error),
+          location: error instanceof Error ? error.stack?.split('\n').find(line => /^    at /.test(line))?.slice(0, 150) : undefined,
         });
       }
     }

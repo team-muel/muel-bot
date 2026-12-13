@@ -74,3 +74,13 @@ test('another inbox and old public share controls are refused before reading or 
   assert.match(notices[0], /볼 수 없어/);
   assert.ok(notices.slice(1).every(text => text.includes('만료')));
 });
+
+test('archive checkpoints require a complete owned page and exact snowflake order', async () => {
+  const { validateArchivePage } = await import('../../src/archivist/workers.js');
+  const row = { guildId: 'g', channelId: 'c', id: '1000000000000000000', author: { id: 'a' } } as any;
+  validateArchivePage([row], 'g', 'c', '1000000000000000001');
+  for (const patch of [{ guildId: null }, { channelId: 'elsewhere' }, { author: null }, { id: 'invalid' }]) {
+    assert.throws(() => validateArchivePage([row, { ...row, ...patch }], 'g', 'c'));
+  }
+  assert.throws(() => validateArchivePage([row], 'g', 'c', row.id));
+});
