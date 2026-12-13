@@ -24,9 +24,10 @@ export const SUBSCRIBE_ACTION_LIST = 'list';
 export const SUBSCRIBE_ACTION_ADD = 'add';
 export const SUBSCRIBE_ACTION_REMOVE = 'remove';
 
-const getErrorMessage = (error: unknown): string => {
-  return error instanceof Error ? error.message : String(error);
-};
+const getErrorMessage = (error: unknown): string =>
+  error instanceof Error && error.message.startsWith('유효한 YouTube 채널 URL')
+    ? '채널 주소를 확인해 줘. 예시 · https://www.youtube.com/@YouTube'
+    : '결과를 확인하지 못했어. /구독 동작:조회로 목록을 확인한 뒤 다시 시도해 줘.';
 
 const buildSimpleEmbed = (title: string, description: string, tone: RenderTone = 'muel') =>
   renderDiscordMessage([{
@@ -137,7 +138,7 @@ export const handleSubscribeYouTubeCommand = async (
     const state = result.created ? '등록했어' : '이미 등록되어 있어';
     await interaction.editReply(buildSimpleEmbed(
       'YouTube 구독',
-      `${state}: [${toKindLabel(kind)}] ${formatYouTubeTarget(result.row)} -> ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`,
+      `${state}: [${toKindLabel(kind)}] ${formatYouTubeTarget(result.row)} → ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`,
       result.created ? 'success' : 'muel',
     ));
   } catch (error) {
@@ -156,7 +157,7 @@ export const handleSubscriptionListCommand = async (
       userId: interaction.guildId ? undefined : interaction.user.id,
     });
     if (rows.length === 0) {
-      await interaction.editReply(buildSimpleEmbed('구독 목록', '등록된 YouTube 구독이 없어요.', 'muel'));
+      await interaction.editReply(buildSimpleEmbed('구독 목록', '아직 받아보는 소식이 없어. /구독에서 추가와 영상 또는 게시글을 선택하고 채널 링크를 넣어 줘.', 'muel'));
       return;
     }
 
@@ -211,8 +212,8 @@ export const handleUnsubscribeCommand = async (
     await interaction.editReply(buildSimpleEmbed(
       result.deleted ? '구독 제거 완료' : '구독을 찾지 못했어요',
       result.deleted
-        ? `제거했어: [${toKindLabel(kind)}] ${formatYouTubeTarget(result.channelId)} -> ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`
-        : `제거할 항목이 없어: [${toKindLabel(kind)}] ${formatYouTubeTarget(result.channelId)} -> ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`,
+        ? `제거했어: [${toKindLabel(kind)}] ${formatYouTubeTarget(result.channelId)} → ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`
+        : `제거할 항목이 없어: [${toKindLabel(kind)}] ${formatYouTubeTarget(result.channelId)} → ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`,
       result.deleted ? 'success' : 'warning',
     ));
   } catch (error) {

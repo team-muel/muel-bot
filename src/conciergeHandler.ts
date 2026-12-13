@@ -1,3 +1,4 @@
+import { withDeadline } from './utils/deadline.js';
 import { isPrivacyHoldActive } from './privacyHold.js';
 import crypto from 'node:crypto';
 import type { ChatInputCommandInteraction, Client, Message } from 'discord.js';
@@ -398,28 +399,13 @@ export const handleHubChannelMessage = async (
       await typingChannel.sendTyping().catch(() => {});
     }
 
-    const reply = await Promise.race([
-      generateMuelReply(
-        supabase,
-        chatId,
-        userText,
-        authorName,
-        history,
-        guildId,
-        [userId],
-        channelActivity,
-        userHistory,
-        [],
-        guildTopology,
-        userId,
-        channelId,
-        // P6: 채널별 low-commit 임계(null=전역 기본).
-        { lowCommitMin: channelConfig?.lowCommitMin ?? null },
-      ),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`hub generateMuelReply timed out after ${config.mentionReplyTimeoutMs}ms`)), config.mentionReplyTimeoutMs),
-      ),
-    ]);
+    const reply = await withDeadline(generateMuelReply({
+      mode: 'conversation', supabase, chatId, userText, authorName, history, guildId,
+      relevantUserIds: [userId], channelActivity, userHistory, mentionedUsers: [],
+      guildTopology, sourceUserId: userId, currentChannelId: channelId,
+      socialTuning: { lowCommitMin: channelConfig?.lowCommitMin ?? null },
+      databaseAvailable: true,
+    }), config.mentionReplyTimeoutMs, 'hub generateMuelReply');
 
     const replyChunks = toDiscordReplyChunks(reply.text);
     const sent = await message.reply({

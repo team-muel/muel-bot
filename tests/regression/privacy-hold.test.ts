@@ -24,7 +24,7 @@ test('message ingress, worker reads, feedback, and direct reply have privacy gat
   assert.match(src('memoryWorker.ts'), /if \(isPrivacyHoldActive\(\)\) return;[^\n]*\n  const supabase/);
   assert.match(src('feedbackObserver.ts'), /isPrivacyHoldActive\(\) \|\| isSupabaseDataApiRestricted/);
   assert.match(src('mentionHandler.ts'), /await handlePrivacyLimitedMention\(client, message\)/);
-  assert.match(src('muelAgent.ts'), /databaseAvailable = databaseAvailable && !privacyLimited/);
+  assert.match(src('muelAgent.ts'), /databaseAvailable = context\.databaseAvailable && !privacyLimited/);
   assert.match(src('muelAgent.ts'), /!privacyLimited && primary\.provider === 'gemini'/);
 });
 

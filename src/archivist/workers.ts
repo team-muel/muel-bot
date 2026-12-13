@@ -1,3 +1,4 @@
+import { withDeadline } from '../utils/deadline.js';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import {
   ChannelType,
@@ -51,25 +52,6 @@ export const embedReconcileStatus: WorkerStatus = {
 };
 
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
-
-const withDeadline = async <T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  label: string,
-): Promise<T> => {
-  let timer: NodeJS.Timeout | null = null;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} exceeded ${timeoutMs}ms`)), timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-};
 
 const canFetchMessages = (channel: GuildBasedChannel): channel is GuildTextBasedChannel =>
   channel.isTextBased() && 'messages' in channel;

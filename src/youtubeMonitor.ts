@@ -1,6 +1,4 @@
 import { ChannelType, Client, SnowflakeUtil } from 'discord.js';
-import { generateText, Output } from 'ai';
-import { z } from 'zod';
 import { config } from './config.js';
 import { getSupabaseClient } from './supabase.js';
 import {
@@ -16,8 +14,6 @@ import { renderDiscordComponentsV2WithFallback } from './rendering/discordCompon
 import { insertWeaveNode } from './weaveNodes.js';
 import type { MuelRenderablePart, RenderTone } from './rendering/types.js';
 import { enqueueJob } from './muelJobs.js';
-import { getPrimaryTextModel } from './modelRegistry.js';
-import { logMuelBackgroundAiEvent } from './muelAiEvents.js';
 import {
   fetchYouTubeChannelMetadata,
   fetchYouTubeUploadsPlaylistItems,
@@ -26,7 +22,11 @@ import {
 } from './youtubeMetadataClient.js';
 import { buildVideoItemInput, claimYouTubeDelivery, createYouTubeDeliveryRecorder, peekYouTubeDeliveryState, upsertYouTubeItem } from './youtubeItemStore.js';
 import { postOverflowInline, postOverflowToThread } from './rendering/discordDelivery.js';
-import { safeBreakIndex } from './rendering/discordText.js';
+import { shortTitle, DISCORD_SAFE } from './rendering/discordLimits.js';
+import { editCommunityPost, originalPostCard, splitCommunityBody } from './youtubeCommunityEditor.js';
+import { type LatestEntry, parseYouTubeVideoFeed, selectUnseenVideoEntries, mergeVideoEntries, uploadsPlaylistIdFor } from './youtubeFeed.js';
+export { editCommunityPost, clampEditedPost, type EditedCommunityPost } from './youtubeCommunityEditor.js';
+export { parseYouTubeVideoFeed, selectUnseenVideoEntries, mergeVideoEntries } from './youtubeFeed.js';
 import { renewYouTubeWebSubSubscriptions } from './youtubeWebSub.js';
 import { runYouTubeApiDataLifecycle } from './youtubeLifecycle.js';
 import { mapWithConcurrency } from './utils/concurrency.js';
@@ -62,17 +62,6 @@ type SourceRow = {
   last_post_id: string | null;
   last_post_signature: string | null;
   last_check_at: string | null;
-};
-
-type LatestEntry = {
-  id: string;
-  title: string;
-  content: string;
-  link: string;
-  author: string;
-  published: string;
-  isShorts?: boolean;
-  images?: string[];
 };
 
 let timer: NodeJS.Timeout | null = null;
@@ -116,22 +105,6 @@ const getDiscordErrorCode = (error: unknown): number | null => {
 const isOrphanedDiscordDestination = (error: unknown): boolean => {
   const code = getDiscordErrorCode(error);
   return code === 50001 || code === 50013 || code === 10003 || code === 10004;
-};
-
-const decodeXml = (value: string): string => {
-  return value
-    .replace(/<!\[CDATA\[(.*?)\]\]>/gs, '$1')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .trim();
-};
-
-const extractTag = (xml: string, tag: string): string => {
-  const match = xml.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'i'));
-  return match?.[1] ? decodeXml(match[1]) : '';
 };
 
 const detectShortsVideo = async (videoId: string): Promise<boolean> => {
@@ -239,43 +212,6 @@ const loadRows = async (): Promise<SourceRow[]> => {
   return ((data ?? []) as SourceRow[]).filter(isYouTubeRow);
 };
 
-export const parseYouTubeVideoFeed = (xml: string): LatestEntry[] => {
-  const entries = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)];
-  return entries.flatMap((match) => {
-    const entry = match[1] ?? '';
-    const id = extractTag(entry, 'yt:videoId') || extractTag(entry, 'id').split(':').pop() || '';
-    if (!id) return [];
-    const title = extractTag(entry, 'title');
-    const author = extractTag(entry, 'name') || 'YouTube Channel';
-    const published = extractTag(entry, 'published');
-    return [{
-      id,
-      title: title || 'YouTube video',
-      content: title || '',
-      link: `https://www.youtube.com/watch?v=${id}`,
-      author,
-      published,
-    }];
-  });
-};
-
-export const selectUnseenVideoEntries = (
-  entries: LatestEntry[],
-  previousVideoId: string | null,
-): LatestEntry[] => {
-  const chronological = [...entries].sort((left, right) => {
-    const leftTime = Date.parse(left.published);
-    const rightTime = Date.parse(right.published);
-    if (Number.isFinite(leftTime) && Number.isFinite(rightTime)) return leftTime - rightTime;
-    return 0;
-  });
-  if (chronological.length === 0) return [];
-  if (!previousVideoId) return [chronological[chronological.length - 1]!];
-  const previousIndex = chronological.findIndex((entry) => entry.id === previousVideoId);
-  if (previousIndex < 0) return [];
-  return chronological.slice(previousIndex + 1);
-};
-
 const fetchRecentVideos = async (channelId: string): Promise<LatestEntry[]> => {
   const response = await fetchWithTimeout(
     `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(channelId)}`,
@@ -342,22 +278,6 @@ const fetchRecentVideosViaDataApi = async (
   }
 };
 
-/**
- * The RSS feed has been serving new uploads to Render's egress up to ~20h
- * late (first-seen times cluster once or twice a day while the 5-minute tick
- * runs around the clock). With a Data API key, also read the channel's uploads
- * playlist on every tick (playlistItems.list = 1 quota unit; the uploads id is
- * derived from the channel id, so no channels.list call) and merge it with the
- * feed. Failure here never fails the tick; the feed result stands.
- */
-export const mergeVideoEntries = (feed: LatestEntry[], extra: LatestEntry[]): LatestEntry[] => {
-  const seen = new Set(feed.map((entry) => entry.id));
-  return [...feed, ...extra.filter((entry) => !seen.has(entry.id))];
-};
-
-const uploadsPlaylistIdFor = (channelId: string): string | null =>
-  /^UC[\w-]{22}$/.test(channelId) ? `UU${channelId.slice(2)}` : null;
-
 const fetchUploadsAlongsideFeed = async (channelId: string, sourceId: number): Promise<LatestEntry[]> => {
   if (!config.youtubeDataApiKey) return [];
   const playlistId = uploadsPlaylistIdFor(channelId);
@@ -423,27 +343,6 @@ const toLatestEntry = (post: ScrapedCommunityPost): LatestEntry => ({
   images: post.images,
 });
 
-const truncate = (input: string, maxLength: number): string => {
-  const text = String(input || '').trim();
-  if (text.length <= maxLength) return text;
-  return `${text.slice(0, Math.max(1, maxLength - 1))}...`;
-};
-
-const splitCommunityBody = (input: string): { preview: string; overflow: string } => {
-  const text = String(input || '').replace(/\r\n/g, '\n').trim();
-  const maxPreviewLength = 1950;
-  if (text.length <= maxPreviewLength) {
-    return { preview: text, overflow: '' };
-  }
-
-  // URL-safe boundary: never split inside a link when carving preview/overflow.
-  const at = safeBreakIndex(text, maxPreviewLength);
-  return {
-    preview: text.slice(0, at).trim(),
-    overflow: text.slice(at).trim(),
-  };
-};
-
 const isShortsEntry = (latest: LatestEntry): boolean => {
   const markerText = `${latest.title}\n${latest.content}\n${latest.link}`;
   return Boolean(latest.isShorts) || /(^|\W)(#shorts|shorts|쇼츠)(\W|$)/i.test(markerText) || latest.link.includes('/shorts/');
@@ -457,7 +356,7 @@ const displayLink = (latest: LatestEntry): string => {
 };
 
 const threadTitle = (prefix: string, latest: LatestEntry): string =>
-  truncate(`${prefix} ${latest.title || latest.author}`, 90);
+  shortTitle(`${prefix} ${latest.title || latest.author}`, 90);
 
 const fetchLatestCommunityPost = async (
   row: SourceRow,
@@ -472,124 +371,6 @@ const fetchLatestCommunityPost = async (
     config.youtubeFetchTimeoutMs,
   );
   return post ? { latest: toLatestEntry(post), channelId } : null;
-};
-
-const CommunityPostSchema = z.object({
-  title: z.string().describe('한국어 Discord 카드 제목. 최대 50자. 원문 핵심을 충실히 요약한다.'),
-  subtitle: z.string().optional().describe('선택 한국어 한 줄 설명. 최대 100자. 유용한 맥락이 없으면 생략한다.'),
-  body: z.string().describe('한국어 본문. 원문의 사실, 숫자, 날짜, 링크, 고유명사는 보존하고 없는 내용을 만들지 않는다.'),
-  highlights: z.array(z.string()).optional().describe('선택 한국어 bullet 항목. 날짜, 링크, 보상, 일정처럼 중요한 항목만 포함한다.'),
-});
-export type EditedCommunityPost = z.infer<typeof CommunityPostSchema>;
-
-const PRESERVED_LITERAL_RES = [
-  /https?:\/\/\S+/g,
-  /\b\d{4}-\d{2}-\d{2}\b/g,
-  /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}\b/g,
-  /\b\d{1,3}(?:,\d{3})+\b/g,
-  /\b\d+(?:\.\d+)?%/g,
-  /\b\d{1,2}\s?(?:AM|PM|am|pm)\b/g,
-  /\b[A-Z][A-Za-z]+:\s*[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)*\b/g,
-  /\b[A-Z][A-Z0-9]{2,}\b/g,
-];
-
-const preserveSourceLiterals = (rawContent: string, data: EditedCommunityPost): EditedCommunityPost => {
-  const literals = [...new Set(PRESERVED_LITERAL_RES.flatMap((re) => rawContent.match(re) ?? []))];
-  if (literals.length === 0) return data;
-
-  const rendered = [
-    data.title,
-    data.subtitle ?? '',
-    data.body,
-    ...(data.highlights ?? []),
-  ].join('\n');
-  const missing = literals.filter((literal) => !rendered.includes(literal));
-  if (missing.length === 0) return data;
-
-  return {
-    ...data,
-    body: [data.body, `원문 표기: ${missing.join(', ')}`].filter(Boolean).join('\n'),
-  };
-};
-
-/**
- * Hard length caps on the AI edit, so a verbose model answer can't push the
- * card past Discord limits or bury the post. The original text still goes to
- * the overflow thread when it is long.
- */
-export const clampEditedPost = (data: EditedCommunityPost): EditedCommunityPost => {
-  const clip = (value: string, max: number): string => {
-    const text = value.trim();
-    if (text.length <= max) return text;
-    return `${text.slice(0, safeBreakIndex(text, max - 1)).trimEnd()}…`;
-  };
-  return {
-    title: clip(data.title, 60),
-    subtitle: data.subtitle ? clip(data.subtitle, 120) : undefined,
-    body: clip(data.body, 1500),
-    highlights: data.highlights?.slice(0, 6).map((item) => clip(item, 160)),
-  };
-};
-
-export const editCommunityPost = async (authorName: string, rawContent: string): Promise<{ data: EditedCommunityPost, modelId: string } | null> => {
-  const resolvedModel = getPrimaryTextModel('summary');
-  if (!resolvedModel) {
-    return null;
-  }
-
-  const supabase = getSupabaseClient();
-  const startedAt = Date.now();
-
-  try {
-    const { output: object, usage, providerMetadata } = await generateText({
-      model: resolvedModel.model,
-      output: Output.object({ schema: CommunityPostSchema }),
-      prompt: `You are editing a YouTube community post from channel "${authorName}" into a concise Discord embed card for Korean Discord users.
-
-Rules:
-- Write the title, subtitle, body, and highlights in natural Korean by default.
-- If the source is English, Japanese, or another language, translate the meaning into Korean.
-- Preserve every fact, number, date, link, event name, game title, person name, and proper noun that you include.
-- Do not add, infer, or rewrite facts that are not present in the source.
-- If a source detail is ambiguous, keep the original wording instead of guessing.
-- Keep official titles, URLs, character names, and product names unchanged when translating them would be misleading.
-- Preserve exact URL and time expressions such as "8 PM"; do not translate or normalize them.
-- Keep the tone neutral and editorial. Do not turn the post into exaggerated marketing copy.
-- Use Markdown only when it improves readability.
-
-Source post:
-${rawContent}`,
-      temperature: 0.1, // Lower temperature for faithfulness
-    });
-    void logMuelBackgroundAiEvent(supabase, {
-      source: 'youtube_monitor',
-      status: 'success',
-      taskType: 'summary',
-      resolvedModel: { provider: resolvedModel.provider, modelId: resolvedModel.modelId, task: resolvedModel.task },
-      startedAt,
-      usage,
-      providerMetadata,
-      metadata: { step: 'edit_community_post', authorName },
-    });
-    return { data: preserveSourceLiterals(rawContent, clampEditedPost(object)), modelId: resolvedModel.modelId };
-  } catch (error) {
-    const errClass = error instanceof Error ? error.name : typeof error;
-    const errMsg = error instanceof Error ? error.message : String(error);
-    const isSchemaFailure = errClass === 'AI_NoObjectGeneratedError' || errMsg.includes('did not match schema');
-    void logMuelBackgroundAiEvent(supabase, {
-      source: 'youtube_monitor',
-      status: isSchemaFailure ? 'fallback' : 'error',
-      taskType: 'summary',
-      resolvedModel: { provider: resolvedModel.provider, modelId: resolvedModel.modelId, task: resolvedModel.task },
-      startedAt,
-      errorClass: errClass,
-      errorMessage: errMsg.slice(0, 240),
-      fallbackReason: isSchemaFailure ? 'summary_schema_match_failed' : null,
-      metadata: { step: 'edit_community_post', authorName },
-    });
-    console.warn('[youtube] failed to edit community post with AI', error);
-    return null;
-  }
 };
 
 const updateRow = async (row: SourceRow, latest: LatestEntry): Promise<void> => {
@@ -847,7 +628,9 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     },
   });
 
-  const { preview, overflow } = splitCommunityBody(latest.content);
+  const { preview, overflow } = splitCommunityBody(
+    latest.content, latest.images?.length ? DISCORD_SAFE.communityBodyWithImage : 1950,
+  );
 
   let intentBase: MuelRenderablePart = {
     type: 'youtube-community-post-card',
@@ -892,18 +675,7 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
       },
     };
   } else {
-    // Fallback heuristic
-    const firstNewline = preview.indexOf('\n');
-    if (firstNewline !== -1) {
-      const firstLine = preview.slice(0, firstNewline).trim();
-      if (firstLine.length > 0 && firstLine.length <= 100) {
-        intentBase.title = firstLine;
-        intentBase.body = preview.slice(firstNewline + 1).trim();
-      }
-    } else if (preview.length > 0 && preview.length <= 100) {
-      intentBase.title = preview;
-      intentBase.body = '';
-    }
+    Object.assign(intentBase, originalPostCard(preview));
   }
 
   if (config.aiqEnabled) {

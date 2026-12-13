@@ -43,7 +43,7 @@
     "legacy:eval:embeddings": "node --import tsx tests/embeddings/embedding-eval.ts",
     "test:regression:delivery-ledger": "node --import tsx --test tests/regression/youtube-delivery-ledger.test.ts tests/regression/youtube-monitor-outcomes.test.ts tests/regression/youtube-orphan-reconcile.test.ts",
     "test:regression:ops-outbox": "node --import tsx --test tests/regression/ops-outbox.test.ts tests/regression/youtube-delivery-insights.test.ts tests/regression/ops-dm-log.test.ts",
-    "test:regression:privacy-hold": "node --import tsx --test tests/regression/privacy-hold.test.ts"
+    "test:regression:privacy-hold": "node --import tsx --test tests/regression/privacy-hold.test.ts tests/regression/content-boundaries.test.ts"
   },
   "engines": {
     "node": ">=24"

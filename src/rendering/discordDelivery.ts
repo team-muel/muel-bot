@@ -50,16 +50,7 @@ export const postOverflowToThread = async (
   // `false` to fall back to inline posting, which would duplicate the chunks
   // already delivered into the thread.
   try {
-    for (let i = 0; i < chunks.length; i += 1) {
-      const embed = new EmbedBuilder()
-        .setColor(opts.color ?? MUEL_BRAND_COLOR)
-        .setDescription(chunks[i]!);
-      if (opts.footer && i === chunks.length - 1) {
-        embed.setFooter({ text: opts.footer.slice(0, DISCORD_LIMITS.embedFooter) });
-      }
-      const sent = await thread.send({ embeds: [embed] });
-      await opts.onSent?.(sent);
-    }
+    await sendEmbedChunks(thread.send.bind(thread), chunks, opts);
     return true;
   } catch (error) {
     console.warn('[discord] overflow thread send failed after thread was opened; not falling back inline', error);
@@ -85,19 +76,23 @@ export const postOverflowInline = async (
 ): Promise<number> => {
   if (typeof channel.send !== 'function') throw new Error('Discord overflow destination cannot send');
   const chunks = splitForDiscord(body, DISCORD_SAFE.infoDescription);
-  let sent = 0;
-  for (let i = 0; i < chunks.length; i += 1) {
-    const embed = new EmbedBuilder()
-      .setColor(opts.color ?? MUEL_BRAND_COLOR)
-      .setDescription(chunks[i]!);
+  return sendEmbedChunks(channel.send.bind(channel), chunks, opts);
+};
+
+const sendEmbedChunks = async (
+  send: NonNullable<EmbedChannelSend['send']>,
+  chunks: string[],
+  opts: { color?: number; footer?: string; onSent?: (message: unknown) => Promise<void> },
+): Promise<number> => {
+  for (const [i, chunk] of chunks.entries()) {
+    const embed = new EmbedBuilder().setColor(opts.color ?? MUEL_BRAND_COLOR).setDescription(chunk);
     if (opts.footer && i === chunks.length - 1) {
       embed.setFooter({ text: opts.footer.slice(0, DISCORD_LIMITS.embedFooter) });
     }
-    const message = await channel.send({ embeds: [embed] });
-    await opts.onSent?.(message);
-    sent += 1;
+    const sent = await send({ embeds: [embed] });
+    await opts.onSent?.(sent);
   }
-  return sent;
+  return chunks.length;
 };
 
 /**
@@ -116,14 +111,14 @@ export const deliverOverflowChunks = async (
   const maxInline = opts.maxInline ?? 2;
   const channel = message.channel as ChannelSend | undefined;
 
-  if (rest.length <= maxInline && typeof channel?.send === 'function') {
-    for (const chunk of rest) {
-      await channel.send({ content: chunk, allowedMentions: { parse: [] } });
-    }
-    return;
+  if (rest.length > maxInline || !channel?.send) {
+    const threaded = await postOverflowToThread(anchor, opts.threadName ?? '이어서', rest.join('\n\n'), {
+      color: opts.color,
+    });
+    if (threaded) return;
   }
-
-  await postOverflowToThread(anchor, opts.threadName ?? '이어서', rest.join('\n\n'), {
-    color: opts.color,
-  });
+  if (!channel?.send) throw new Error('Discord reply destination cannot send');
+  for (const chunk of rest) {
+    await channel.send({ content: chunk, allowedMentions: { parse: [] } });
+  }
 };
