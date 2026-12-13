@@ -1,3 +1,4 @@
+import { privacyNotice } from './privacyHold.js';
 import { Client, Events, MessageFlags } from 'discord.js';
 import { getSupabaseClient } from './supabase.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
@@ -46,7 +47,8 @@ const buildHelpMessage = () => renderDiscordMessage([{
   body: [
     '/구독 - 유튜브 채널 구독 알림',
     '/메모 - 뮤엘에게 기억시키기',
-    '/허브 - 이 채널에서 평소 대화에도 응답',
+    '/허브 - 자동 대화 응답 (개인정보 보호 검토 중 제한)',
+    '/개인정보 - 처리 안내',
     '/롤링페이퍼 - 멤버끼리 한 줄 남기기',
     '/도움말 · /ping',
     '',
@@ -85,6 +87,11 @@ export const registerMuelInteractionEvents = (client: Client): void => {
     }
 
     if (!interaction.isChatInputCommand()) return;
+
+    if (interaction.commandName === '개인정보') {
+      await interaction.reply({ content: privacyNotice(!!config.ownedGuildId && interaction.guildId === config.ownedGuildId), flags: MessageFlags.Ephemeral });
+      return;
+    }
 
     if (interaction.commandName === 'ping') {
       await interaction.reply({ content: '응, 여기 있어.', flags: [MessageFlags.Ephemeral] });
