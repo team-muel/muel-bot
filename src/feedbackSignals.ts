@@ -1,3 +1,4 @@
+import { isPrivacyHoldActive } from './privacyHold.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   isSupabaseDataApiRestricted,
@@ -49,7 +50,7 @@ export const recordFeedbackSignal = async (
   supabase: SupabaseClient,
   input: FeedbackSignalInput,
 ): Promise<void> => {
-  if (isSupabaseDataApiRestricted()) return;
+  if (isPrivacyHoldActive() || isSupabaseDataApiRestricted()) return;
   try {
     const { error } = await supabase.from('muel_feedback_signals').insert({
       signal_type: input.signalType,
