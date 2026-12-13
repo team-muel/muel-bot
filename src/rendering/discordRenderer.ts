@@ -1,6 +1,6 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, type MessageCreateOptions, type APIEmbedField } from 'discord.js';
 import type { MuelRenderablePart, RenderTone, CardSection, CardActionButton, CardSelectMenu } from './types.js';
-import { DISCORD_LIMITS, DISCORD_SAFE, truncateDiscordText } from './discordLimits.js';
+import { DISCORD_LIMITS, DISCORD_SAFE, shortTitle as truncateTitle, truncateDiscordText } from './discordLimits.js';
 import { MUEL_BRAND_COLOR, MUEL_SUCCESS_COLOR, MUEL_WARN_COLOR } from '../uiColors.js';
 
 function toneColor(tone?: RenderTone): number | null {
@@ -58,12 +58,6 @@ export function formatPublishedAtForFooter(text: string | undefined): string {
   }
 
   return raw.replace(/<t:\d+:[tTdDfFR]>/g, '').trim().slice(0, 80);
-}
-
-function truncateTitle(text: string, max = 256): string {
-  if (!text) return '';
-  if (text.length <= max) return text;
-  return `${text.slice(0, Math.max(1, max - 3)).trimEnd()}...`;
 }
 
 function applyTone(embed: EmbedBuilder, tone?: RenderTone): EmbedBuilder {

@@ -8,21 +8,8 @@ import { config } from './config.js';
 import { getPrimaryTextModel } from './modelRegistry.js';
 import { isPrivacyHoldActive } from './privacyHold.js';
 
-/**
- * /메모 명령 — 사용자가 Muel 에게 *기억해줘* 라고 직접 지시하는 메모 CRUD.
- *
- * 목적: 개인화 / 고객화. 사용자가 자기 응답 톤·스타일·지침을 Muel 에게 명시적으로
- * 박아 두면 다음 대화부터 반영. 자동 추출 메모 (`muel_memory_entries`, LLM 이
- * 대화에서 뽑은 것) 와 동일 카드 그리드에 함께 노출.
- *
- * 데이터 소스 (목록):
- * - `muel_user_memos` — 사용자 직접 입력 (✏️ 직접)
- * - `muel_memory_entries` JOIN muel_chats — LLM 자동 추출 (🤖 자동), source_user_id 필터
- *
- * 페이지: 10건/페이지. 카드 우측 하단 ``#N`` 은 *전체 정렬 기준* 의 전역 번호 —
- * 페이지 넘겨도 1, 2, 3 부터 다시 시작 X (사용자가 ``삭제 #N`` 호출하면 의미 명확).
- */
-
+// Under the privacy hold only direct account notes are available. Legacy
+// extraction and inferred entries must remain outside both the read and write paths.
 export const MEMO_COMMAND_NAME = '메모';
 
 const MEMO_SUB_ADD = 'add';
@@ -30,7 +17,7 @@ const MEMO_SUB_LIST = '목록';
 const MEMO_SUB_DELETE = '삭제';
 const MEMO_ACTION_FORGET_SELECT_PREFIX = 'memo:forget-select:';
 
-const MEMO_PAGE_SIZE = 10;
+const MEMO_PAGE_SIZE = 2; // 2 × 2000 characters plus controls fit an embed batch.
 const MEMO_MAX_LIST = 100; // 한 사용자 메모 표시 상한 (목록 페이지네이션 기준)
 
 const EPHEMERAL = MessageFlags.Ephemeral;

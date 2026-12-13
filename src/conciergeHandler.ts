@@ -1,3 +1,4 @@
+import { withDeadline } from './utils/deadline.js';
 import { isPrivacyHoldActive } from './privacyHold.js';
 import crypto from 'node:crypto';
 import type { ChatInputCommandInteraction, Client, Message } from 'discord.js';
@@ -255,6 +256,10 @@ export const handleHubSlashInteraction = async (
 
 
   if (subcommand === HUB_SUB_STATUS) {
+    if (isPrivacyHoldActive()) {
+      await interaction.editReply({ content: '현재 모든 채널에서 자동 응답이 중단됐어. 직접 멘션으로 질문해 줘.' });
+      return;
+    }
     const active = await isHubChannelActive(supabase, { guildId, channelId }).catch(() => false);
     const { data: pro } = await supabase
       .from('muel_proactive_configs')
@@ -398,28 +403,13 @@ export const handleHubChannelMessage = async (
       await typingChannel.sendTyping().catch(() => {});
     }
 
-    const reply = await Promise.race([
-      generateMuelReply(
-        supabase,
-        chatId,
-        userText,
-        authorName,
-        history,
-        guildId,
-        [userId],
-        channelActivity,
-        userHistory,
-        [],
-        guildTopology,
-        userId,
-        channelId,
-        // P6: 채널별 low-commit 임계(null=전역 기본).
-        { lowCommitMin: channelConfig?.lowCommitMin ?? null },
-      ),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`hub generateMuelReply timed out after ${config.mentionReplyTimeoutMs}ms`)), config.mentionReplyTimeoutMs),
-      ),
-    ]);
+    const reply = await withDeadline(generateMuelReply({
+      mode: 'conversation', supabase, chatId, userText, authorName, history, guildId,
+      relevantUserIds: [userId], channelActivity, userHistory, mentionedUsers: [],
+      guildTopology, sourceUserId: userId, currentChannelId: channelId,
+      socialTuning: { lowCommitMin: channelConfig?.lowCommitMin ?? null },
+      databaseAvailable: true,
+    }), config.mentionReplyTimeoutMs, 'hub generateMuelReply');
 
     const replyChunks = toDiscordReplyChunks(reply.text);
     const sent = await message.reply({

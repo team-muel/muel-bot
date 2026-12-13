@@ -1,3 +1,4 @@
+import { withDeadline } from './utils/deadline.js';
 import { isPrivacyHoldActive, isExplicitPrivacyRequest, minimizeDiscordPrompt, privacyNotice } from './privacyHold.js';
 import crypto from 'node:crypto';
 import { PermissionFlagsBits, type Client, type Message } from 'discord.js';
@@ -46,20 +47,6 @@ const TOOLISH_TEXT_RE =
 const isLightweightTurn = (userText: string): boolean => {
   const normalized = userText.trim();
   return normalized.length > 0 && normalized.length <= 24 && !TOOLISH_TEXT_RE.test(normalized);
-};
-
-const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> => {
-  let timeoutHandle: NodeJS.Timeout | null = null;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timeoutHandle = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-  }
 };
 
 const stripBotMention = (content: string, botId: string): string => {
@@ -172,12 +159,9 @@ const handlePrivacyLimitedMention = async (client: Client<true>, message: Messag
     return;
   }
   try {
-    const turnId = crypto.randomUUID();
-    const history: UIMessage[] = [{ id: turnId, role: 'user', parts: [{ type: 'text', text }] }];
-    const reply = await withTimeout(generateMuelReply(
-      getSupabaseClient(), crypto.randomUUID(), text, '이용자', history,
-      null, [], undefined, null, [], undefined, undefined, null, null, false, true,
-    ), config.mentionReplyTimeoutMs, 'privacyLimitedReply');
+    const reply = await withDeadline(generateMuelReply({
+      mode: 'text-only', supabase: getSupabaseClient(), userText: text,
+    }), config.mentionReplyTimeoutMs, 'privacyLimitedReply');
     const chunks = toDiscordReplyChunks(reply.text);
     const sent = await message.reply({ content: chunks[0]!, allowedMentions: { parse: [], repliedUser: false } });
     if (chunks.length > 1) await deliverOverflowChunks(message, sent, chunks.slice(1), { threadName: '이어서 말할게' });
@@ -515,23 +499,12 @@ export const handleMuelMention = async (
     }
 
     const authorName = message.author.displayName ?? message.author.username;
-    const reply = await withTimeout(generateMuelReply(
-      supabase,
-      chatId,
-      effectiveText,
-      authorName,
-      history,
-      message.guildId,
-      relevantUserIds,
-      channelActivity,
-      userHistory,
-      mentionedHistories,
-      guildTopology,
-      message.author.id,
-      message.channelId,
-      null,
-      !statelessMode,
-    ), imageParts.length > 0 ? config.mentionImageReplyTimeoutMs : config.mentionReplyTimeoutMs, 'generateMuelReply');
+    const reply = await withDeadline(generateMuelReply({
+      mode: 'conversation', supabase, chatId, userText: effectiveText, authorName, history,
+      guildId: message.guildId, relevantUserIds, channelActivity, userHistory,
+      mentionedUsers: mentionedHistories, guildTopology, sourceUserId: message.author.id,
+      currentChannelId: message.channelId, databaseAvailable: !statelessMode,
+    }), imageParts.length > 0 ? config.mentionImageReplyTimeoutMs : config.mentionReplyTimeoutMs, 'generateMuelReply');
 
     const replyChunks = toDiscordReplyChunks(reply.text);
     const sent = await message.reply({

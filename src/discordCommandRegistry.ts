@@ -71,7 +71,7 @@ const helpCommand = new SlashCommandBuilder()
 
 const subscribeCommand = new SlashCommandBuilder()
   .setName(SUBSCRIBE_COMMAND_NAME)
-  .setDescription('YouTube 보는 뮤엘')
+  .setDescription('유튜브 새 영상·커뮤니티 게시글 알림을 추가하거나 관리해요.')
   .addStringOption((option) =>
     option
       .setName(OPTION_ACTION)

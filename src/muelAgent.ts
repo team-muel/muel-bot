@@ -69,10 +69,10 @@ const describeError = (error: unknown): string => {
 const getLocalFallbackReply = (userText: string): string | null => {
   const normalized = userText.trim();
   if (CASUAL_GREETING_RE.test(normalized)) {
-    return '안녕. 지금은 가볍게는 받을 수 있어.';
+    return '안녕! 지금은 긴 답변을 만들기 어려워. 구독이나 메모 사용법은 /도움말에서 확인할 수 있어.';
   }
   if (HEALTH_CHECK_RE.test(normalized)) {
-    return '가능해. 방금은 모델 설정 쪽이 꼬여서 짧게 우회 응답 중이야.';
+    return '메시지를 받았어. 지금은 AI 답변을 만들기 어려워. 연결 상태는 /ping으로 확인해 줘.';
   }
   return null;
 };
@@ -192,26 +192,39 @@ const normalizeUsage = (usage: GenerateTextUsage | undefined | null) => {
   return { inputTokens, outputTokens, totalTokens };
 };
 
-export const generateMuelReply = async (
-  supabase: SupabaseClient,
-  chatId: string,
-  userText: string,
-  authorName: string,
-  history: UIMessage[],
-  guildId: string | null,
-  relevantUserIds: string[],
-  channelActivity?: string,
-  userHistory?: UserHistorySummary | null,
-  mentionedUsers?: MentionedUserContext[],
-  guildTopology?: string,
-  sourceUserId?: string,
-  currentChannelId: string | null = null,
-  // P6 채널별 다이얼 — social-read low-commit 임계 오버라이드(null=전역 기본).
-  socialTuning: { lowCommitMin?: number | null } | null = null,
-  databaseAvailable = true,
-  privacyLimited = false,
-): Promise<MuelAgentResult> => {
-  databaseAvailable = databaseAvailable && !privacyLimited;
+type Conversation = {
+  mode: 'conversation';
+  chatId: string;
+  authorName: string;
+  history: UIMessage[];
+  guildId: string | null;
+  relevantUserIds: string[];
+  channelActivity?: string;
+  userHistory?: UserHistorySummary | null;
+  mentionedUsers?: MentionedUserContext[];
+  guildTopology?: string;
+  sourceUserId?: string;
+  currentChannelId: string | null;
+  socialTuning?: { lowCommitMin?: number | null } | null;
+  databaseAvailable: boolean;
+};
+
+// A limited request carries no Discord identity, images or conversation data.
+type ReplyRequest = { userText: string; supabase: SupabaseClient }
+  & (Conversation | { mode: 'text-only' });
+
+export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgentResult> => {
+  const { userText, supabase } = request;
+  const privacyLimited = request.mode === 'text-only';
+  const context: Conversation = request.mode === 'conversation' ? request : {
+    mode: 'conversation', chatId: '', authorName: '이용자', history: [],
+    guildId: null, relevantUserIds: [], currentChannelId: null, databaseAvailable: false,
+  };
+  const {
+    chatId, authorName, history, guildId, relevantUserIds, channelActivity, userHistory,
+    mentionedUsers, guildTopology, sourceUserId, currentChannelId, socialTuning,
+  } = context;
+  const databaseAvailable = context.databaseAvailable && !privacyLimited;
   const localFallback = getLocalFallbackReply(userText);
   // No live-search tool exists any more (MUE-86: NAVER API HUB retired with
   // NCP), so a market question is always answered by the guard, never from
@@ -379,7 +392,9 @@ export const generateMuelReply = async (
 
   // 1. Primary lane: provider switches choose MindLogic chat, NVIDIA heavy, or
   // Gemini. Casual/lightweight turns stay on chat; substantive turns use heavy.
-  const chatLane: MuelModelTask = hasImage
+  // During the hold, all explicit text stays on the configured chat lane.
+  // The length of a question must not change the provider receiving it.
+  const chatLane: MuelModelTask = privacyLimited ? CHAT_MODEL_TASK : hasImage
     ? 'vision'
     : lightweightTurn
       ? CHAT_MODEL_TASK
@@ -406,7 +421,7 @@ export const generateMuelReply = async (
       const reason = privacyLimited ? 'provider request failed' : describeError(error);
       providerFailures.push(`${primary.provider}:${primary.modelId}:${reason}`);
       console.warn(
-        '[muel-agent] primary lane failed, escalating to fallback:',
+        '[muel-agent] primary lane failed:',
         primary.provider,
         primary.modelId,
         reason,

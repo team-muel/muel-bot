@@ -1,3 +1,4 @@
+import { commandHelp } from './commandHelp.js';
 import { privacyNotice } from './privacyHold.js';
 import { Client, Events, MessageFlags } from 'discord.js';
 import { getSupabaseClient } from './supabase.js';
@@ -43,18 +44,8 @@ import { config } from './config.js';
 const buildHelpMessage = () => renderDiscordMessage([{
   type: 'info-card',
   tone: 'muel',
-  title: '명령어',
-  body: [
-    '/구독 - 유튜브 채널 구독 알림',
-    '/메모 - 개인 메모 작성·목록·삭제',
-    '/허브 - 자동 대화 응답 (개인정보 보호 검토 중 제한)',
-    '/개인정보 - 처리 안내',
-    '/롤링페이퍼 - 멤버끼리 한 줄 남기기',
-    '/도움말 · /ping',
-    '',
-    `팀뮤엘: ${config.hubUrl}`,
-    `기록: ${config.hubUrl}/weave`,
-  ].join('\n'),
+  title: 'Muel 사용법',
+  body: commandHelp(config.hubUrl),
   footer: 'Muel은 AI이며 인물 등에 관한 정보 제공 시 실수를 할 수 있어요.',
 }]);
 
