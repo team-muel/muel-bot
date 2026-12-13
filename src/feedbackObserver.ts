@@ -1,3 +1,4 @@
+import { isPrivacyHoldActive } from './privacyHold.js';
 import type { Client } from 'discord.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { classifyNegativeText, isNegativeEmoji, recordFeedbackSignal } from './feedbackSignals.js';
@@ -26,7 +27,7 @@ export const schedulePendingObservation = async (
     replyExcerpt?: string | null;
   },
 ): Promise<void> => {
-  if (isSupabaseDataApiRestricted()) return;
+  if (isPrivacyHoldActive() || isSupabaseDataApiRestricted()) return;
   try {
     const { error } = await supabase.from('muel_pending_observations').insert({
       guild_id: input.guildId ?? null,
@@ -114,7 +115,7 @@ export const processPendingObservations = async (
   client: Client,
   supabase: SupabaseClient,
 ): Promise<void> => {
-  if (isSupabaseDataApiRestricted()) return;
+  if (isPrivacyHoldActive() || isSupabaseDataApiRestricted()) return;
   try {
     const { data, error } = await supabase
       .from('muel_pending_observations')
@@ -147,7 +148,7 @@ export const processPendingObservations = async (
 export const startFeedbackObserver = (client: Client, supabase: SupabaseClient): NodeJS.Timeout => {
   console.log('[feedback-observe] poller started', { intervalMs: POLL_INTERVAL_MS, delayMs: OBSERVE_DELAY_MS });
   return setInterval(() => {
-    if (isSupabaseDataApiRestricted()) return;
+    if (isPrivacyHoldActive() || isSupabaseDataApiRestricted()) return;
     void processPendingObservations(client, supabase);
   }, POLL_INTERVAL_MS);
 };
