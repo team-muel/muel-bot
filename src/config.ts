@@ -77,7 +77,7 @@ export const config = {
   // lane, the cross-provider fallback and the boot healthcheck never call it.
   // (2026-12: the stored key got 403 on every model, costing a failed call per turn.)
   nvidiaEnabled: booleanEnv('NVIDIA_ENABLED', false),
-  nvidiaApiKey: booleanEnv('NVIDIA_ENABLED', false) ? optionalEnv('NVIDIA_API_KEY') : undefined,
+  nvidiaApiKey: booleanEnv('NVIDIA_ENABLED', false) ? optionalEnv('NVIDIA_API_KEY') : null,
   nvidiaModel: optionalEnv('NVIDIA_MODEL') ?? 'deepseek-ai/deepseek-v4-pro',
   mindlogicApiKey: optionalEnv('MINDLOGIC_API_KEY'),
   mindlogicModel: optionalEnv('MINDLOGIC_MODEL') ?? 'gemini-3.6-flash',

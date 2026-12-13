@@ -127,7 +127,7 @@ if (process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY) {
 
 // 5b. NVIDIA stays out of every route unless explicitly enabled, even with a key.
 if (process.env.NVIDIA_ENABLED?.trim().toLowerCase() !== 'true') {
-  assert('NVIDIA is disabled by default (no key exposed to routing)', config.nvidiaEnabled === false && config.nvidiaApiKey === undefined);
+  assert('NVIDIA is disabled by default (no key exposed to routing)', config.nvidiaEnabled === false && config.nvidiaApiKey === null);
   assert('fallback never picks NVIDIA while disabled', getFallbackTextModel('chat')?.provider !== 'nvidia');
 }
 
