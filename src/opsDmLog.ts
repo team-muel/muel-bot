@@ -156,7 +156,9 @@ export const createSupabaseDmLogStore = (supabase: SupabaseClient): DmLogStore =
   },
   async findNoteForMessage(messageId) {
     const { data, error } = await supabase.from('ops_outbox')
-      .select('id,kind,title').contains('message_ids', [messageId]).limit(1).maybeSingle();
+      .select('id,kind,title')
+      // message_ids is jsonb: pass JSON text, not a Postgres array literal.
+      .contains('message_ids', JSON.stringify([messageId])).limit(1).maybeSingle();
     fail('note lookup failed', error);
     const row = data as { id: string; kind: string; title: string } | null;
     return row ? { outbox_id: row.id, kind: row.kind, title: row.title } : null;
@@ -236,8 +238,12 @@ export const recordDmMessage = async (
 ): Promise<'stored' | 'duplicate'> => {
   const inserted = await store.insert([entry]);
   if (!inserted.includes(entry.discord_message_id)) return 'duplicate';
-  if (entry.direction === 'in' && entry.captured_by === 'live') {
-    const note = entry.reply_to_message_id ? await store.findNoteForMessage(entry.reply_to_message_id) : null;
+  // The transcript row is the record; the lookup only enriches the webhook body,
+  // so it runs only when a webhook is configured and a failure never drops the call.
+  if (entry.direction === 'in' && entry.captured_by === 'live' && isAllowedWebhookUrl(webhook.url) && webhook.secret) {
+    const note = entry.reply_to_message_id
+      ? await store.findNoteForMessage(entry.reply_to_message_id).catch(() => null)
+      : null;
     const status = await sendReplyWebhook(webhook, entry, note, fetcher);
     if (status) await store.setWebhookStatus(entry.discord_message_id, status);
   }

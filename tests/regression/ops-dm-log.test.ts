@@ -113,6 +113,20 @@ test('bot lines and backfilled lines never fire the webhook; no webhook config m
   assert.equal(called, 0);
 });
 
+test('reply lookup runs only with a webhook, and a failed lookup still sends without the note', async () => {
+  const { store } = memoryStore();
+  let lookups = 0;
+  store.findNoteForMessage = async () => { lookups += 1; throw new Error('invalid input syntax for type json'); };
+  const reply = (id: string) => toDmLogEntry(message(id, OPERATOR, { reference: { messageId: '300000000000000000' } }), ids)!;
+  assert.equal(await recordDmMessage(store, reply('300000000000000040'), { url: null, secret: null }), 'stored');
+  assert.equal(lookups, 0, 'no webhook: no lookup');
+  let body = '';
+  const fetcher = (async (_url: string, init: { body: string }) => { body = init.body; return { status: 200 } as Response; }) as never;
+  assert.equal(await recordDmMessage(store, reply('300000000000000041'), { url: 'https://hooks.example.com/muel', secret: 's' }, fetcher), 'stored');
+  assert.equal(lookups, 1);
+  assert.equal(JSON.parse(body).in_reply_to, null);
+});
+
 test('webhook failures are recorded, not thrown', async () => {
   const entry = toDmLogEntry(message('300000000000000030', OPERATOR), ids)!;
   const status = await sendReplyWebhook({ url: 'https://hooks.example.com/x', secret: 's' }, entry, null,
