@@ -209,7 +209,9 @@ export const generateMuelReply = async (
   // P6 채널별 다이얼 — social-read low-commit 임계 오버라이드(null=전역 기본).
   socialTuning: { lowCommitMin?: number | null } | null = null,
   databaseAvailable = true,
+  privacyLimited = false,
 ): Promise<MuelAgentResult> => {
+  databaseAvailable = databaseAvailable && !privacyLimited;
   const localFallback = getLocalFallbackReply(userText);
   // No live-search tool exists any more (MUE-86: NAVER API HUB retired with
   // NCP), so a market question is always answered by the guard, never from
@@ -246,13 +248,13 @@ export const generateMuelReply = async (
 
   // P4 social-read: 잡담 턴에서 생성 전에 저가 판독 1홉 — 수신자/레지스터/확신도를
   // 명시 주입하고, 저확신이면 low-commit 정책. 실패·비활성 시 섹션 생략(동작 불변).
-  const socialRead = isLightweightTurn(userText)
+  const socialRead = !privacyLimited && isLightweightTurn(userText)
     ? await runSocialRead({ userText, authorName, channelActivity })
     : null;
 
   const contextWindow = await buildMuelContextWindow({
     supabase,
-    baseSystemPrompt: composeSystemPrompt(),
+    baseSystemPrompt: privacyLimited ? 'You are Muel, a helpful Discord assistant. Answer in Korean unless asked otherwise. Use only the current request; do not infer or disclose personal data about other people, claim prior memory, or claim access to any server data. Do not request secrets. Be clear when information is unavailable.' : composeSystemPrompt(),
     userText,
     authorName,
     history,
@@ -265,6 +267,7 @@ export const generateMuelReply = async (
       ? formatSocialReadSection(socialRead, socialTuning?.lowCommitMin ?? null)
       : undefined,
     skipDatabaseContext: !databaseAvailable,
+    privacyLimited,
   });
   const {
     system,
@@ -386,7 +389,7 @@ export const generateMuelReply = async (
     try {
       // Web search (Google grounding) is Gemini-only. DB tools remain gated.
       const agentTools: Record<string, any> = toolsEnabled ? { ...tools } : {};
-      if (primary.provider === 'gemini') {
+      if (!privacyLimited && primary.provider === 'gemini') {
         const googleSearch = getGoogleSearchTool();
         if (googleSearch) {
           agentTools.googleSearch = googleSearch;
@@ -400,7 +403,7 @@ export const generateMuelReply = async (
         chatLane,
       );
     } catch (error) {
-      const reason = describeError(error);
+      const reason = privacyLimited ? 'provider request failed' : describeError(error);
       providerFailures.push(`${primary.provider}:${primary.modelId}:${reason}`);
       console.warn(
         '[muel-agent] primary lane failed, escalating to fallback:',
@@ -414,7 +417,7 @@ export const generateMuelReply = async (
   }
 
   // 2. Cross-provider fallback: MindLogic gateway first, then NVIDIA NIM.
-  if (config.mindlogicApiKey || config.nvidiaApiKey) {
+  if (!privacyLimited && (config.mindlogicApiKey || config.nvidiaApiKey)) {
     const fallback = getFallbackTextModel(CHAT_MODEL_TASK);
     if (fallback) {
       try {
@@ -431,7 +434,7 @@ export const generateMuelReply = async (
       }
     }
   } else {
-    providerFailures.push('fallback:not-configured');
+    providerFailures.push(privacyLimited ? 'fallback:privacy-disabled' : 'fallback:not-configured');
   }
 
   console.error('[muel-agent] all providers failed', {

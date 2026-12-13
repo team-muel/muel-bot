@@ -36,7 +36,9 @@ const capabilities = readFileSync(join(SRC, 'capabilities.ts'), 'utf8');
 const socialRead = readFileSync(join(SRC, 'socialRead.ts'), 'utf8');
 const muelJobs = readFileSync(join(SRC, 'muelJobs.ts'), 'utf8');
 const actionConfirmations = readFileSync(join(SRC, 'actionConfirmations.ts'), 'utf8');
-const mentionHandler = readFileSync(join(SRC, 'mentionHandler.ts'), 'utf8');
+const mentionSource = readFileSync(join(SRC, 'mentionHandler.ts'), 'utf8');
+const mentionHandler = mentionSource.slice(mentionSource.indexOf('export const handleMuelMention ='));
+assert('limited replies never draft actions', !mentionSource.slice(0, mentionSource.indexOf('export const handleMuelMention =')).includes('classifyActionDraft('));
 const interactionEvents = readFileSync(join(SRC, 'muelInteractionEvents.ts'), 'utf8');
 
 assert(

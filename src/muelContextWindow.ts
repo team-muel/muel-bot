@@ -50,6 +50,7 @@ export type BuildMuelContextWindowOptions = {
   socialReadSection?: string;
   /** Skip every database-backed personalization read during a known DB outage. */
   skipDatabaseContext?: boolean;
+  privacyLimited?: boolean;
 };
 
 const LIGHTWEIGHT_TURN_MAX_CHARS = 24;
@@ -215,7 +216,7 @@ export const buildMuelContextWindow = async (
 ): Promise<MuelContextWindow> => {
   const mode = classifyContextWindowMode(opts.userText);
   const lightweightTurn = mode === 'lightweight';
-  const toolsEnabled = shouldEnableTools(opts.userText);
+  const toolsEnabled = !opts.privacyLimited && shouldEnableTools(opts.userText);
   const maxMessages = getContextMessageBudget(mode);
 
   // 섹션 조립 — *캐시 친화 순서*: 정적 프리픽스(베이스+능력)를 앞에 고정하고,
@@ -241,13 +242,17 @@ export const buildMuelContextWindow = async (
   // deterministic preflight guard (getPreflightGuard, run at the top of
   // generateMuelReply before any model call) still blocks the sensitive
   // categories regardless of the prompt.
-  if (lightweightTurn) {
+  if (opts.privacyLimited) {
+    pushSection('limitedCapabilities', 'Only text replies are available. Direct users to /개인정보 for details.', false);
+  } else if (lightweightTurn) {
     pushSection('capabilitiesCompact', CAPABILITY_BOUNDARIES_COMPACT, false);
   } else {
     pushSection('capabilities', formatCapabilityRegistryForPrompt(), false);
   }
 
-  if (opts.skipDatabaseContext) {
+  if (opts.privacyLimited) {
+    pushSection('privacyLimited', 'Privacy mode: answer only the current question. No stored memory, channel history, server data, browsing, or personalization. Do not claim these are available.');
+  } else if (opts.skipDatabaseContext) {
     pushSection('databaseDegraded', [
       '--- DATABASE DEGRADED MODE ---',
       'Supabase persistence and database-backed context are temporarily unavailable.',
@@ -257,18 +262,18 @@ export const buildMuelContextWindow = async (
     ].join('\n'));
   }
 
-  if (opts.guildTopology) pushSection('guildTopology', opts.guildTopology);
+  if (!opts.privacyLimited && opts.guildTopology) pushSection('guildTopology', opts.guildTopology);
 
-  pushSection('userHistory', formatUserHistory(opts.userHistory, opts.authorName, Boolean(opts.skipDatabaseContext)));
+  if (!opts.privacyLimited) pushSection('userHistory', formatUserHistory(opts.userHistory, opts.authorName, Boolean(opts.skipDatabaseContext)));
 
   // P5 소셜 프로필 — 유저의 대화 레지스터(반말/드립 성향 등). 잡담 개인화 재료라
   // lightweight 턴에도 주입한다(단일 select, 저비용·실패 무해).
-  if (opts.sourceUserId && !opts.skipDatabaseContext) {
+  if (opts.sourceUserId && !opts.skipDatabaseContext && !opts.privacyLimited) {
     const profileText = await fetchSocialProfileText(opts.supabase, opts.sourceUserId, opts.authorName);
     if (profileText) pushSection('socialProfile', profileText);
   }
 
-  pushSection('mentionedUsers', formatMentionedUsers(opts.mentionedUsers ?? [], Boolean(opts.skipDatabaseContext)));
+  if (!opts.privacyLimited) pushSection('mentionedUsers', formatMentionedUsers(opts.mentionedUsers ?? [], Boolean(opts.skipDatabaseContext)));
 
   // Memory — lightweight 턴은 직접 지침(muel_user_memos)만 저비용 주입(임베딩 X),
   // 비-lightweight 턴은 직접 지침 + 의미 기반 장기 기억(임베딩 유사도) 풀 경로.
@@ -276,7 +281,9 @@ export const buildMuelContextWindow = async (
   // 30일간 retrieval 0건(읽기 경로 사망)이었다.
   let memoryIncluded = false;
   let memorySkippedReason: MuelContextWindowDiagnostics['memorySkippedReason'] = null;
-  if (opts.skipDatabaseContext) {
+  if (opts.privacyLimited) {
+    memorySkippedReason = 'missing-user';
+  } else if (opts.skipDatabaseContext) {
     memorySkippedReason = 'error';
   } else if (!opts.sourceUserId) {
     memorySkippedReason = 'missing-user';
@@ -311,7 +318,9 @@ export const buildMuelContextWindow = async (
     }
   }
 
-  const { messages, hasImage } = buildConversationMessages(opts.history, maxMessages, opts.authorName);
+  const { messages, hasImage } = opts.privacyLimited
+    ? { messages: [{ role: 'user', content: [{ type: 'text', text: opts.userText }] }], hasImage: false }
+    : buildConversationMessages(opts.history, maxMessages, opts.authorName);
 
   if (hasImage) {
     pushSection('imageInstruction', [
@@ -323,8 +332,8 @@ export const buildMuelContextWindow = async (
   }
 
   // 휘발 섹션은 마지막 — 채널 활동(메시지마다 변동), 판독, 현재 시각(분마다 변동).
-  if (opts.channelActivity) pushSection('channelActivity', opts.channelActivity);
-  if (opts.socialReadSection) pushSection('socialRead', opts.socialReadSection);
+  if (!opts.privacyLimited && opts.channelActivity) pushSection('channelActivity', opts.channelActivity);
+  if (!opts.privacyLimited && opts.socialReadSection) pushSection('socialRead', opts.socialReadSection);
   pushSection('time', formatCurrentTime());
 
   const diagnostics = {

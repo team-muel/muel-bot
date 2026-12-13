@@ -1,3 +1,4 @@
+import { isPrivacyHoldActive } from './privacyHold.js';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import type { Message } from 'discord.js';
@@ -46,7 +47,7 @@ export const observeCommunityMessage = (
   supabase: SupabaseClient,
   message: Message,
 ): void => {
-  if (isSupabaseDataApiRestricted()) return;
+  if (isPrivacyHoldActive() || isSupabaseDataApiRestricted()) return;
   if (!message.guildId || message.author.bot || !message.content.trim()) return;
 
   const bucketStart = bucketStartFor(message.createdTimestamp);
@@ -106,6 +107,7 @@ export const summarizeCommunityFlowJob = async (
   supabase: SupabaseClient,
   payload: CommunityFlowPayload,
 ): Promise<void> => {
+  if (isPrivacyHoldActive()) return; // do not read or send queued historical samples
   const { data: signal, error } = await supabase
     .from('muel_community_signals')
     .select('*')

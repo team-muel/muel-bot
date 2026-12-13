@@ -1,3 +1,4 @@
+import { isPrivacyHoldActive } from './privacyHold.js';
 import crypto from 'node:crypto';
 import type { ChatInputCommandInteraction, Client, Message } from 'discord.js';
 import { MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
@@ -124,6 +125,11 @@ export const handleHubSlashInteraction = async (
   }
 
   const subcommand = interaction.options.getString('동작', true);
+
+  if (isPrivacyHoldActive() && (subcommand === HUB_SUB_ACTIVATE || subcommand === HUB_SUB_FULL)) {
+    await interaction.editReply({ content: '개인정보 보호 검토 중에는 자동 대화 관측 허브를 활성화할 수 없어. 직접 멘션은 가능해.' });
+    return;
+  }
 
   if (subcommand === HUB_SUB_ACTIVATE || subcommand === HUB_SUB_FULL) {
     const full = subcommand === HUB_SUB_FULL;
@@ -273,7 +279,7 @@ export const handleHubChannelMessage = async (
   message: Message,
 ): Promise<void> => {
   if (message.author.bot) return;
-  if (!message.guildId) return;
+  if (isPrivacyHoldActive() || !message.guildId) return;
   const userText = message.content?.trim() ?? '';
   const imageParts = [...message.attachments.values()]
     .filter((a) => (a.contentType ?? '').startsWith('image/'))

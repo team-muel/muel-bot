@@ -130,6 +130,7 @@ export const LEGACY_GUILD_HUB_COMMAND_NAMES = new Set([
 
 export const buildMuelGlobalCommands = (): ApplicationCommandPayload[] => [
   helpCommand.toJSON(),
+  withEveryDiscordContext(new SlashCommandBuilder().setName('개인정보').setDescription('Muel 개인정보 처리 및 제한 모드 안내').toJSON()),
   withEveryDiscordContext(subscribeCommand.toJSON()),
   pingCommand.toJSON(),
   withEveryDiscordContext(buildMemoSlashCommand().toJSON()),

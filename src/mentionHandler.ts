@@ -1,3 +1,4 @@
+import { isPrivacyHoldActive, isExplicitPrivacyRequest, minimizeDiscordPrompt, privacyNotice } from './privacyHold.js';
 import crypto from 'node:crypto';
 import { PermissionFlagsBits, type Client, type Message } from 'discord.js';
 import { getSupabaseClient } from './supabase.js';
@@ -96,6 +97,16 @@ export const shouldMuelRespond = async (message: Message, client: Client<true>):
   const isDM = message.channel.isDMBased?.() ?? false;
   const explicitlyMentioned = message.mentions.users.has(client.user.id);
 
+  if (isPrivacyHoldActive()) {
+    return isExplicitPrivacyRequest({
+      directMessage: isDM,
+      mentionedBot: explicitlyMentioned,
+      repliedToBot: message.mentions.repliedUser?.id === client.user.id
+        || (!!message.reference?.messageId && message.channel.messages.cache.get(message.reference.messageId)?.author.id === client.user.id),
+      content: message.content,
+    });
+  }
+
   let isReplyToMuel = false;
   if (message.reference?.messageId) {
     try {
@@ -138,11 +149,56 @@ const pickUnknownField = (record: Record<string, unknown> | undefined, key: stri
 const BARE_MENTION_PROMPT =
   '(사용자가 본문 없이 나를 불렀어. 최근 대화 맥락을 보고 짧게 자연스럽게 먼저 말을 걸거나, 도울 게 있는지 캐릭터답게 물어봐. 맥락이 마땅치 않으면 가볍게 인사만.)';
 
+/** No channel history, identifiers, persistent chat, personalization, or telemetry on this path. */
+const handlePrivacyLimitedMention = async (client: Client<true>, message: Message): Promise<void> => {
+  const text = minimizeDiscordPrompt(stripBotMention(message.content, client.user.id).replace(/^[!/]muel(?:\s+|$)/, ''));
+  if (text === '개인정보' || text === '/개인정보') {
+    await message.reply({
+      content: privacyNotice(Boolean(config.ownedGuildId && message.guildId === config.ownedGuildId)),
+      allowedMentions: { parse: [], repliedUser: false },
+    });
+    return;
+  }
+  if (!text) {
+    await message.reply({
+      content: message.attachments.size > 0 ? '개인정보 보호 모드에서는 첨부 분석이 잠시 중단됐어. 질문을 텍스트로 보내줘.' : '어떤 도움이 필요해? 예를 들어 “이 문장을 두 줄로 줄여줘”처럼 질문과 내용을 함께 보내줘. 지금은 이번 메시지만 읽어. 자세한 안내는 /개인정보에서 볼 수 있어.',
+      allowedMentions: { parse: [], repliedUser: false },
+    });
+    return;
+  }
+  const limit = acquireMentionSlot({ userId: message.author.id, channelId: message.channelId });
+  if (!limit.allowed) {
+    await message.reply({ content: formatLimitReplyMessage(limit), allowedMentions: { parse: [], repliedUser: false } });
+    return;
+  }
+  try {
+    const turnId = crypto.randomUUID();
+    const history: UIMessage[] = [{ id: turnId, role: 'user', parts: [{ type: 'text', text }] }];
+    const reply = await withTimeout(generateMuelReply(
+      getSupabaseClient(), crypto.randomUUID(), text, '이용자', history,
+      null, [], undefined, null, [], undefined, undefined, null, null, false, true,
+    ), config.mentionReplyTimeoutMs, 'privacyLimitedReply');
+    const chunks = toDiscordReplyChunks(reply.text);
+    const sent = await message.reply({ content: chunks[0]!, allowedMentions: { parse: [], repliedUser: false } });
+    if (chunks.length > 1) await deliverOverflowChunks(message, sent, chunks.slice(1), { threadName: '이어서 말할게' });
+  } catch {
+    console.warn('[muel-privacy] direct reply failed');
+    await message.reply({ content: '지금은 답변을 생성하지 못했어. 나중에 다시 물어봐줘.', allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+  } finally {
+    limit.release();
+  }
+};
+
 export const handleMuelMention = async (
   client: Client<true>,
   message: Message,
 ): Promise<void> => {
   if (!(await shouldMuelRespond(message, client))) {
+    return;
+  }
+
+  if (isPrivacyHoldActive()) {
+    await handlePrivacyLimitedMention(client, message);
     return;
   }
 
