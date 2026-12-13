@@ -1,4 +1,4 @@
-import { isPrivacyHoldActive, isExplicitPrivacyRequest, minimizeDiscordPrompt } from './privacyHold.js';
+import { isPrivacyHoldActive, isExplicitPrivacyRequest, minimizeDiscordPrompt, privacyNotice } from './privacyHold.js';
 import crypto from 'node:crypto';
 import { PermissionFlagsBits, type Client, type Message } from 'discord.js';
 import { getSupabaseClient } from './supabase.js';
@@ -152,6 +152,13 @@ const BARE_MENTION_PROMPT =
 /** No channel history, identifiers, persistent chat, personalization, or telemetry on this path. */
 const handlePrivacyLimitedMention = async (client: Client<true>, message: Message): Promise<void> => {
   const text = minimizeDiscordPrompt(stripBotMention(message.content, client.user.id).replace(/^[!/]muel(?:\s+|$)/, ''));
+  if (text === '개인정보' || text === '/개인정보') {
+    await message.reply({
+      content: privacyNotice(Boolean(config.ownedGuildId && message.guildId === config.ownedGuildId)),
+      allowedMentions: { parse: [], repliedUser: false },
+    });
+    return;
+  }
   if (!text) {
     await message.reply({
       content: message.attachments.size > 0 ? '개인정보 보호 모드에서는 첨부 분석이 잠시 중단됐어. 질문을 텍스트로 보내줘.' : '어떤 도움이 필요해? 예를 들어 “이 문장을 두 줄로 줄여줘”처럼 질문과 내용을 함께 보내줘. 지금은 이번 메시지만 읽어. 자세한 안내는 /개인정보에서 볼 수 있어.',

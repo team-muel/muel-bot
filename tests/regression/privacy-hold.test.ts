@@ -44,3 +44,11 @@ test('prefixes need a word boundary and current text cannot inherit context', as
   assert.doesNotMatch(result.system, /SENSITIVE/);
   assert.equal(result.hasImage || result.toolsEnabled, false);
 });
+
+test('the scheduled inbox poller never reads memos while processing is paused', async () => {
+  const { ingestPendingUserMemos } = await import('../../src/userMemoIngest.js');
+  let reads = 0;
+  const client = { from() { reads++; throw new Error('unexpected read'); } };
+  assert.equal(await ingestPendingUserMemos(client as any), 0);
+  assert.equal(reads, 0);
+});

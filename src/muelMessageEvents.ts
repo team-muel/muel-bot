@@ -21,7 +21,7 @@ const MUEL_WELCOME_DM = [
   '안녕, 나는 Muel (뮤엘) 이야.',
   '이 서버 어디서든 `@Muel` 멘션해서 부르거나, 여기 DM 으로도 바로 얘기할 수 있어.',
   '뭐든 질문해도 돼. 모르면 모른다고 할게.',
-  '개인정보 처리 안내는 `/개인정보`에서 확인해. 직접 질문한 텍스트는 AI 제공자에게 전달될 수 있어. 민감정보는 보내지 마.',
+  '개인정보 안내는 `/개인정보` 또는 `@Muel 개인정보`로 확인해. 직접 질문한 텍스트는 AI 제공자에게 전달될 수 있어. 민감정보는 보내지 마.',
 ].join('\n');
 
 export const registerMuelMessageEvents = (client: Client): void => {
@@ -126,13 +126,8 @@ export const registerMuelMessageEvents = (client: Client): void => {
     if (member.user.bot) return;
     try {
       await member.send(MUEL_WELCOME_DM);
-      console.log('[muel-welcome] sent', { userId: member.id, guildId: member.guild.id });
-    } catch (error) {
-      console.warn('[muel-welcome] DM blocked', {
-        userId: member.id,
-        guildId: member.guild.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    } catch {
+      console.warn('[muel-welcome] DM blocked');
     }
     await postWelcomeIfConfigured(member);
   });
