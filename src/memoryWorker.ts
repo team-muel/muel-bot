@@ -1,3 +1,4 @@
+import { isPrivacyHoldActive } from './privacyHold.js';
 import { generateText } from 'ai';
 import { z } from 'zod';
 import { config } from './config.js';
@@ -75,6 +76,7 @@ CRITICAL RULES (QUALITY GATES):
 REINFORCEMENT CHECK: 프롬프트에 EXISTING DIRECT MEMOS 목록이 있으면, 이 대화에서 주제가 명확히 재등장한 메모의 인덱스를 reinforced_memo_indices 에 담아라. 확실한 것만.`;
 
 export async function processMemoryJob(job: { payload: unknown }) {
+  if (isPrivacyHoldActive()) return; // stop before reading historical messages or calling an AI provider
   const supabase = getSupabaseClient();
   const extractModel = getPrimaryTextModel('extract');
   if (!extractModel) {
