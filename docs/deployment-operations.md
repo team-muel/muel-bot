@@ -51,7 +51,6 @@ Required environment variables:
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
 - `GOOGLE_GENERATIVE_AI_API_KEY` or `GEMINI_API_KEY`
-- `NVIDIA_API_KEY`
 - `MINDLOGIC_API_KEY`
 - `HUB_URL=https://muel-tree.vercel.app`
 
@@ -62,6 +61,8 @@ Optional tuning variables:
 - `MINDLOGIC_CHAT_MODEL`
 - `MINDLOGIC_MODEL`
 - `MUEL_HEAVY_PROVIDER`
+- `NVIDIA_ENABLED` (default `false`; NVIDIA NIM is skipped everywhere unless `true`, even with a key stored)
+- `NVIDIA_API_KEY` (only read when `NVIDIA_ENABLED=true`)
 - `NVIDIA_HEAVY_MODEL`
 - `MUEL_EMBEDDING_MODEL`
 - `MUEL_EMBEDDING_DIMENSIONS`

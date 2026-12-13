@@ -72,7 +72,12 @@ export const config = {
   muelVisionModel: optionalEnv('MUEL_VISION_MODEL') ?? DEFAULT_VISION_MODEL,
   muelEmbeddingModel: optionalEnv('MUEL_EMBEDDING_MODEL') ?? 'gemini-embedding-001',
   muelEmbeddingDimensions: Number(process.env.MUEL_EMBEDDING_DIMENSIONS ?? 768),
-  nvidiaApiKey: optionalEnv('NVIDIA_API_KEY'),
+  // NVIDIA NIM is off unless NVIDIA_ENABLED=true. The key can stay stored in
+  // Render; while disabled the provider is treated as unconfigured, so the heavy
+  // lane, the cross-provider fallback and the boot healthcheck never call it.
+  // (2026-12: the stored key got 403 on every model, costing a failed call per turn.)
+  nvidiaEnabled: booleanEnv('NVIDIA_ENABLED', false),
+  nvidiaApiKey: booleanEnv('NVIDIA_ENABLED', false) ? optionalEnv('NVIDIA_API_KEY') : undefined,
   nvidiaModel: optionalEnv('NVIDIA_MODEL') ?? 'deepseek-ai/deepseek-v4-pro',
   mindlogicApiKey: optionalEnv('MINDLOGIC_API_KEY'),
   mindlogicModel: optionalEnv('MINDLOGIC_MODEL') ?? 'gemini-3.6-flash',

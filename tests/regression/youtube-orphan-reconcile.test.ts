@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  ORPHAN_MIN_UPTIME_MS,
+  ORPHAN_PER_TICK,
+  RELEASE_NOTE,
+  RECOVERED_NOTE,
+  reconcileOrphanedYouTubeDeliveries,
+  serializedMessageMentions,
+  type OrphanRow,
+} from '../../src/youtubeOrphanReconcile.js';
+
+const START = Date.parse('2026-12-12T08:02:00Z');
+const NOW = START + ORPHAN_MIN_UPTIME_MS + 1_000;
+
+type Row = OrphanRow & { status: string; delivered_at?: string | null; last_error?: string | null };
+
+function store(initial: Row[]) {
+  const rows = initial.map((row) => ({ ...row }));
+  const queries: Array<Record<string, unknown>> = [];
+  const client = {
+    from: () => ({
+      select: () => {
+        const filter: Record<string, unknown> = {};
+        const chain = {
+          eq: (field: string, value: unknown) => { filter[`eq:${field}`] = value; return chain; },
+          lt: (field: string, value: unknown) => { filter[`lt:${field}`] = value; return chain; },
+          order: () => chain,
+          limit: async (n: number) => {
+            queries.push(filter);
+            const data = rows
+              .filter((row) => row.status === filter['eq:status'] && row.claimed_at < String(filter['lt:claimed_at']))
+              .slice(0, n)
+              .map((row) => ({ ...row }));
+            return { data, error: null };
+          },
+        };
+        return chain;
+      },
+      update: (patch: Record<string, unknown>) => {
+        const match: Record<string, unknown> = {};
+        const chain = {
+          eq: (field: string, value: unknown) => { match[field] = value; return chain; },
+          select: async () => {
+            const hit = rows.filter((row) => Object.entries(match).every(([k, v]) => (row as Record<string, unknown>)[k] === v));
+            for (const row of hit) Object.assign(row, patch);
+            return { data: hit.map((row) => ({ youtube_id: row.youtube_id })), error: null };
+          },
+        };
+        return chain;
+      },
+    }),
+  };
+  return { client: client as never, rows, queries };
+}
+
+const orphan = (over: Partial<Row> = {}): Row => ({
+  source_id: 16,
+  youtube_id: 'UgkxOrphanedPost123',
+  kind: 'community_post',
+  claimed_at: '2026-12-11T23:17:39.000Z',
+  message_receipts: [],
+  status: 'pending',
+  ...over,
+});
+
+test('nothing is touched until the previous instance must be gone', async () => {
+  const db = store([orphan()]);
+  let looked = false;
+  const out = await reconcileOrphanedYouTubeDeliveries(db.client, async () => { looked = true; return []; }, {
+    now: START + ORPHAN_MIN_UPTIME_MS - 1, startedAtMs: START,
+  });
+  assert.deepEqual(out, { delivered: 0, released: 0, untouched: 0 });
+  assert.equal(looked, false);
+  assert.equal(db.queries.length, 0, 'no ledger scan before the uptime gate');
+  assert.equal(db.rows[0]!.status, 'pending');
+});
+
+test('only pending claims made before this process started are scanned', async () => {
+  const db = store([orphan()]);
+  await reconcileOrphanedYouTubeDeliveries(db.client, async () => [], { now: NOW, startedAtMs: START });
+  assert.equal(db.queries[0]!['eq:status'], 'pending');
+  assert.equal(db.queries[0]!['lt:claimed_at'], new Date(START).toISOString());
+});
+
+test('a claim absent from the channel is released for one clean resend, with its history noted', async () => {
+  const db = store([orphan()]);
+  let since = '';
+  const out = await reconcileOrphanedYouTubeDeliveries(db.client, async (_row, s) => { since = s; return []; }, { now: NOW, startedAtMs: START });
+  assert.deepEqual(out, { delivered: 0, released: 1, untouched: 0 });
+  assert.equal(db.rows[0]!.status, 'released');
+  assert.equal(db.rows[0]!.last_error, RELEASE_NOTE);
+  assert.ok(Date.parse(since) < Date.parse(orphan().claimed_at), 'search starts before the claim');
+});
+
+test('a message found in the channel is recorded as delivered and never resent', async () => {
+  const db = store([orphan()]);
+  const out = await reconcileOrphanedYouTubeDeliveries(db.client, async () => [{ message_id: '111', channel_id: '222' }], { now: NOW, startedAtMs: START });
+  assert.deepEqual(out, { delivered: 1, released: 0, untouched: 0 });
+  assert.equal(db.rows[0]!.status, 'delivered');
+  assert.deepEqual(db.rows[0]!.message_receipts, [{ message_id: '111', channel_id: '222' }]);
+  assert.equal(db.rows[0]!.last_error, RECOVERED_NOTE);
+});
+
+test('an inconclusive channel lookup leaves the claim exactly as it was', async () => {
+  const db = store([orphan()]);
+  const out = await reconcileOrphanedYouTubeDeliveries(db.client, async () => { throw new Error('Missing Access'); }, { now: NOW, startedAtMs: START });
+  assert.deepEqual(out, { delivered: 0, released: 0, untouched: 1 });
+  assert.equal(db.rows[0]!.status, 'pending');
+  assert.equal(db.rows[0]!.last_error, undefined);
+});
+
+test('claims with saved receipts, current claims and other states are never auto-settled', async () => {
+  const db = store([
+    orphan({ youtube_id: 'partialSend123', message_receipts: [{ message_id: '1', channel_id: '2' }] }),
+    orphan({ youtube_id: 'currentClaim12', claimed_at: new Date(START + 1_000).toISOString() }),
+    orphan({ youtube_id: 'uncertainOne12', status: 'uncertain' }),
+  ]);
+  const looked: string[] = [];
+  const out = await reconcileOrphanedYouTubeDeliveries(db.client, async (row) => { looked.push(row.youtube_id); return []; }, { now: NOW, startedAtMs: START });
+  assert.deepEqual(looked, []);
+  assert.deepEqual(out, { delivered: 0, released: 0, untouched: 0 });
+  assert.deepEqual(db.rows.map((row) => row.status), ['pending', 'pending', 'uncertain']);
+});
+
+test('a claim re-taken between scan and update is not overwritten', async () => {
+  const db = store([orphan()]);
+  const out = await reconcileOrphanedYouTubeDeliveries(db.client, async () => {
+    db.rows[0]!.claimed_at = new Date(NOW).toISOString();
+    return [];
+  }, { now: NOW, startedAtMs: START });
+  assert.deepEqual(out, { delivered: 0, released: 0, untouched: 1 });
+  assert.equal(db.rows[0]!.status, 'pending');
+});
+
+test('at most a handful of claims are settled per tick', async () => {
+  const db = store(Array.from({ length: ORPHAN_PER_TICK + 3 }, (_, i) => orphan({ youtube_id: `UgkxPost${i}abcdef` })));
+  const out = await reconcileOrphanedYouTubeDeliveries(db.client, async () => [], { now: NOW, startedAtMs: START });
+  assert.equal(out.released, ORPHAN_PER_TICK);
+  assert.equal(db.rows.filter((row) => row.status === 'pending').length, 3);
+});
+
+test('message matching needs the item id itself', () => {
+  assert.equal(serializedMessageMentions('{"url":"https://www.youtube.com/post/UgkxAbc123"}', 'UgkxAbc123'), true);
+  assert.equal(serializedMessageMentions('{"url":"https://www.youtube.com/post/UgkxOther"}', 'UgkxAbc123'), false);
+  assert.equal(serializedMessageMentions('anything', 'ab'), false, 'too-short ids never match');
+});

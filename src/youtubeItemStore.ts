@@ -155,9 +155,40 @@ export async function claimYouTubeDelivery(
   const existing = await supabase.from('muel_youtube_deliveries')
     .select('status').eq('source_id', input.sourceId).eq('youtube_id', input.youtubeId).single();
   if (existing.error) throw new Error(`YouTube delivery state lookup failed: ${existing.error.message}`, { cause: existing.error });
+  if (existing.data?.status === RELEASED_STATE) {
+    // A released claim was proven absent from Discord after a restart
+    // (youtubeOrphanReconcile.ts). Re-take it with a guarded update so only one
+    // caller wins; a lost race falls through to the normal settle path.
+    const reopened = await supabase.from('muel_youtube_deliveries')
+      .update({
+        ...(input.insight ?? {}),
+        kind: input.kind,
+        channel_id: input.channelId ?? null,
+        status: 'pending',
+        claimed_at: new Date().toISOString(),
+        delivered_at: null,
+        message_receipts: [],
+        last_error: null,
+      })
+      .eq('source_id', input.sourceId).eq('youtube_id', input.youtubeId).eq('status', RELEASED_STATE)
+      .select('youtube_id');
+    if (reopened.error) throw new Error(`YouTube delivery re-claim failed: ${reopened.error.message}`, { cause: reopened.error });
+    if (Array.isArray(reopened.data) && reopened.data.length === 1) return true;
+    const again = await supabase.from('muel_youtube_deliveries')
+      .select('status').eq('source_id', input.sourceId).eq('youtube_id', input.youtubeId).maybeSingle();
+    if (again.error) throw new Error(`YouTube delivery state lookup failed: ${again.error.message}`, { cause: again.error });
+    await settleExistingDelivery(supabase, input, again.data?.status);
+    return false;
+  }
   await settleExistingDelivery(supabase, input, existing.data?.status);
   return false;
 }
+
+/**
+ * A claim the reconciler proved absent from Discord after the process that
+ * owned it restarted. It may be claimed again; it never advances a cursor.
+ */
+export const RELEASED_STATE = 'released';
 
 /** Ledger states that mean "do not send; the source cursor may move on". */
 const SETTLED_STATES = new Set(['delivered', 'skipped']);
@@ -227,7 +258,7 @@ export async function peekYouTubeDeliveryState(
   const { data, error } = await supabase.from('muel_youtube_deliveries')
     .select('status').eq('source_id', input.sourceId).eq('youtube_id', input.youtubeId).maybeSingle();
   if (error) throw new Error(`YouTube delivery state lookup failed: ${error.message}`, { cause: error });
-  if (!data) return 'new';
+  if (!data || data.status === RELEASED_STATE) return 'new';
   await settleExistingDelivery(supabase, input, data.status);
   return 'delivered';
 }
