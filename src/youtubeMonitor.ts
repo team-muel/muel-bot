@@ -1,4 +1,4 @@
-import { ChannelType, Client } from 'discord.js';
+import { ChannelType, Client, SnowflakeUtil } from 'discord.js';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { config } from './config.js';
@@ -31,6 +31,12 @@ import { renewYouTubeWebSubSubscriptions } from './youtubeWebSub.js';
 import { runYouTubeApiDataLifecycle } from './youtubeLifecycle.js';
 import { mapWithConcurrency } from './utils/concurrency.js';
 import { withDeadline } from './utils/deadline.js';
+import {
+  reconcileOrphanedYouTubeDeliveries,
+  serializedMessageMentions,
+  type FindDeliveredMessages,
+  type FoundReceipt,
+} from './youtubeOrphanReconcile.js';
 import {
   alertStaleYouTubeDeliveries,
   collectYouTubeDeliveryReactions,
@@ -991,6 +997,77 @@ const processRow = async (client: Client, row: SourceRow, onDelivered: () => voi
   return processCommunityRow(client, row, onDelivered);
 };
 
+/** Pages of 100 messages read per orphaned claim before giving up (fail closed). */
+const ORPHAN_SCAN_PAGES = 5;
+const ORPHAN_RECONCILE_TIMEOUT_MS = 60_000;
+
+const serializeForMatch = (message: { content?: string | null; embeds?: unknown[]; components?: unknown[] }): string => {
+  const plain = (part: unknown): unknown => {
+    const maybe = part as { toJSON?: () => unknown } | null;
+    return typeof maybe?.toJSON === 'function' ? maybe.toJSON() : part;
+  };
+  try {
+    return JSON.stringify({
+      content: message.content ?? '',
+      embeds: (message.embeds ?? []).map(plain),
+      components: (message.components ?? []).map(plain),
+    });
+  } catch {
+    return message.content ?? '';
+  }
+};
+
+type HistoryMessage = {
+  id: string;
+  channelId?: string | null;
+  author?: { id?: string } | null;
+  content?: string | null;
+  embeds?: unknown[];
+  components?: unknown[];
+};
+type HistoryReader = {
+  fetch: (options: { after: string; limit: number }) => Promise<{ size: number; values(): Iterable<HistoryMessage> }>;
+};
+
+/**
+ * Reads the source's real delivery channel for the bot's own message carrying
+ * an orphaned claim's item. Throws when the window can't be read in full, so
+ * the reconciler leaves the claim alone instead of guessing.
+ */
+export const findDeliveredYouTubeMessages = (client: Client): FindDeliveredMessages => async (row, sinceIso) => {
+  const botId = client.user?.id;
+  if (!botId) throw new Error('bot user is not ready');
+  const { data: source, error } = await getSupabaseClient()
+    .from('sources')
+    .select('id,user_id,guild_id,channel_id')
+    .eq('id', row.source_id)
+    .maybeSingle();
+  if (error) throw new Error(`source lookup failed: ${error.message}`);
+  if (!source?.channel_id) throw new Error(`source ${row.source_id} has no delivery channel`);
+  const channel = await resolveDeliveryDestination(client, source as Pick<SourceRow, 'id' | 'user_id' | 'guild_id' | 'channel_id'>);
+  const history = (channel as unknown as { messages?: Partial<HistoryReader> }).messages;
+  if (typeof history?.fetch !== 'function') throw new Error('delivery channel history is not readable');
+  const reader = history as HistoryReader;
+
+  let after = SnowflakeUtil.generate({ timestamp: Date.parse(sinceIso) }).toString();
+  const found: FoundReceipt[] = [];
+  for (let page = 0; page < ORPHAN_SCAN_PAGES; page += 1) {
+    const batch = await reader.fetch({ after, limit: 100 });
+    let newest = after;
+    for (const message of batch.values()) {
+      if (BigInt(message.id) > BigInt(newest)) newest = message.id;
+      if (message.author?.id !== botId) continue;
+      if (serializedMessageMentions(serializeForMatch(message), row.youtube_id)) {
+        found.push({ message_id: message.id, channel_id: message.channelId ?? null });
+      }
+    }
+    if (batch.size < 100 || newest === after) return found;
+    after = newest;
+  }
+  if (found.length > 0) return found;
+  throw new Error('too many messages after the claim to rule out a send');
+};
+
 export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
   // While the circuit is open only the half-open probe window may run; a
   // successful source load closes the circuit again. This lets the monitor
@@ -1014,6 +1091,19 @@ export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
   try {
     const rows = await loadRows();
     recordSupabaseDataApiSuccess();
+    // Settle claims a restart left unfinished before this tick claims anything.
+    try {
+      const orphans = await withDeadline(
+        reconcileOrphanedYouTubeDeliveries(getSupabaseClient(), findDeliveredYouTubeMessages(client)),
+        ORPHAN_RECONCILE_TIMEOUT_MS,
+        'youtube orphan reconcile',
+      );
+      if (orphans.delivered + orphans.released + orphans.untouched > 0) {
+        console.log('[youtube] orphaned claims reconciled', orphans);
+      }
+    } catch (error) {
+      console.warn('[youtube] orphan reconcile skipped', formatUnknownError(error));
+    }
     let failed = 0;
     let sent = 0;
     let checked = 0;

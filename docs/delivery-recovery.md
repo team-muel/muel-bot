@@ -149,6 +149,7 @@ file. Do not relabel it as copied or delete its metadata to make a count fall.
 | `uncertain` | A send or receipt checkpoint failed; saved receipts identify known sends | No |
 | `delivered` | Every required root/overflow send returned a receipt and completion was saved | No |
 | `skipped` | Deliberately not sent (operator decision, or a legacy claim settled automatically); `delivered_at` stays null | No |
+| `released` | A `pending` claim orphaned by a restart and proven absent from the delivery channel | Yes, once, if it is still the item being sent (re-claimed as `pending`) |
 
 Only `delivered` and `skipped` may advance a source cursor when a claim already
 exists. The old reserve-then-send code was at-most-once, so when the monitor
@@ -163,6 +164,24 @@ update public.muel_youtube_deliveries
 set status = 'skipped', last_error = 'operator skip: <reason>'
 where source_id = <id> and youtube_id = '<youtube id>' and status <> 'delivered';
 ```
+
+### Claims orphaned by a restart
+
+A Discord send can wait inside discord.js for a rate limit for hours; the row
+deadline does not cancel it. If the process restarts first, the claim stays
+`pending` with no receipt. Once a new process has run for 5 minutes, each tick
+checks up to 5 such claims (pending, no receipts, claimed before this process
+started) by reading the real delivery channel for the bot's own message that
+carries the item, from one minute before the claim, up to 500 messages:
+
+- found: `delivered` with those receipts and a `last_error` note; not resent;
+- not found: `released` with a note; the next tick may claim and send it once;
+- anything inconclusive (channel unreadable, more than 500 messages, lookup
+  error): left `pending` for the operator, as before.
+
+Every change queues one operator DM (`youtube_orphan_recovered` or
+`youtube_orphan_released`). Claims with saved receipts and `uncertain` claims
+are never touched automatically.
 
 Ledger read/write failure blocks a new send. Each actual returned Discord
 message ID and channel ID is checkpointed before completion. A failed overflow

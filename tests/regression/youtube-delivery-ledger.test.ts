@@ -132,3 +132,14 @@ test('peeking the ledger never claims and blocks stuck items before any expensiv
   db.fail();
   await assert.rejects(peekYouTubeDeliveryState(db.client, item), /database unavailable/);
 });
+
+test('a released claim (proven absent after a restart) can be claimed again exactly once', async () => {
+  const db = ledger();
+  db.set({ status: 'released', last_error: 'auto-released', message_receipts: [] });
+  assert.equal(await peekYouTubeDeliveryState(db.client, item), 'new', 'peek lets the item through to the edit');
+  assert.equal(await claimYouTubeDelivery(db.client, item), true);
+  assert.equal(db.row().status, 'pending');
+  assert.equal(db.row().delivered_at, null);
+  assert.equal(db.row().last_error, null);
+  await assert.rejects(claimYouTubeDelivery(db.client, item), /needs reconciliation.*pending/, 'second caller is refused');
+});

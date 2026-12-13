@@ -101,7 +101,7 @@ if (process.env.MINDLOGIC_API_KEY) {
     'getFallbackTextModel prefers MindLogic when its key is present',
     fallback !== null && fallback.provider === 'mindlogic',
   );
-} else if (process.env.NVIDIA_API_KEY) {
+} else if (config.nvidiaApiKey) {
   assert(
     'getFallbackTextModel returns NVIDIA model when key present',
     fallback !== null && fallback.provider === 'nvidia',
@@ -119,10 +119,16 @@ if (process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY) {
   assert('getPrimaryTextModel picks gemini when available', primary?.provider === 'gemini');
 } else if (process.env.MINDLOGIC_API_KEY) {
   assert('getPrimaryTextModel picks mindlogic when only MindLogic is configured', primary?.provider === 'mindlogic');
-} else if (process.env.NVIDIA_API_KEY) {
+} else if (config.nvidiaApiKey) {
   assert('getPrimaryTextModel picks nvidia when only NVIDIA configured', primary?.provider === 'nvidia');
 } else {
   assert('getPrimaryTextModel returns null with no providers', primary === null);
+}
+
+// 5b. NVIDIA stays out of every route unless explicitly enabled, even with a key.
+if (process.env.NVIDIA_ENABLED?.trim().toLowerCase() !== 'true') {
+  assert('NVIDIA is disabled by default (no key exposed to routing)', config.nvidiaEnabled === false && config.nvidiaApiKey === null);
+  assert('fallback never picks NVIDIA while disabled', getFallbackTextModel('chat')?.provider !== 'nvidia');
 }
 
 // 6. Provider defaults match the production routing contract.
