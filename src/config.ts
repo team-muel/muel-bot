@@ -178,6 +178,10 @@ export const config = {
   communityDigestToolEnabled: booleanEnv('MUEL_COMMUNITY_DIGEST_TOOL_ENABLED', false),
   opsOperatorDiscordUserId: optionalEnv('OPS_OPERATOR_DISCORD_USER_ID'),
   opsOutboxPollMs: positiveIntegerEnv('OPS_OUTBOX_POLL_MS', 30_000),
+  // Optional: POST a signed JSON event (HMAC-SHA256 with the secret) when the
+  // operator writes in the bot DM. Both must be set; https only.
+  opsDmWebhookUrl: optionalEnv('OPS_DM_WEBHOOK_URL'),
+  opsDmWebhookSecret: optionalEnv('OPS_DM_WEBHOOK_SECRET'),
   archiveSalt: optionalEnv('ARCHIVE_SALT'),
   archiveEncKey: optionalEnv('ARCHIVE_ENC_KEY'),
   archivePolicyUrl: optionalEnv('ARCHIVE_POLICY_URL'),

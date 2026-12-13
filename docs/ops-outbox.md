@@ -104,3 +104,53 @@ update public.ops_outbox set claimed_at = null, last_error = null
 select id, kind, title, created_at, delivered_at, attempts, last_error
   from public.ops_outbox order by created_at desc limit 20;
 ```
+
+## Operator DM transcript and replies (ops_dm_log)
+
+Apply `20261213013000_ops_dm_log.sql`, then deploy. While
+`OPS_OPERATOR_DISCORD_USER_ID` is set, the bot records every message in its
+own DM channel with that operator, in both directions:
+
+- `direction='out'`: anything the bot sent there (outbox notes, Muel chat
+  replies, alerts). `direction='in'`: anything the operator wrote.
+- Live gateway events are stored as they happen. On every start the bot reads
+  the DM history after the newest stored line (the first start reads from the
+  beginning, up to 500 messages), so lines sent while it was offline are not
+  lost (`captured_by='backfill'`). Edits and deletions are marked.
+- Messages in any other channel, and lines by anyone but the operator or the
+  bot, are dropped before they are read. Table and view are service-role only.
+
+`ops_outbox.created_by_role` records the database role that inserted a note
+(new rows only). `kind` stays a self-declared label.
+
+Read the conversation with what produced each line, or what a reply answers:
+
+```sql
+select sent_at, direction, outbox_kind, outbox_title, content, reply_to_message_id, webhook_status
+  from public.ops_dm_conversation order by sent_at desc limit 50;
+```
+
+Verify a single note against Discord: its `message_ids` must appear in
+`ops_dm_log` as `out` lines; a reply to it carries one of those ids in
+`reply_to_message_id`.
+
+### Reply webhook (optional, event-driven)
+
+Set both `OPS_DM_WEBHOOK_URL` (https) and `OPS_DM_WEBHOOK_SECRET` on Render.
+When the operator writes in the DM (live only, never for backfilled lines),
+the bot POSTs once:
+
+```json
+{ "event": "operator_dm_message",
+  "message": { "id": "...", "channel_id": "...", "content": "...", "sent_at": "...",
+               "reply_to_message_id": "...", "attachments": [] },
+  "in_reply_to": { "outbox_id": "...", "kind": "chatgpt", "title": "..." } }
+```
+
+Headers: `x-muel-timestamp` (unix seconds) and
+`x-muel-signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>">`.
+Receivers should verify the signature and reject timestamps older than a few
+minutes. The result (`http 204 at ...` or `failed: ...`) is stored in
+`ops_dm_log.webhook_status`; there is no retry. Supabase Database Webhooks or
+Realtime on `ops_dm_log` (insert, `direction='in'`) are an alternative that
+needs no bot change.
