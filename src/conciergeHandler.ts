@@ -256,6 +256,10 @@ export const handleHubSlashInteraction = async (
 
 
   if (subcommand === HUB_SUB_STATUS) {
+    if (isPrivacyHoldActive()) {
+      await interaction.editReply({ content: '현재 모든 채널에서 자동 응답이 중단됐어. 직접 멘션으로 질문해 줘.' });
+      return;
+    }
     const active = await isHubChannelActive(supabase, { guildId, channelId }).catch(() => false);
     const { data: pro } = await supabase
       .from('muel_proactive_configs')

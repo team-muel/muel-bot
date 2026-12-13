@@ -1,3 +1,4 @@
+import { commandHelp } from './commandHelp.js';
 import { privacyNotice } from './privacyHold.js';
 import { Client, Events, MessageFlags } from 'discord.js';
 import { getSupabaseClient } from './supabase.js';
@@ -44,22 +45,7 @@ const buildHelpMessage = () => renderDiscordMessage([{
   type: 'info-card',
   tone: 'muel',
   title: 'Muel 사용법',
-  body: [
-    '**질문하기**',
-    '예시 · @Muel 이 공지를 세 줄로 요약해 줘. 공지 내용을 같은 메시지에 붙여 줘.',
-    '현재 질문만 읽어. 민감한 정보와 개인 연락처는 빼 줘.',
-    '',
-    '**유튜브 알림 받기**',
-    '`/구독`에서 추가 → 영상 또는 게시글 → 채널 링크 순으로 선택해.',
-    '혼자 받고 싶으면 DM에서 등록해. 조회와 제거도 같은 곳에서 할 수 있어.',
-    '',
-    '**기록 관리하기**',
-    '`/메모`로 작성하고 목록에서 확인하거나 지워. `/롤링페이퍼`로는 친구에게 한 줄을 남길 수 있어.',
-    `[내 기록 열기](${config.hubUrl}/weave) · [개인정보 안내](${config.hubUrl}/privacy)`,
-    '',
-    '`/개인정보` 또는 @Muel 개인정보 · 연결 확인 `/ping`',
-    '개인정보 보호 검토 중에는 `/허브` 자동 응답을 쉬고 있어.',
-  ].join('\n'),
+  body: commandHelp(config.hubUrl),
   footer: 'Muel은 AI이며 인물 등에 관한 정보 제공 시 실수를 할 수 있어요.',
 }]);
 

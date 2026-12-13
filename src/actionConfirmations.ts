@@ -1,3 +1,4 @@
+import { isPrivacyHoldActive } from './privacyHold.js';
 import type { ButtonInteraction, MessageReplyOptions } from 'discord.js';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits } from 'discord.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -72,6 +73,11 @@ export const handleMuelActionButton = async (
 
   if (parsed.kind === CANCEL) {
     await interaction.update({ content: '작업을 취소했어.', components: [] }).catch(() => {});
+    return;
+  }
+
+  if (parsed.kind === HUB_ON && isPrivacyHoldActive()) {
+    await interaction.reply({ content: '이전 활성화 요청은 만료됐어. 개인정보 보호 검토 중에는 직접 멘션해 줘.', flags: MessageFlags.Ephemeral });
     return;
   }
 

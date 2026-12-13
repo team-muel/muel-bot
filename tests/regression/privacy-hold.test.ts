@@ -52,3 +52,24 @@ test('the scheduled inbox poller never reads memos while processing is paused', 
   assert.equal(await ingestPendingUserMemos(client as any), 0);
   assert.equal(reads, 0);
 });
+
+test('stale hub activation controls are refused without any database action', async () => {
+  const { handleMuelActionButton } = await import('../../src/actionConfirmations.js');
+  const id = '123456789012345678';
+  let response = '';
+  await handleMuelActionButton(new Proxy({} as any, { get() { throw Error('unexpected access'); } }), {
+    customId: `muel:action:hub_on:${id}:${id}`, user: { id }, channelId: id, guildId: id,
+    memberPermissions: { has: () => true }, reply: async (data: { content: string }) => { response = data.content; },
+  } as any);
+  assert.match(response, /만료/);
+});
+
+test('both command transports advertise the hold, HTTP does not promise gateway-only actions', async () => {
+  const { commandHelp } = await import('../../src/commandHelp.js');
+  for (const http of [false, true]) {
+    const text = commandHelp('https://example.invalid', http);
+    assert.match(text, /개인정보/);
+    assert.match(text, /현재 질문/);
+    assert.equal(text.includes('/롤링페이퍼'), !http);
+  }
+});
