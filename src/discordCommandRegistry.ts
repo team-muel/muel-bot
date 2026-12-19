@@ -71,7 +71,7 @@ const helpCommand = new SlashCommandBuilder()
 
 const subscribeCommand = new SlashCommandBuilder()
   .setName(SUBSCRIBE_COMMAND_NAME)
-  .setDescription('YouTube 보는 뮤엘')
+  .setDescription('유튜브 새 영상·커뮤니티 게시글 알림을 추가하거나 관리해요.')
   .addStringOption((option) =>
     option
       .setName(OPTION_ACTION)
@@ -130,6 +130,7 @@ export const LEGACY_GUILD_HUB_COMMAND_NAMES = new Set([
 
 export const buildMuelGlobalCommands = (): ApplicationCommandPayload[] => [
   helpCommand.toJSON(),
+  withEveryDiscordContext(new SlashCommandBuilder().setName('개인정보').setDescription('Muel 개인정보 처리 및 제한 모드 안내').toJSON()),
   withEveryDiscordContext(subscribeCommand.toJSON()),
   pingCommand.toJSON(),
   withEveryDiscordContext(buildMemoSlashCommand().toJSON()),

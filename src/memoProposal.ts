@@ -1,3 +1,5 @@
+import { isPrivacyHoldActive } from './privacyHold.js';
+import { MessageFlags } from 'discord.js';
 /**
  * ADR-003 P4a — propose_memo write-tool 패턴.
  *
@@ -60,6 +62,7 @@ export const classifyProposeMemo = async (
   supabase: SupabaseClient,
   args: { userText: string; chatId?: string | null; discordUserId?: string | null },
 ): Promise<ProposeMemoResult | null> => {
+  if (isPrivacyHoldActive()) return null;
   const trimmed = args.userText.trim();
   // Durable-memory signals are rare. Skip the LLM for ordinary questions,
   // news requests, greetings, and one-off banter.
@@ -145,6 +148,10 @@ export const buildMemoProposalCard = (proposalContent: string) => {
  * content 는 interaction.message.embeds[0].description 의 `*"..."*` 패턴에서 추출.
  */
 export const handleMemoProposalButton = async (interaction: ButtonInteraction): Promise<void> => {
+  if (isPrivacyHoldActive()) {
+    await interaction.reply({ content: '이전 자동 메모 카드는 개인정보 보호 검토로 만료됐어. 본인의 메모는 /메모에서 직접 작성해.', flags: MessageFlags.Ephemeral });
+    return;
+  }
   const me = interaction.user.id;
   const cid = interaction.customId;
 

@@ -1,4 +1,4 @@
-import { DISCORD_LIMITS } from './discordLimits.js';
+import { DISCORD_LIMITS, safePrefix } from './discordLimits.js';
 
 /**
  * Index at or before `max` where `text` can be cut WITHOUT slicing through a
@@ -17,7 +17,7 @@ export const safeBreakIndex = (text: string, max: number): number => {
   // crossing `max` so we don't cut inside it (URL-safe).
   let i = max;
   while (i > 0 && !/\s/.test(text[i - 1]!)) i -= 1;
-  return i > 0 ? i : max; // single token longer than max: unavoidable hard cut
+  return i > 0 ? i : safePrefix(text, max).length; // single token longer than max: unavoidable hard cut
 };
 
 /**
@@ -29,6 +29,7 @@ export const splitForDiscord = (
   input: string | null | undefined,
   maxLength: number = DISCORD_LIMITS.content,
 ): string[] => {
+  if (!Number.isSafeInteger(maxLength) || maxLength < 2) throw new RangeError('Invalid Discord chunk limit');
   const text = String(input ?? '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')

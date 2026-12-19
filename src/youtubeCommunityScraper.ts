@@ -1,3 +1,4 @@
+import { shortTitle } from './rendering/discordLimits.js';
 import { fetchWithTimeout } from './utils/network.js';
 
 export type ScrapedCommunityPost = {
@@ -20,14 +21,6 @@ const decodeHtml = (input: string): string => {
     .trim();
 };
 
-const truncate = (input: string, maxLength: number): string => {
-  const text = String(input || '').trim();
-  if (text.length <= maxLength) {
-    return text;
-  }
-  return `${text.slice(0, Math.max(1, maxLength - 1))}...`;
-};
-
 const isYouTubeHost = (hostname: string): boolean => {
   const normalized = String(hostname || '').replace(/^www\./, '').toLowerCase();
   return normalized === 'youtube.com' || normalized.endsWith('.youtube.com');
@@ -36,12 +29,12 @@ const isYouTubeHost = (hostname: string): boolean => {
 const deriveCommunityPostTitle = (content: string, fallback: string): string => {
   const normalized = String(content || '').replace(/\r/g, '').trim();
   if (!normalized) {
-    return truncate(fallback || '새 커뮤니티 게시글', 180);
+    return shortTitle(fallback || '새 커뮤니티 게시글', 180);
   }
 
   const bracketMatch = normalized.match(/【[^】]{4,180}】/);
   if (bracketMatch?.[0]) {
-    return truncate(bracketMatch[0], 180);
+    return shortTitle(bracketMatch[0], 180);
   }
 
   const firstLine = normalized
@@ -50,10 +43,10 @@ const deriveCommunityPostTitle = (content: string, fallback: string): string => 
     .find(Boolean);
 
   if (firstLine) {
-    return truncate(firstLine, 180);
+    return shortTitle(firstLine, 180);
   }
 
-  return truncate(normalized, 180);
+  return shortTitle(normalized, 180);
 };
 
 const extractJsonObjectByBraceMatch = (text: string, startIndex: number): string | null => {

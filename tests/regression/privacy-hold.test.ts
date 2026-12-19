@@ -1,0 +1,130 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { isPrivacyHoldActive, isExplicitPrivacyRequest, minimizeDiscordPrompt, privacyNotice } from '../../src/privacyHold.js';
+
+test('privacy hold is fail closed; ordinary guild conversation is not a request', () => {
+  assert.equal(isPrivacyHoldActive(), true);
+  const base = { directMessage: false, mentionedBot: false, repliedToBot: false, content: 'ordinary chat' };
+  assert.equal(isExplicitPrivacyRequest(base), false);
+  for (const override of [{ directMessage: true }, { mentionedBot: true }, { repliedToBot: true }, { content: '!muel hello' }]) {
+    assert.equal(isExplicitPrivacyRequest({ ...base, ...override }), true);
+  }
+});
+test('Discord mention identifiers are minimized', () => {
+  assert.equal(minimizeDiscordPrompt('hello <@123> <@!456> <@&789> <#123>'), 'hello [사용자] [사용자] [역할] [채널]');
+  assert.match(privacyNotice(true), /\/정책/);
+  assert.match(privacyNotice(false), /아카이브 대상이 아니야/);
+});
+test('message ingress, worker reads, feedback, and direct reply have privacy gates', () => {
+  const src = (p: string) => readFileSync(new URL('../../src/' + p, import.meta.url), 'utf8');
+  assert.match(src('muelMessageEvents.ts'), /!isPrivacyHoldActive\(\) && message\.content/);
+  assert.match(src('muelMessageEvents.ts'), /!isPrivacyHoldActive\(\) && message\.guildId/);
+  assert.match(src('communityFlow.ts'), /if \(isPrivacyHoldActive\(\)\) return;[^\n]*\n  const \{ data: signal/);
+  assert.match(src('memoryWorker.ts'), /if \(isPrivacyHoldActive\(\)\) return;[^\n]*\n  const supabase/);
+  assert.match(src('feedbackObserver.ts'), /isPrivacyHoldActive\(\) \|\| isSupabaseDataApiRestricted/);
+  assert.match(src('mentionHandler.ts'), /await handlePrivacyLimitedMention\(client, message\)/);
+  assert.match(src('muelAgent.ts'), /databaseAvailable = context\.databaseAvailable && !privacyLimited/);
+  assert.match(src('muelAgent.ts'), /!privacyLimited && primary\.provider === 'gemini'/);
+});
+
+test('prefixes need a word boundary and current text cannot inherit context', async () => {
+  for (const content of ['!mueller', '/muelXYZ', 'ordinary !muel']) {
+    assert.equal(isExplicitPrivacyRequest({ directMessage: false, mentionedBot: false, repliedToBot: false, content }), false);
+  }
+  const { buildMuelContextWindow } = await import('../../src/muelContextWindow.js');
+  const result = await buildMuelContextWindow({
+    privacyLimited: true, userText: '오늘 일정', baseSystemPrompt: 'base',
+    supabase: new Proxy({} as any, { get() { throw Error('unexpected database access'); } }),
+    authorName: 'SENSITIVE', sourceUserId: 'SENSITIVE', guildTopology: 'SENSITIVE',
+    channelActivity: 'SENSITIVE', socialReadSection: 'SENSITIVE',
+    history: [{ id: 'old', role: 'user', parts: [{type: 'text', text: 'SENSITIVE'}, {type: 'image', image: 'SENSITIVE'}] } as any],
+  });
+  assert.deepEqual(result.messages, [{ role: 'user', content: [{type: 'text', text: '오늘 일정'}] }]);
+  assert.doesNotMatch(result.system, /SENSITIVE/);
+  assert.equal(result.hasImage || result.toolsEnabled, false);
+});
+
+test('the scheduled inbox poller never reads memos while processing is paused', async () => {
+  const { ingestPendingUserMemos } = await import('../../src/userMemoIngest.js');
+  let reads = 0;
+  const client = { from() { reads++; throw new Error('unexpected read'); } };
+  assert.equal(await ingestPendingUserMemos(client as any), 0);
+  assert.equal(reads, 0);
+});
+
+test('stale hub activation controls are refused without any database action', async () => {
+  const { handleMuelActionButton } = await import('../../src/actionConfirmations.js');
+  const id = '123456789012345678';
+  let response = '';
+  await handleMuelActionButton(new Proxy({} as any, { get() { throw Error('unexpected access'); } }), {
+    customId: `muel:action:hub_on:${id}:${id}`, user: { id }, channelId: id, guildId: id,
+    memberPermissions: { has: () => true }, reply: async (data: { content: string }) => { response = data.content; },
+  } as any);
+  assert.match(response, /만료/);
+});
+
+test('both command transports advertise the hold, HTTP does not promise gateway-only actions', async () => {
+  const { commandHelp } = await import('../../src/commandHelp.js');
+  for (const http of [false, true]) {
+    const text = commandHelp('https://example.invalid', http);
+    assert.match(text, /개인정보/);
+    assert.match(text, /현재 질문/);
+    assert.equal(text.includes('/롤링페이퍼'), !http);
+  }
+});
+
+test('all secondary Weave producers stop before embedding or persistence', async (t) => {
+  const { insertWeaveNode } = await import('../../src/weaveNodes.js');
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw Error('unexpected fetch'); });
+  let calls = 0;
+  const client = { rpc: async () => { calls++; return { data: 'unexpected' }; } };
+  for (const sourceKind of ['community_post', 'community_video', 'research_report', 'auto_memo', 'user_memo', 'dream', 'subscription_signal'] as const) {
+    for (const embedding of [undefined, [0.5]]) {
+      assert.equal(await insertWeaveNode({ sourceKind, body: 'synthetic text', client: client as any, embedding }), null);
+    }
+  }
+  assert.equal(calls, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('limited prompts do not reach a second provider or a database, even on errors', async t => {
+  const { config } = await import('../../src/config.js');
+  const { generateMuelReply } = await import('../../src/muelAgent.js');
+  const { privateChatConfigured } = await import('../../src/modelRegistry.js');
+  const saved = { chatProvider: config.chatProvider, googleGenerativeAiApiKey: config.googleGenerativeAiApiKey, mindlogicApiKey: config.mindlogicApiKey };
+  t.after(() => { Object.assign(config, saved); });
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  let success = false;
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    calls.push(new URL(input instanceof Request ? input.url : String(input)).hostname);
+    if (success) return Response.json({
+      id: 'fixture', object: 'chat.completion', created: 1, model: 'fixture',
+      choices: [{ index: 0, message: { role: 'assistant', content: '반가워요.' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 },
+    });
+    return Response.json({ error: { message: 'synthetic failure', code: 503, status: 'UNAVAILABLE' } }, { status: 503 });
+  });
+  Object.assign(config, { googleGenerativeAiApiKey: 'fixture', mindlogicApiKey: 'fixture' });
+  const run = () => generateMuelReply({ mode: 'text-only', userText: '간단한 봄맞이 인사말을 짧은 문장 세 개로 제안해 줘.' });
+  for (const provider of ['mindlogic', 'gemini'] as const) {
+    Object.assign(config, { chatProvider: provider });
+    assert.ok(privateChatConfigured());
+    calls.length = 0;
+    await assert.rejects(run, /LLM All Failed/);
+    assert.deepEqual(calls, [provider === 'mindlogic' ? 'factchat-cloud.mindlogic.ai' : 'generativelanguage.googleapis.com']);
+  }
+  calls.length = 0;
+  Object.assign(config, { chatProvider: 'mindlogic', mindlogicApiKey: null });
+  assert.equal(privateChatConfigured(), false);
+  await assert.rejects(run, /provider-unavailable/);
+  assert.deepEqual(calls, []);
+  Object.assign(config, { mindlogicApiKey: 'fixture' });
+  success = true;
+  const reply = await run();
+  assert.equal(reply.text, '반가워요.');
+  assert.equal(reply.provider, 'mindlogic');
+  assert.deepEqual(calls, ['factchat-cloud.mindlogic.ai']);
+});

@@ -7,27 +7,18 @@
 - **Muel Platform**: the overall brand and product system.
 - **Muel Discord Bot**: this repository, deployed on Render.
 - **Muel Web App**: the separate `muel-tree` repository, deployed on Vercel.
-- **Muel**: the community AI, curation, memory, and assistant surface.
-- **Weave**: a community-grown knowledge tree (커뮤니티 특수 나무위키). Muel
-  supports it as an assistant, not as a separately-marketed product. Members
-  shape the tree; Muel helps tend it.
-- **Hub**: the public `/` page in `muel-tree`.
-- **Activity**: a Discord Activity route in `muel-tree` (internal — not
-  surfaced as a user-facing product).
-- **Product**: an individual service such as Muel, Black or White, or 세계수.
+- **Muel** handles explicit questions, private notes and YouTube subscriptions.
+- **Weave** provides personal records through the separate web application.
+- **Gomdori** runs a separate game with its own Discord client and match authority.
 
-## Features
+## Current behavior
 
-- Connects the bot user to Discord.
-- Registers the public slash commands: `/도움말`, `/구독`, `/메모`, `/허브`, and `/ping`.
-- Replies when users mention the bot in Discord, using the Muel conversation spine.
-- Logs AI turn outcomes to `muel_ai_events` for regression debugging.
-- Watches lightweight community-volume signals and queues LLM summarization
-  outside the Discord hot path.
-- Shows the Muel hub and Server invite from `/도움말`.
-- Clears guild-scoped legacy commands on startup so Discord does not show duplicate command entries.
-- Keeps `/구독` as the Muel utility for YouTube video/community post procurement.
-- Sends regular videos as channel messages; community posts show as much body text as Discord allows and spill the rest into a thread, while Shorts get a small thread.
+Read [record lifecycle and deployment order](docs/record-lifecycle.md) before deploying. The privacy hold supersedes older memory and hub design notes.
+
+- Use `/도움말` for examples, `/개인정보` or a direct mention with 개인정보 for the current notice, and `/ping` for connectivity.
+- Direct questions use the current text. Automatic profiling, background note ingestion and hub replies are paused.
+- `/메모` manages personal notes. `/롤링페이퍼` opens the recipient's own inbox.
+- `/구독` manages YouTube videos and community posts. DMs remain owner-scoped. Discord overflow can continue inline when a thread cannot open.
 - Exposes a tiny HTTP health endpoint required by Render Web Services.
 - Exposes `/live` for process liveness, `/health` for Discord Gateway-aware deployment health, and `/ready` for detailed degraded/dependency readiness inspection.
 

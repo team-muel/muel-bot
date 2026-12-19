@@ -40,6 +40,13 @@ export type TruncateResult = {
   truncated: boolean;
 };
 
+// Discord limits are measured on UTF-16 strings. Never emit half an emoji.
+export const safePrefix = (text: string, max: number): string => {
+  const end = Math.max(0, Math.trunc(max));
+  const prefix = text.slice(0, end);
+  return /[\uD800-\uDBFF]$/.test(prefix) ? prefix.slice(0, -1) : prefix;
+};
+
 export const truncateForDiscord = (
   text: string | null | undefined,
   max: number,
@@ -49,9 +56,9 @@ export const truncateForDiscord = (
   if (raw.length <= max) return { text: raw, truncated: false };
 
   const omission = options.omission ?? '\n\n[일부 생략됨]';
-  const room = Math.max(1, max - omission.length);
+  const room = Math.max(0, max - omission.length);
   return {
-    text: `${raw.slice(0, room).trimEnd()}${omission}`,
+    text: `${safePrefix(raw, room).trimEnd()}${safePrefix(omission, max)}`,
     truncated: true,
   };
 };
@@ -61,3 +68,6 @@ export const truncateDiscordText = (
   max: number,
   options: TruncateOptions = {},
 ): string => truncateForDiscord(text, max, options).text;
+
+export const shortTitle = (text: string, max: number): string =>
+  truncateDiscordText(text.trim(), max, { omission: '…' });

@@ -1,3 +1,4 @@
+import { richPayload } from './richPayload.js';
 import {
   ChannelType,
   MessageType,
@@ -49,30 +50,25 @@ const throwIfError = (label: string, error: { message: string; code?: string } |
   throw new Error(`${label}: ${error.message}.${hint}`);
 };
 
-const collectComponentText = (value: unknown, out: string[] = []): string[] => {
-  if (Array.isArray(value)) {
-    for (const item of value) collectComponentText(item, out);
-    return out;
-  }
-  if (!value || typeof value !== 'object') return out;
-  const record = value as Record<string, unknown>;
-  for (const key of ['content', 'title', 'description', 'label', 'name']) {
-    const candidate = record[key];
-    if (typeof candidate === 'string' && candidate.trim()) out.push(candidate.trim());
-  }
-  for (const key of ['components', 'accessory', 'items', 'fields']) {
-    if (key in record) collectComponentText(record[key], out);
-  }
-  return out;
-};
-
-const componentJson = (component: unknown): Record<string, unknown> => {
-  if (component && typeof component === 'object' && 'toJSON' in component
-      && typeof (component as { toJSON?: unknown }).toJSON === 'function') {
-    return ((component as { toJSON: () => unknown }).toJSON() ?? {}) as Record<string, unknown>;
-  }
-  return (component ?? {}) as Record<string, unknown>;
-};
+const messageRow = (message: Message<true>, authorRef: string, source: ArchiveSource) => ({
+  message_id: message.id,
+  channel_id: message.channelId,
+  guild_id: message.guildId,
+  author_ref: authorRef,
+  content: message.content || null,
+  created_at: message.createdAt.toISOString(),
+  edited_at: message.editedAt?.toISOString() ?? null,
+  reply_to_message_id: message.reference?.messageId ?? null,
+  msg_type: MessageType[message.type] ?? String(message.type),
+  has_attachments: message.attachments.size > 0,
+  meta: {
+    pinned: message.pinned,
+    system: message.system,
+    webhook_id: message.webhookId,
+    flags: message.flags.bitfield.toString(),
+  },
+  source,
+});
 
 export class ArchiveStore {
   readonly guildId: string;
@@ -187,31 +183,13 @@ export class ArchiveStore {
     const preserveExisting = Boolean(existing?.tombstoned)
       || (source === 'backfill' && existing?.source === 'stream');
 
-    if (!preserveExisting) {
-      const { error } = await this.db.from('messages').upsert({
-        message_id: message.id,
-        channel_id: message.channelId,
-        guild_id: message.guildId,
-        author_ref: authorRef,
-        content: message.content || null,
-        created_at: message.createdAt.toISOString(),
-        edited_at: message.editedAt?.toISOString() ?? null,
-        reply_to_message_id: message.reference?.messageId ?? null,
-        msg_type: MessageType[message.type] ?? String(message.type),
-        has_attachments: message.attachments.size > 0,
-        meta: {
-          pinned: message.pinned,
-          system: message.system,
-          webhook_id: message.webhookId,
-          flags: message.flags.bitfield.toString(),
-        },
-        source,
-      }, { onConflict: 'message_id' });
-      throwIfError(`message upsert failed (${message.id})`, error);
-    }
+    if (preserveExisting) return;
+    const row = messageRow(message, authorRef, source);
+    const { error } = await this.db.from('messages').upsert(row, { onConflict: 'message_id' });
+    throwIfError(`message upsert failed (${message.id})`, error);
 
     await this.ingestAttachments(message);
-    await this.replaceMessageRichPayload(message);
+    await this.replaceRichPayloads([message]);
   }
 
   /**
@@ -222,7 +200,7 @@ export class ArchiveStore {
    */
   async ingestBackfillPage(messages: Message<true>[]): Promise<void> {
     if (messages.length === 0) return;
-    const owned = messages.filter((message) => this.owns(message.guildId));
+    const owned = [...new Map(messages.filter(m => this.owns(m.guildId)).map(m => [m.id, m])).values()];
     if (owned.length === 0) return;
     await this.upsertChannel(owned[0].channel);
 
@@ -243,34 +221,18 @@ export class ArchiveStore {
     const rows = owned.flatMap((message) => {
       const current = existing.get(message.id) as { source?: string; tombstoned?: boolean } | undefined;
       if (current?.tombstoned || current?.source === 'stream') return [];
-      return [{
-        message_id: message.id,
-        channel_id: message.channelId,
-        guild_id: message.guildId,
-        author_ref: authorRefs.get(message.author.id),
-        content: message.content || null,
-        created_at: message.createdAt.toISOString(),
-        edited_at: message.editedAt?.toISOString() ?? null,
-        reply_to_message_id: message.reference?.messageId ?? null,
-        msg_type: MessageType[message.type] ?? String(message.type),
-        has_attachments: message.attachments.size > 0,
-        meta: {
-          pinned: message.pinned,
-          system: message.system,
-          webhook_id: message.webhookId,
-          flags: message.flags.bitfield.toString(),
-        },
-        source: 'backfill' as const,
-      }];
+      return [messageRow(message, authorRefs.get(message.author.id)!, 'backfill')];
     });
     if (rows.length > 0) {
       const { error } = await this.db.from('messages').upsert(rows, { onConflict: 'message_id' });
       throwIfError('backfill page message upsert failed', error);
     }
 
-    await this.replaceBackfillPageRichPayload(owned);
+    const written = new Set(rows.map(r => r.message_id));
+    const eligible = owned.filter(m => written.has(m.id));
+    await this.replaceRichPayloads(eligible);
 
-    const candidates = owned.flatMap((message) => [...message.attachments.values()].map((attachment) => ({
+    const candidates = eligible.flatMap((message) => [...message.attachments.values()].map((attachment) => ({
       message_id: message.id,
       discord_url: attachment.url,
       filename: attachment.name,
@@ -291,143 +253,24 @@ export class ArchiveStore {
     }
   }
 
-  private serializeEmbed(messageId: string, embedIndex: number, embed: Message<true>['embeds'][number]) {
-    const raw = embed.toJSON();
-    return {
-      message_id: messageId,
-      embed_index: embedIndex,
-      embed_type: raw.type ?? null,
-      title: raw.title ?? null,
-      description: raw.description ?? null,
-      url: raw.url ?? null,
-      color: raw.color ?? null,
-      embed_timestamp: raw.timestamp ?? null,
-      author: raw.author ?? null,
-      footer: raw.footer ?? null,
-      fields: raw.fields ?? [],
-      image: raw.image ?? null,
-      thumbnail: raw.thumbnail ?? null,
-      video: raw.video ?? null,
-      provider: raw.provider ?? null,
-      raw,
-      updated_at: new Date().toISOString(),
-    };
-  }
-
-  private serializeComponent(messageId: string, componentIndex: number, component: unknown) {
-    const raw = componentJson(component);
-    const projected = [...new Set(collectComponentText(raw))].join('\n').trim();
-    return {
-      message_id: messageId,
-      component_index: componentIndex,
-      component_type: Number(raw.type ?? -1),
-      text_projection: projected || null,
-      raw,
-      updated_at: new Date().toISOString(),
-    };
-  }
-
-  private projectRichText(message: Message<true>): string {
-    const parts: string[] = [];
-    if (message.content?.trim()) parts.push(message.content.trim());
-    for (const embed of message.embeds) {
-      const raw = embed.toJSON();
-      if (raw.title?.trim()) parts.push(raw.title.trim());
-      if (raw.description?.trim()) parts.push(raw.description.trim());
-      for (const field of raw.fields ?? []) {
-        if (field.name?.trim()) parts.push(field.name.trim());
-        if (field.value?.trim()) parts.push(field.value.trim());
-      }
-      if (raw.footer?.text?.trim()) parts.push(raw.footer.text.trim());
-      if (raw.author?.name?.trim()) parts.push(raw.author.name.trim());
+  private async replaceRichPayloads(messages: Message<true>[]): Promise<{ embeds: number; components: number }> {
+    const owned = new Map(messages.filter(m => this.owns(m.guildId)).map(m => [m.id, m]));
+    if (!owned.size) return { embeds: 0, components: 0 };
+    const { data, error } = await this.db.rpc('replace_rich_payloads', {
+      p_guild_id: this.guildId,
+      p_items: Array.from(owned.values(), richPayload),
+    });
+    throwIfError('archive rich payload replacement failed', error);
+    if (!data || !Number.isInteger(data.embeds) || !Number.isInteger(data.components)) {
+      throw new Error('Missing archive payload counts');
     }
-    for (const component of message.components as readonly unknown[]) {
-      parts.push(...collectComponentText(componentJson(component)));
-    }
-    return [...new Set(parts.map((part) => part.trim()).filter(Boolean))].join('\n').trim();
-  }
-
-  private async replaceMessageRichPayload(message: Message<true>): Promise<void> {
-    const [embedDelete, componentDelete] = await Promise.all([
-      this.db.from('message_embeds').delete().eq('message_id', message.id),
-      this.db.from('message_components').delete().eq('message_id', message.id),
-    ]);
-    throwIfError(`message embed delete failed (${message.id})`, embedDelete.error);
-    throwIfError(`message component delete failed (${message.id})`, componentDelete.error);
-
-    const embedRows = message.embeds.map((embed, index) => this.serializeEmbed(message.id, index, embed));
-    if (embedRows.length > 0) {
-      const { error } = await this.db.from('message_embeds').insert(embedRows);
-      throwIfError(`message embed insert failed (${message.id})`, error);
-    }
-
-    const componentRows = [...(message.components as readonly unknown[])]
-      .map((component, index) => this.serializeComponent(message.id, index, component));
-    if (componentRows.length > 0) {
-      const { error } = await this.db.from('message_components').insert(componentRows);
-      throwIfError(`message component insert failed (${message.id})`, error);
-    }
-
-    const { error: richError } = await this.db.from('message_rich_text').upsert({
-      message_id: message.id,
-      rendered_text: this.projectRichText(message),
-      updated_at: new Date().toISOString(),
-    }, { onConflict: 'message_id' });
-    throwIfError(`message rich text upsert failed (${message.id})`, richError);
-  }
-
-  private async replaceBackfillPageRichPayload(messages: Message<true>[]): Promise<{ embeds: number; components: number }> {
-    if (messages.length === 0) return { embeds: 0, components: 0 };
-    const messageIds = messages.map((message) => message.id);
-    const { data: archivedRows, error: archiveLookupError } = await this.db.from('messages')
-      .select('message_id,tombstoned')
-      .in('message_id', messageIds);
-    throwIfError('rich reconcile archive message lookup failed', archiveLookupError);
-
-    const archivedIds = new Set((archivedRows ?? [])
-      .filter((row: any) => !row.tombstoned)
-      .map((row: any) => String(row.message_id)));
-    const archivedMessages = messages.filter((message) => archivedIds.has(message.id));
-    if (archivedMessages.length === 0) return { embeds: 0, components: 0 };
-
-    const archivedMessageIds = archivedMessages.map((message) => message.id);
-    const [embedDelete, componentDelete] = await Promise.all([
-      this.db.from('message_embeds').delete().in('message_id', archivedMessageIds),
-      this.db.from('message_components').delete().in('message_id', archivedMessageIds),
-    ]);
-    throwIfError('backfill page embed delete failed', embedDelete.error);
-    throwIfError('backfill page component delete failed', componentDelete.error);
-
-    const embedRows = archivedMessages.flatMap((message) =>
-      message.embeds.map((embed, index) => this.serializeEmbed(message.id, index, embed)));
-    const componentRows = archivedMessages.flatMap((message) =>
-      [...(message.components as readonly unknown[])].map((component, index) =>
-        this.serializeComponent(message.id, index, component)));
-    const richRows = archivedMessages.map((message) => ({
-      message_id: message.id,
-      rendered_text: this.projectRichText(message),
-      updated_at: new Date().toISOString(),
-    }));
-
-    if (embedRows.length > 0) {
-      const { error } = await this.db.from('message_embeds').insert(embedRows);
-      throwIfError('backfill page embed insert failed', error);
-    }
-    if (componentRows.length > 0) {
-      const { error } = await this.db.from('message_components').insert(componentRows);
-      throwIfError('backfill page component insert failed', error);
-    }
-    const { error: richError } = await this.db.from('message_rich_text')
-      .upsert(richRows, { onConflict: 'message_id' });
-    throwIfError('backfill page rich text upsert failed', richError);
-
-    return { embeds: embedRows.length, components: componentRows.length };
+    return { embeds: data.embeds, components: data.components };
   }
 
   async ingestEmbedBackfillPage(messages: Message<true>[]): Promise<{ embeds: number; components: number }> {
     const owned = messages.filter((message) => this.owns(message.guildId));
     if (owned.length === 0) return { embeds: 0, components: 0 };
-    return this.replaceBackfillPageRichPayload(owned);
+    return this.replaceRichPayloads(owned);
   }
 
   async listMissingComponentsV2MessageIds(channelId: string, limit = 50): Promise<string[]> {
@@ -509,7 +352,7 @@ export class ArchiveStore {
   captureMessageUpdate(message: Message<true>): Promise<void> {
     if (!this.owns(message.guildId)) return Promise.resolve();
     const previous = this.editQueues.get(message.id) ?? Promise.resolve();
-    const next = previous.then(async () => {
+    const next = previous.catch(() => { /* original event reports its failure */ }).then(async () => {
       const { data: current, error } = await this.db
         .from('messages')
         .select('content, tombstoned')
@@ -525,7 +368,7 @@ export class ArchiveStore {
         // Components V2 and embeds can change while legacy content remains null
         // or unchanged, so refresh the rich payload on every message update.
         await this.ingestAttachments(message);
-        await this.replaceMessageRichPayload(message);
+        await this.replaceRichPayloads([message]);
         return;
       }
 
@@ -542,10 +385,10 @@ export class ArchiveStore {
         edited_at: editedAt,
         has_attachments: message.attachments.size > 0,
         source: 'stream',
-      }).eq('message_id', message.id);
+      }).eq('message_id', message.id).eq('tombstoned', false);
       throwIfError(`message edit update failed (${message.id})`, updateError);
       await this.ingestAttachments(message);
-      await this.replaceMessageRichPayload(message);
+      await this.replaceRichPayloads([message]);
     });
     const tracked = next.finally(() => {
       if (this.editQueues.get(message.id) === tracked) this.editQueues.delete(message.id);

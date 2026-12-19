@@ -13,6 +13,7 @@ const muelCommands = buildMuelGlobalCommands();
 const muelNames = muelCommands.map((command) => command.name);
 assert.deepEqual(muelNames, [
   '도움말',
+  '개인정보',
   '구독',
   'ping',
   '메모',
@@ -232,41 +233,17 @@ assert.doesNotMatch(
   /backfillThreadStarter[\s\S]{0,600}channel\.isThread\(\)/,
   'starter repair must not depend on BaseChannel.isThread() as its runtime gate',
 );
-assert.match(
-  archivistStoreSource,
-  /message\.embeds\.map[\s\S]*serializeEmbed/,
-  'Archivist must persist structured Discord embeds during ordinary ingestion',
-);
-assert.match(
-  archivistStoreSource,
-  /message\.components[\s\S]*serializeComponent/,
-  'Archivist must persist structured Discord Components V2 payloads',
-);
-assert.match(
-  archivistStoreSource,
-  /projectRichText[\s\S]*collectComponentText/,
-  'Archivist must project Components V2 text into searchable rich content',
-);
-assert.match(
-  archivistStoreSource,
-  /replaceBackfillPageRichPayload[\s\S]*message_components/,
-  'historical rich reconciliation must recover Components V2 as well as embeds',
-);
-assert.match(
-  archivistStoreSource,
-  /ingestEmbedBackfillPage[\s\S]*replaceBackfillPageRichPayload/,
-  'historical rich recovery must use a bounded rich-payload batch path',
-);
-assert.match(
-  archivistStoreSource,
-  /rich reconcile archive message lookup failed[\s\S]*tombstoned[\s\S]*archivedIds[\s\S]*archivedMessages/,
-  'rich reconciliation must only attach rich payloads to non-tombstoned archived messages',
-);
-assert.doesNotMatch(
-  archivistStoreSource,
-  /replaceMessageRichPayload\(message\);[\s\S]{0,180}\.from\('messages'\)\.update\(\{\s*\}\)/,
-  'Components V2 edit refresh must not issue an empty messages update',
-);
+const projection = readFileSync(join(sourceRoot, 'archivist', 'richPayload.ts'), 'utf8');
+const replacement = readFileSync(join(process.cwd(), 'supabase/migrations/20261213031100_archive_rich_payload.sql'), 'utf8');
+assert.match(projection, /message\.embeds\.map[\s\S]*serializeEmbed/);
+assert.match(projection, /message\.components[\s\S]*serializeComponent/);
+assert.match(projection, /projectRichText[\s\S]*collectComponentText/);
+assert.match(archivistStoreSource, /ingestMessage[\s\S]*replaceRichPayloads\(\[message\]\)/);
+assert.match(archivistStoreSource, /ingestEmbedBackfillPage[\s\S]*replaceRichPayloads\(owned\)/);
+assert.match(archivistStoreSource, /rpc\('replace_rich_payloads'[\s\S]*Array.from\(owned.values\(\), richPayload\)/);
+assert.match(replacement, /m.guild_id = p_guild_id[\s\S]*m.tombstoned is false[\s\S]*for update;[\s\S]*if not found then continue;/);
+assert.match(replacement, /insert into archive.message_embeds[\s\S]*insert into archive.message_components/);
+assert.doesNotMatch(archivistStoreSource, /\.from\('messages'\)\.update\(\{\s*\}\)/);
 assert.match(
   archivistWorkersSource,
   /rich payload reconcile page[\s\S]*saveEmbedReconcileState/,

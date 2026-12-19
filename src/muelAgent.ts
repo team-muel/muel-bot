@@ -13,6 +13,7 @@ import {
   getGeminiTextModel,
   getGoogleSearchTool,
   getLaneModel,
+  getPrivateChatModel,
   type MuelModelTask,
 } from './modelRegistry.js';
 import { buildAgentTools } from './agentTools.js';
@@ -69,10 +70,10 @@ const describeError = (error: unknown): string => {
 const getLocalFallbackReply = (userText: string): string | null => {
   const normalized = userText.trim();
   if (CASUAL_GREETING_RE.test(normalized)) {
-    return '안녕. 지금은 가볍게는 받을 수 있어.';
+    return '안녕! 지금은 긴 답변을 만들기 어려워. 구독이나 메모 사용법은 /도움말에서 확인할 수 있어.';
   }
   if (HEALTH_CHECK_RE.test(normalized)) {
-    return '가능해. 방금은 모델 설정 쪽이 꼬여서 짧게 우회 응답 중이야.';
+    return '메시지를 받았어. 지금은 AI 답변을 만들기 어려워. 연결 상태는 /ping으로 확인해 줘.';
   }
   return null;
 };
@@ -192,31 +193,48 @@ const normalizeUsage = (usage: GenerateTextUsage | undefined | null) => {
   return { inputTokens, outputTokens, totalTokens };
 };
 
-export const generateMuelReply = async (
-  supabase: SupabaseClient,
-  chatId: string,
-  userText: string,
-  authorName: string,
-  history: UIMessage[],
-  guildId: string | null,
-  relevantUserIds: string[],
-  channelActivity?: string,
-  userHistory?: UserHistorySummary | null,
-  mentionedUsers?: MentionedUserContext[],
-  guildTopology?: string,
-  sourceUserId?: string,
-  currentChannelId: string | null = null,
-  // P6 채널별 다이얼 — social-read low-commit 임계 오버라이드(null=전역 기본).
-  socialTuning: { lowCommitMin?: number | null } | null = null,
-  databaseAvailable = true,
-): Promise<MuelAgentResult> => {
+type Conversation = {
+  mode: 'conversation';
+  chatId: string;
+  authorName: string;
+  history: UIMessage[];
+  guildId: string | null;
+  relevantUserIds: string[];
+  channelActivity?: string;
+  userHistory?: UserHistorySummary | null;
+  mentionedUsers?: MentionedUserContext[];
+  guildTopology?: string;
+  sourceUserId?: string;
+  currentChannelId: string | null;
+  socialTuning?: { lowCommitMin?: number | null } | null;
+  databaseAvailable: boolean;
+};
+
+// A limited request carries no Discord identity, images or conversation data.
+type ReplyRequest = { userText: string } & (
+  | (Conversation & { supabase: SupabaseClient })
+  | { mode: 'text-only'; supabase?: never }
+);
+
+export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgentResult> => {
+  const { userText, supabase } = request;
+  const privacyLimited = request.mode === 'text-only';
+  const context: Conversation = request.mode === 'conversation' ? request : {
+    mode: 'conversation', chatId: '', authorName: '이용자', history: [],
+    guildId: null, relevantUserIds: [], currentChannelId: null, databaseAvailable: false,
+  };
+  const {
+    chatId, authorName, history, guildId, relevantUserIds, channelActivity, userHistory,
+    mentionedUsers, guildTopology, sourceUserId, currentChannelId, socialTuning,
+  } = context;
+  const databaseAvailable = context.databaseAvailable && !privacyLimited;
   const localFallback = getLocalFallbackReply(userText);
   // No live-search tool exists any more (MUE-86: NAVER API HUB retired with
   // NCP), so a market question is always answered by the guard, never from
   // stale weights.
   const preflightGuard = getPreflightGuard(userText);
   if (preflightGuard) {
-    if (databaseAvailable) {
+    if (databaseAvailable && supabase) {
       await saveGeneratedReply(supabase, chatId, preflightGuard.reply, 'none', `policy:${preflightGuard.reason}`);
     }
     return {
@@ -246,13 +264,13 @@ export const generateMuelReply = async (
 
   // P4 social-read: 잡담 턴에서 생성 전에 저가 판독 1홉 — 수신자/레지스터/확신도를
   // 명시 주입하고, 저확신이면 low-commit 정책. 실패·비활성 시 섹션 생략(동작 불변).
-  const socialRead = isLightweightTurn(userText)
+  const socialRead = !privacyLimited && isLightweightTurn(userText)
     ? await runSocialRead({ userText, authorName, channelActivity })
     : null;
 
   const contextWindow = await buildMuelContextWindow({
-    supabase,
-    baseSystemPrompt: composeSystemPrompt(),
+    supabase: supabase ?? null,
+    baseSystemPrompt: privacyLimited ? 'You are Muel, a helpful Discord assistant. Answer in Korean unless asked otherwise. Use only the current request; do not infer or disclose personal data about other people, claim prior memory, or claim access to any server data. Do not request secrets. Be clear when information is unavailable.' : composeSystemPrompt(),
     userText,
     authorName,
     history,
@@ -265,6 +283,7 @@ export const generateMuelReply = async (
       ? formatSocialReadSection(socialRead, socialTuning?.lowCommitMin ?? null)
       : undefined,
     skipDatabaseContext: !databaseAvailable,
+    privacyLimited,
   });
   const {
     system,
@@ -275,13 +294,13 @@ export const generateMuelReply = async (
     diagnostics: contextDiagnostics,
   } = contextWindow;
 
-  const allTools = buildAgentTools({
+  const allTools = databaseAvailable && supabase ? buildAgentTools({
     supabase,
     currentChannelId,
     currentGuildId: guildId,
     relevantUserIds,
     currentUserId: sourceUserId ?? null,
-  });
+  }) : {};
   // During a known Supabase Fair Use restriction no tool is useful: memory,
   // hub, subscription, and community tools all depend on the unavailable
   // database and would only waste the tool budget. (The former external
@@ -317,7 +336,7 @@ export const generateMuelReply = async (
   ): Promise<MuelAgentResult> => {
     const { text, usage } = await generateText({
       model: aiModel,
-      maxRetries: 1,
+      maxRetries: privacyLimited ? 0 : 1,
       instructions: system,
       messages,
       tools: modelTools,
@@ -356,7 +375,7 @@ export const generateMuelReply = async (
     // final step here), so persisted telemetry now reflects the whole turn.
     const tokens = normalizeUsage(usage as GenerateTextUsage | undefined);
 
-    if (databaseAvailable) {
+    if (databaseAvailable && supabase) {
       await saveGeneratedReply(supabase, chatId, finalText, provider, modelName);
     }
     return {
@@ -376,17 +395,19 @@ export const generateMuelReply = async (
 
   // 1. Primary lane: provider switches choose MindLogic chat, NVIDIA heavy, or
   // Gemini. Casual/lightweight turns stay on chat; substantive turns use heavy.
-  const chatLane: MuelModelTask = hasImage
+  // During the hold, all explicit text stays on the configured chat lane.
+  // The length of a question must not change the provider receiving it.
+  const chatLane: MuelModelTask = privacyLimited ? CHAT_MODEL_TASK : hasImage
     ? 'vision'
     : lightweightTurn
       ? CHAT_MODEL_TASK
       : 'heavy';
-  const primary = getLaneModel(chatLane);
+  const primary = privacyLimited ? getPrivateChatModel() : getLaneModel(chatLane);
   if (primary) {
     try {
       // Web search (Google grounding) is Gemini-only. DB tools remain gated.
       const agentTools: Record<string, any> = toolsEnabled ? { ...tools } : {};
-      if (primary.provider === 'gemini') {
+      if (!privacyLimited && primary.provider === 'gemini') {
         const googleSearch = getGoogleSearchTool();
         if (googleSearch) {
           agentTools.googleSearch = googleSearch;
@@ -400,10 +421,10 @@ export const generateMuelReply = async (
         chatLane,
       );
     } catch (error) {
-      const reason = describeError(error);
+      const reason = privacyLimited ? 'provider request failed' : describeError(error);
       providerFailures.push(`${primary.provider}:${primary.modelId}:${reason}`);
       console.warn(
-        '[muel-agent] primary lane failed, escalating to fallback:',
+        '[muel-agent] primary lane failed:',
         primary.provider,
         primary.modelId,
         reason,
@@ -414,7 +435,7 @@ export const generateMuelReply = async (
   }
 
   // 2. Cross-provider fallback: MindLogic gateway first, then NVIDIA NIM.
-  if (config.mindlogicApiKey || config.nvidiaApiKey) {
+  if (!privacyLimited && (config.mindlogicApiKey || config.nvidiaApiKey)) {
     const fallback = getFallbackTextModel(CHAT_MODEL_TASK);
     if (fallback) {
       try {
@@ -431,7 +452,7 @@ export const generateMuelReply = async (
       }
     }
   } else {
-    providerFailures.push('fallback:not-configured');
+    providerFailures.push(privacyLimited ? 'fallback:privacy-disabled' : 'fallback:not-configured');
   }
 
   console.error('[muel-agent] all providers failed', {

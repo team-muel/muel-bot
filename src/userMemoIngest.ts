@@ -1,3 +1,4 @@
+import { isPrivacyHoldActive } from './privacyHold.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { config } from './config.js';
 import { embedMuelText } from './muelEmbeddings.js';
@@ -26,6 +27,7 @@ type PendingUserMemo = {
 };
 
 export const ingestPendingUserMemos = async (supabase: SupabaseClient): Promise<number> => {
+  if (isPrivacyHoldActive()) return 0; // Scheduled independently from processMemoryJob.
   let ingested = 0;
   try {
     const { data, error } = await supabase

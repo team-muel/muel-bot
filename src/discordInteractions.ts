@@ -1,3 +1,5 @@
+import { commandHelp } from './commandHelp.js';
+import { privacyNotice } from './privacyHold.js';
 import { createPublicKey, verify } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from './config.js';
@@ -17,18 +19,6 @@ import { ARCHIVE_POLICY_COMMAND_NAME, buildArchivePolicyHttpResponse } from './a
 const INTERACTION_PING = 1;
 const INTERACTION_APPLICATION_COMMAND = 2;
 const EPHEMERAL_FLAG = 1 << 6;
-
-const HELP_TEXT = [
-  '뮤엘 명령어',
-  '',
-  '/구독 - 유튜브 채널 구독 알림',
-  '/메모 - 뮤엘에게 기억시키기',
-  '/허브 - 이 채널에서 평소 대화에도 응답',
-  '/롤링페이퍼 - 멤버끼리 한 줄 남기기',
-  '/도움말 · /ping',
-  '',
-  `Weave: <${config.hubUrl}/weave>`,
-].join('\n');
 
 const readRawBody = async (request: IncomingMessage): Promise<Buffer> => {
   const chunks: Buffer[] = [];
@@ -114,8 +104,14 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
     return;
   }
 
+  if (commandName === '개인정보') {
+    const owned = Boolean(config.ownedGuildId && config.ownedGuildId === interaction.guild_id);
+    json(response, 200, { type: 4, data: { content: privacyNotice(owned), flags: EPHEMERAL_FLAG } });
+    return;
+  }
+
   if (commandName === '도움말') {
-    json(response, 200, { type: 4, data: { content: HELP_TEXT, flags: EPHEMERAL_FLAG } });
+    json(response, 200, { type: 4, data: { content: commandHelp(config.hubUrl, true), flags: EPHEMERAL_FLAG } });
     return;
   }
 
@@ -193,6 +189,6 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
 
   json(response, 200, {
     type: 4,
-    data: { content: '지금 사용할 수 있는 명령어는 /도움말, /구독, /ping 이야.', flags: EPHEMERAL_FLAG },
+    data: { content: '지금 사용할 수 있는 명령어는 /도움말, /개인정보, /구독, /ping 이야.', flags: EPHEMERAL_FLAG },
   });
 };

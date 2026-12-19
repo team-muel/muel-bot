@@ -1,4 +1,6 @@
 import { getArchivistStatus } from './archivist/index.js';
+import { privateChatConfigured } from './modelRegistry.js';
+import { isPrivacyHoldActive } from './privacyHold.js';
 import { config } from './config.js';
 import { getCommandRegistrationStatus } from './discordCommandRegistry.js';
 import { getGomdoriCommandRegistrationStatus } from './gomdoriCommandRegistry.js';
@@ -28,7 +30,8 @@ export type RuntimeStatusSnapshot = RuntimeStatusInputs & {
 export const collectRuntimeStatus = (inputs: RuntimeStatusInputs): RuntimeStatusSnapshot => ({
   ...inputs,
   enableYoutubeMonitor: config.enableYoutubeMonitor,
-  llmConfigured: Boolean(config.googleGenerativeAiApiKey || config.nvidiaApiKey),
+  llmConfigured: isPrivacyHoldActive() ? privateChatConfigured()
+    : Boolean(config.googleGenerativeAiApiKey || config.nvidiaApiKey || config.mindlogicApiKey),
   youtubeMonitor: getYouTubeMonitorStatus(),
   jobWorker: getJobWorkerStatus(),
   commands: getCommandRegistrationStatus(),

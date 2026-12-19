@@ -6,23 +6,10 @@ import { renderDiscordMessage } from './rendering/discordRenderer.js';
 import { deleteWeaveNodesBySourceRef, insertWeaveNode } from './weaveNodes.js';
 import { config } from './config.js';
 import { getPrimaryTextModel } from './modelRegistry.js';
-import { flavorError } from './errorFlavor.js';
+import { isPrivacyHoldActive } from './privacyHold.js';
 
-/**
- * /메모 명령 — 사용자가 Muel 에게 *기억해줘* 라고 직접 지시하는 메모 CRUD.
- *
- * 목적: 개인화 / 고객화. 사용자가 자기 응답 톤·스타일·지침을 Muel 에게 명시적으로
- * 박아 두면 다음 대화부터 반영. 자동 추출 메모 (`muel_memory_entries`, LLM 이
- * 대화에서 뽑은 것) 와 동일 카드 그리드에 함께 노출.
- *
- * 데이터 소스 (목록):
- * - `muel_user_memos` — 사용자 직접 입력 (✏️ 직접)
- * - `muel_memory_entries` JOIN muel_chats — LLM 자동 추출 (🤖 자동), source_user_id 필터
- *
- * 페이지: 10건/페이지. 카드 우측 하단 ``#N`` 은 *전체 정렬 기준* 의 전역 번호 —
- * 페이지 넘겨도 1, 2, 3 부터 다시 시작 X (사용자가 ``삭제 #N`` 호출하면 의미 명확).
- */
-
+// Under the privacy hold only direct account notes are available. Legacy
+// extraction and inferred entries must remain outside both the read and write paths.
 export const MEMO_COMMAND_NAME = '메모';
 
 const MEMO_SUB_ADD = 'add';
@@ -30,7 +17,7 @@ const MEMO_SUB_LIST = '목록';
 const MEMO_SUB_DELETE = '삭제';
 const MEMO_ACTION_FORGET_SELECT_PREFIX = 'memo:forget-select:';
 
-const MEMO_PAGE_SIZE = 10;
+const MEMO_PAGE_SIZE = 2; // 2 × 2000 characters plus controls fit an embed batch.
 const MEMO_MAX_LIST = 100; // 한 사용자 메모 표시 상한 (목록 페이지네이션 기준)
 
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -38,7 +25,7 @@ const EPHEMERAL = MessageFlags.Ephemeral;
 export const buildMemoSlashCommand = () => {
   const cmd = new SlashCommandBuilder()
     .setName(MEMO_COMMAND_NAME)
-    .setDescription('뮤엘 가르치기')
+    .setDescription('내 계정의 개인 메모 작성·목록·삭제')
     .addStringOption((opt) =>
       opt
         .setName('동작')
@@ -53,7 +40,7 @@ export const buildMemoSlashCommand = () => {
     .addStringOption((opt) =>
       opt
         .setName('내용')
-        .setDescription('동작=작성 일 때 기억시킬 내용')
+        .setDescription('동작=작성 일 때 저장할 개인 메모')
         .setRequired(false)
         .setMaxLength(2000),
     )
@@ -143,7 +130,7 @@ const fetchAllMemos = async (discordUserId: string): Promise<MemoRow[]> => {
       .eq('discord_user_id', discordUserId)
       .order('created_at', { ascending: false })
       .limit(MEMO_MAX_LIST),
-    supabase
+    isPrivacyHoldActive() ? Promise.resolve({ data: [], error: null }) : supabase
       .from('muel_memory_entries')
       .select('id, content, kind, importance, created_at, metadata, muel_chats!inner(source_user_id)')
       .eq('muel_chats.source_user_id', discordUserId)
@@ -152,8 +139,7 @@ const fetchAllMemos = async (discordUserId: string): Promise<MemoRow[]> => {
       .limit(MEMO_MAX_LIST),
   ]);
 
-  if (e1) console.warn('[memo] muel_user_memos fetch failed', e1);
-  if (e2) console.warn('[memo] muel_memory_entries fetch failed', e2);
+  if (e1 || e2) throw new Error('memo list unavailable');
 
   const merged: MemoRow[] = [];
   for (const row of direct ?? []) {
@@ -220,9 +206,9 @@ const buildAddSuccess = (content: string) =>
   renderDiscordMessage([{
     type: 'info-card',
     tone: 'muel',
-    title: '기억해뒀어',
+    title: '개인 메모에 저장했어',
     body: content,
-    fields: [{ name: '​', value: '✏️ 직접 · 다음 대화부터 반영' }],
+    fields: [{ name: '​', value: '/메모 동작:목록 에서 확인하거나 지울 수 있어.' }],
   }]) as any;
 
 const buildListMessage = (memos: MemoRow[], page: number, ownerUserId: string) => {
@@ -231,7 +217,7 @@ const buildListMessage = (memos: MemoRow[], page: number, ownerUserId: string) =
       type: 'info-card',
       tone: 'muel',
       title: '메모 없음',
-      body: '아직 저장된 메모가 없어. `/메모 add 내용:<...>` 으로 시작해.',
+      body: '아직 저장된 메모가 없어. `/메모 동작:작성 내용:읽고 싶은 책` 으로 시작해.',
     }]) as any;
   }
 
@@ -248,8 +234,8 @@ const buildListMessage = (memos: MemoRow[], page: number, ownerUserId: string) =
     title: `페이지 ${safePage} / ${totalPages}`,
     body: [
       `총 ${memos.length}건`,
-      hasNext ? `다음 페이지: \`/메모 목록 페이지:${safePage + 1}\`` : null,
-      '직접 메모는 삭제, 자동 메모는 비활성화됨',
+      hasNext ? `다음 페이지: \`/메모 동작:목록 페이지:${safePage + 1}\`` : null,
+      '선택한 메모는 삭제돼. 삭제 전 내용을 확인해 줘.',
     ].filter(Boolean).join(' · '),
     linkButton: { label: 'Weave 열기', url: `${config.hubUrl}/weave` },
     selectMenu: {
@@ -284,8 +270,12 @@ const handleMemoAdd = async (interaction: ChatInputCommandInteraction) => {
     .select('id')
     .single();
   if (error) {
-    console.warn('[memo] add failed', error);
-    await interaction.editReply({ content: `못 박아뒀어: ${error.message}. 잠깐 뒤 다시 해줘.` });
+    console.warn('[memo] add failed', error.code);
+    await interaction.editReply({ content: '메모를 저장하지 못했어. 잠시 후 다시 시도해 줘.' });
+    return;
+  }
+  if (isPrivacyHoldActive()) {
+    await interaction.editReply({ ...buildAddSuccess(content) });
     return;
   }
   // ADR-002: 직접 메모도 weave 지식 노드로 남긴다 (private, owner=본인). fire-and-forget.
@@ -353,7 +343,7 @@ const deleteOrArchiveMemo = async (
       .eq('discord_user_id', args.ownerUserId)
       .select('id')
       .maybeSingle();
-    if (error) return { ok: false, message: `삭제 실패: ${error.message}` };
+    if (error) return { ok: false, message: '삭제하지 못했어. 목록을 다시 확인해 줘.' };
     if (!data?.id) return { ok: false, message: '이 메모를 찾지 못했어. 목록을 새로 열어줘.' };
 
     await deleteWeaveNodesBySourceRef({
@@ -365,6 +355,7 @@ const deleteOrArchiveMemo = async (
     return { ok: true, label: '직접 메모 삭제됨' };
   }
 
+  if (isPrivacyHoldActive()) return { ok: false, message: '이전 자동 메모 메뉴는 만료됐어.' };
   const { data: owned, error: ownErr } = await supabase
     .from('muel_memory_entries')
     .select('id, muel_chats!inner(source_user_id)')
@@ -424,7 +415,7 @@ export const handleMemoSelectMenu = async (interaction: StringSelectMenuInteract
   });
 
   const message = result.ok
-    ? `${result.label}. 최신 상태는 \`/메모 목록\` 으로 다시 확인해줘.`
+    ? `${result.label}. 최신 상태는 \`/메모 동작:목록\` 으로 다시 확인해줘.`
     : result.message;
   await interaction.editReply({ content: message }).catch(() => {});
 };
@@ -439,9 +430,9 @@ export const handleMemoCommand = async (interaction: ChatInputCommandInteraction
       await interaction.reply({ content: '그건 모르는 동작이야.', flags: EPHEMERAL });
     }
   } catch (err) {
-    console.error('[memo] handler failed', err);
+    console.error('[memo] handler failed');
     try {
-      const flavored = flavorError(err);
+      const flavored = '메모를 처리하지 못했어. 목록을 확인한 뒤 다시 시도해 줘.';
       if (interaction.deferred) await interaction.editReply({ content: flavored });
       else if (!interaction.replied) await interaction.reply({ content: flavored, flags: EPHEMERAL });
     } catch { /* ignore */ }

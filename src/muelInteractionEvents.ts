@@ -1,3 +1,5 @@
+import { commandHelp } from './commandHelp.js';
+import { privacyNotice } from './privacyHold.js';
 import { Client, Events, MessageFlags } from 'discord.js';
 import { getSupabaseClient } from './supabase.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
@@ -42,17 +44,8 @@ import { config } from './config.js';
 const buildHelpMessage = () => renderDiscordMessage([{
   type: 'info-card',
   tone: 'muel',
-  title: '명령어',
-  body: [
-    '/구독 - 유튜브 채널 구독 알림',
-    '/메모 - 뮤엘에게 기억시키기',
-    '/허브 - 이 채널에서 평소 대화에도 응답',
-    '/롤링페이퍼 - 멤버끼리 한 줄 남기기',
-    '/도움말 · /ping',
-    '',
-    `팀뮤엘: ${config.hubUrl}`,
-    `기록: ${config.hubUrl}/weave`,
-  ].join('\n'),
+  title: 'Muel 사용법',
+  body: commandHelp(config.hubUrl),
   footer: 'Muel은 AI이며 인물 등에 관한 정보 제공 시 실수를 할 수 있어요.',
 }]);
 
@@ -85,6 +78,11 @@ export const registerMuelInteractionEvents = (client: Client): void => {
     }
 
     if (!interaction.isChatInputCommand()) return;
+
+    if (interaction.commandName === '개인정보') {
+      await interaction.reply({ content: privacyNotice(!!config.ownedGuildId && interaction.guildId === config.ownedGuildId), flags: MessageFlags.Ephemeral });
+      return;
+    }
 
     if (interaction.commandName === 'ping') {
       await interaction.reply({ content: '응, 여기 있어.', flags: [MessageFlags.Ephemeral] });
@@ -151,7 +149,7 @@ export const registerMuelInteractionEvents = (client: Client): void => {
         type: 'info-card',
         tone: 'warning',
         title: '알 수 없는 명령어',
-        body: '내가 아는 명령은 /도움말 /구독 /메모 /허브 /ping 이야.',
+        body: '/도움말 에서 사용 가능한 명령을 확인해 줘.',
       }]),
       flags: [MessageFlags.Ephemeral],
     });
