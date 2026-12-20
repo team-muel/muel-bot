@@ -20,6 +20,9 @@ assert.deepEqual(muelNames, [
   '허브',
   '롤링페이퍼',
   '환영',
+  '오늘의질문',
+  '질문제안',
+  '반복공지',
   '뮤엘',
 ]);
 assert.equal(new Set(muelNames).size, muelNames.length, 'Muel command names must be unique');

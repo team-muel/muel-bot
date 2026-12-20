@@ -35,6 +35,20 @@ import {
 import { handleMemoProposalButton, isMemoProposalButton } from './memoProposal.js';
 import { WELCOME_COMMAND_NAME, handleWelcomeCommand } from './welcomeHandler.js';
 import {
+  QOTD_COMMAND_NAME,
+  QOTD_SUGGEST_COMMAND_NAME,
+  handleQotdButton,
+  handleQotdCommand,
+  handleQotdSuggestCommand,
+  isQotdButton,
+} from './qotdHandler.js';
+import {
+  ANNOUNCEMENT_COMMAND_NAME,
+  handleAnnouncementCommand,
+  handleAnnouncementModal,
+  isAnnouncementModal,
+} from './announcementHandler.js';
+import {
   ARCHIVE_POLICY_COMMAND_NAME,
   handleArchivePolicyCommand,
 } from './archivist/policy.js';
@@ -64,6 +78,15 @@ export const registerMuelInteractionEvents = (client: Client): void => {
         await handleRollingButton(interaction);
       } else if (isMemoProposalButton(interaction.customId)) {
         await handleMemoProposalButton(interaction);
+      } else if (isQotdButton(interaction.customId)) {
+        await handleQotdButton(interaction);
+      }
+      return;
+    }
+
+    if (interaction.isModalSubmit()) {
+      if (isAnnouncementModal(interaction.customId)) {
+        await handleAnnouncementModal(interaction);
       }
       return;
     }
@@ -137,6 +160,18 @@ export const registerMuelInteractionEvents = (client: Client): void => {
     }
     if (interaction.commandName === WELCOME_COMMAND_NAME) {
       await handleWelcomeCommand(interaction);
+      return;
+    }
+    if (interaction.commandName === QOTD_COMMAND_NAME) {
+      await handleQotdCommand(interaction);
+      return;
+    }
+    if (interaction.commandName === QOTD_SUGGEST_COMMAND_NAME) {
+      await handleQotdSuggestCommand(interaction);
+      return;
+    }
+    if (interaction.commandName === ANNOUNCEMENT_COMMAND_NAME) {
+      await handleAnnouncementCommand(interaction);
       return;
     }
     if (interaction.commandName === ARCHIVE_POLICY_COMMAND_NAME) {

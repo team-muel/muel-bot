@@ -11,6 +11,7 @@ import { runProviderHealthcheck } from './providerHealthcheck.js';
 import { initPromptOverlays } from './promptOverlays.js';
 import { runSocialEval } from './socialEval.js';
 import { startProactiveScheduler } from './proactiveSpeaker.js';
+import { startScheduledPosts } from './scheduledPosts/runtime.js';
 import { startYouTubeMonitor } from './youtubeMonitor.js';
 import { isSupabaseDataApiRestricted } from './serviceRestriction.js';
 
@@ -34,6 +35,7 @@ export const startRuntimeServices = async (client: Client<true>): Promise<void> 
 
   if (config.enableYoutubeMonitor) startYouTubeMonitor(client);
   startProactiveScheduler(client, supabase);
+  startScheduledPosts(client, supabase);
   startFeedbackObserver(client, supabase);
   startOpsOutbox(client, supabase);
   startOpsDmLog(client, supabase);

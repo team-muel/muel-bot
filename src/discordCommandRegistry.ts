@@ -19,6 +19,8 @@ import { buildHubSlashCommand } from './conciergeHandler.js';
 import { buildMemoSlashCommand } from './memoHandler.js';
 import { buildRollingSlashCommand } from './rollingPaperHandler.js';
 import { buildWelcomeSlashCommand } from './welcomeHandler.js';
+import { buildQotdSlashCommand, buildQotdSuggestSlashCommand } from './qotdHandler.js';
+import { buildAnnouncementSlashCommand } from './announcementHandler.js';
 import {
   ARCHIVE_POLICY_COMMAND_NAME,
   buildArchivePolicyCommand,
@@ -137,6 +139,9 @@ export const buildMuelGlobalCommands = (): ApplicationCommandPayload[] => [
   buildHubSlashCommand(),
   buildRollingSlashCommand().toJSON(),
   buildWelcomeSlashCommand().toJSON(),
+  buildQotdSlashCommand().toJSON(),
+  buildQotdSuggestSlashCommand().toJSON(),
+  buildAnnouncementSlashCommand().toJSON(),
   {
     name: '뮤엘',
     description: '내가 보는 우리',
