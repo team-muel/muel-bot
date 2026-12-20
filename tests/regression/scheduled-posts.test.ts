@@ -1,0 +1,417 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { PermissionFlagsBits } from 'discord.js';
+import {
+  ALL_DAYS,
+  WEEKDAYS,
+  daysMaskFromChoice,
+  describeDays,
+  dueOccurrence,
+  latestOccurrence,
+  nextOccurrence,
+  zonedToInstant,
+  type WeeklyRule,
+} from '../../src/scheduledPosts/schedule.js';
+import {
+  BUILTIN_QUESTIONS,
+  announcementMarker,
+  buildAnnouncementPayload,
+  buildQotdPayload,
+  builtinQuestionFor,
+  qotdMarker,
+} from '../../src/scheduledPosts/content.js';
+import {
+  ANNOUNCEMENT_CATCH_UP_MS,
+  MAX_RUN_ATTEMPTS,
+  ORPHAN_MIN_UPTIME_MS,
+  ORPHAN_RECOVERED_NOTE,
+  ORPHAN_RELEASED_NOTE,
+  QOTD_CATCH_UP_MS,
+  markerForRun,
+  postQotd,
+  reconcileOrphanedRuns,
+  runScheduledPostsTick,
+  type AnnouncementRow,
+  type ClaimInput,
+  type EngineDeps,
+  type OpsAlert,
+  type PostResult,
+  type QotdConfig,
+  type RunRow,
+  type ScheduledPostSender,
+  type ScheduledPostStore,
+} from '../../src/scheduledPosts/engine.js';
+import { isMissingRelationError, snowflakeFromMs } from '../../src/scheduledPosts/runtime.js';
+import {
+  buildQotdSlashCommand,
+  buildQotdSuggestSlashCommand,
+  buildReviewView,
+  normalizeQuestion,
+  parseQotdButton,
+} from '../../src/qotdHandler.js';
+import {
+  buildAnnouncementSlashCommand,
+  decodeAnnouncementModalId,
+  encodeAnnouncementModalId,
+} from '../../src/announcementHandler.js';
+
+const GUILD = '111111111111111111';
+const CHANNEL = '222222222222222222';
+const ROLE = '333333333333333333';
+const SEOUL = 'Asia/Seoul';
+// 2026-12-21 is a Monday.
+const at = (iso: string) => Date.parse(iso);
+
+// ---------------------------------------------------------------- schedule
+
+test('daily 21:00 KST resolves to 12:00 UTC and is due only inside the catch-up window', () => {
+  const rule: WeeklyRule = { daysMask: ALL_DAYS, hour: 21, minute: 0, timeZone: SEOUL };
+  assert.equal(zonedToInstant(2026, 12, 20, 21, 0, SEOUL), at('2026-12-20T12:00:00Z'));
+
+  const before = at('2026-12-20T11:59:00Z');
+  assert.equal(latestOccurrence(rule, before)?.dateKey, '2026-12-19');
+  assert.equal(dueOccurrence(rule, before, QOTD_CATCH_UP_MS), null, 'yesterday is past the window');
+
+  const onTime = at('2026-12-20T12:00:30Z');
+  const due = dueOccurrence(rule, onTime, QOTD_CATCH_UP_MS);
+  assert.equal(due?.dateKey, '2026-12-20');
+  assert.equal(due?.key, '2026-12-20T21:00');
+
+  assert.equal(dueOccurrence(rule, at('2026-12-20T13:59:00Z'), QOTD_CATCH_UP_MS)?.dateKey, '2026-12-20');
+  assert.equal(dueOccurrence(rule, at('2026-12-20T14:01:00Z'), QOTD_CATCH_UP_MS), null);
+  assert.equal(nextOccurrence(rule, onTime)?.dateKey, '2026-12-21');
+});
+
+test('a KST date boundary picks the local day, not the UTC day', () => {
+  // 00:30 KST on Monday 12-21 is still Sunday 12-20 in UTC.
+  const rule: WeeklyRule = { daysMask: daysMaskFromChoice('d0')!, hour: 0, minute: 30, timeZone: SEOUL };
+  const occ = latestOccurrence(rule, at('2026-12-20T15:31:00Z'));
+  assert.equal(occ?.key, '2026-12-21T00:30');
+  assert.equal(occ?.atMs, at('2026-12-20T15:30:00Z'));
+});
+
+test('weekday masks skip days that are not selected', () => {
+  const monday16 = { daysMask: daysMaskFromChoice('d0')!, hour: 16, minute: 0, timeZone: SEOUL };
+  // Saturday → the next post is Monday 16:00 KST.
+  assert.equal(nextOccurrence(monday16, at('2026-12-19T03:00:00Z'))?.key, '2026-12-21T16:00');
+  // Tuesday → the latest one was Monday, long past the 30-minute window.
+  assert.equal(latestOccurrence(monday16, at('2026-12-22T03:00:00Z'))?.key, '2026-12-21T16:00');
+  assert.equal(dueOccurrence(monday16, at('2026-12-22T03:00:00Z'), ANNOUNCEMENT_CATCH_UP_MS), null);
+
+  const weekdays = { daysMask: WEEKDAYS, hour: 9, minute: 0, timeZone: SEOUL };
+  assert.equal(nextOccurrence(weekdays, at('2026-12-19T03:00:00Z'))?.dateKey, '2026-12-21');
+  assert.equal(describeDays(WEEKDAYS), '평일');
+  assert.equal(describeDays(daysMaskFromChoice('d4')!), '매주 금요일');
+  assert.equal(describeDays(0b0000101), '매주 월·수');
+  assert.equal(daysMaskFromChoice('nope'), null);
+});
+
+test('a DST zone keeps the local wall-clock time across the switch', () => {
+  const ny = { daysMask: ALL_DAYS, hour: 9, minute: 0, timeZone: 'America/New_York' };
+  assert.equal(nextOccurrence(ny, at('2026-03-07T20:00:00Z'))?.atMs, at('2026-03-08T13:00:00Z'));
+  assert.equal(nextOccurrence(ny, at('2026-03-06T20:00:00Z'))?.atMs, at('2026-03-07T14:00:00Z'));
+});
+
+// ---------------------------------------------------------------- content
+
+test('announcements never ping anyone but the one chosen role', () => {
+  const plain = buildAnnouncementPayload({ id: 7, title: null, body: '@everyone 주간 초기화 <@444444444444444444>', mentionRoleId: null });
+  assert.deepEqual(plain.allowedMentions, { parse: [], roles: [] });
+  assert.equal(plain.content, undefined);
+  const embed = plain.embeds?.[0] as { title?: string; footer?: { text: string } };
+  assert.equal(embed.title, '공지');
+  assert.equal(embed.footer?.text, announcementMarker(7));
+
+  const withRole = buildAnnouncementPayload({ id: 7, title: '초기화', body: 'x', mentionRoleId: ROLE });
+  assert.equal(withRole.content, `<@&${ROLE}>`);
+  assert.deepEqual(withRole.allowedMentions, { parse: [], roles: [ROLE] });
+
+  const bogus = buildAnnouncementPayload({ id: 7, title: null, body: 'x', mentionRoleId: '<@&1>' });
+  assert.deepEqual(bogus.allowedMentions, { parse: [], roles: [] });
+});
+
+test('question cards carry a per-day marker and never ping', () => {
+  const payload = buildQotdPayload('질문?', '2026-12-20');
+  assert.deepEqual(payload.allowedMentions, { parse: [] });
+  assert.equal((payload.embeds?.[0] as { footer?: { text: string } }).footer?.text, qotdMarker('2026-12-20'));
+  assert.notEqual(qotdMarker('2026-12-20'), qotdMarker('2026-12-20', true));
+  assert.equal(builtinQuestionFor('2026-12-20'), builtinQuestionFor('2026-12-20'));
+  assert.notEqual(builtinQuestionFor('2026-12-20'), builtinQuestionFor('2026-12-21'));
+  assert.ok(BUILTIN_QUESTIONS.every((q) => q.length > 0 && q.length <= 300));
+});
+
+// ---------------------------------------------------------------- engine
+
+type Run = ClaimInput & { id: string; status: string; attempts: number; claimedAt: string; messageId?: string; lastError?: string };
+
+const memoryStore = (options: { qotd?: QotdConfig[]; announcements?: AnnouncementRow[]; questions?: Array<{ id: number; question: string; used?: boolean }> } = {}) => {
+  const runs: Run[] = [];
+  const questions = (options.questions ?? []).map((q) => ({ ...q, used: q.used ?? false }));
+  let seq = 0;
+  const store: ScheduledPostStore = {
+    async listQotdConfigs() { return options.qotd ?? []; },
+    async listAnnouncements() { return options.announcements ?? []; },
+    async nextQuestion() { const q = questions.find((x) => !x.used); return q ? { id: q.id, question: q.question } : null; },
+    async markQuestionUsed(id) { const q = questions.find((x) => x.id === id); if (q) q.used = true; },
+    async claimRun(input) {
+      const existing = runs.find((r) => r.kind === input.kind && r.refId === input.refId && r.occurrenceKey === input.occurrenceKey);
+      if (!existing) {
+        const run: Run = { ...input, id: `run${++seq}`, status: 'pending', attempts: 1, claimedAt: `t${seq}` };
+        runs.push(run);
+        return { id: run.id, claimedAt: run.claimedAt, attempts: 1 };
+      }
+      if (existing.status !== 'released' || existing.attempts >= MAX_RUN_ATTEMPTS) return null;
+      existing.status = 'pending';
+      existing.attempts += 1;
+      existing.claimedAt = `t${++seq}`;
+      return { id: existing.id, claimedAt: existing.claimedAt, attempts: existing.attempts };
+    },
+    async markPosted(run, result) {
+      const r = runs.find((x) => x.id === run.id && x.claimedAt === run.claimedAt && x.status === 'pending');
+      if (r) { r.status = 'posted'; r.messageId = result.messageId; r.lastError = result.threadError ?? undefined; }
+    },
+    async releaseRun(run, error, final) {
+      const r = runs.find((x) => x.id === run.id && x.claimedAt === run.claimedAt && x.status === 'pending');
+      if (r) { r.status = final ? 'failed' : 'released'; r.lastError = error; }
+    },
+    async listPendingClaimedBefore() { return []; },
+    async settleOrphan() { return false; },
+  };
+  return { store, runs, questions };
+};
+
+const recordingSender = (behaviour: (call: number) => PostResult | Error | 'hang' = () => ({ messageId: '900000000000000001', threadId: '900000000000000002', threadError: null })) => {
+  const sent: Array<{ channelId: string; threadName?: string; footer?: string }> = [];
+  let calls = 0;
+  const sender: ScheduledPostSender = {
+    async send(channelId, payload, opts) {
+      const outcome = behaviour(++calls);
+      if (outcome === 'hang') return new Promise<PostResult>(() => {});
+      if (outcome instanceof Error) throw outcome;
+      sent.push({ channelId, threadName: opts.threadName, footer: (payload.embeds?.[0] as { footer?: { text: string } })?.footer?.text });
+      return outcome;
+    },
+    async findByMarker() { return []; },
+  };
+  return { sender, sent };
+};
+
+const qotdConfig: QotdConfig = { guild_id: GUILD, channel_id: CHANNEL, post_hour: 21, post_minute: 0, timezone: SEOUL, open_thread: true };
+const announcement: AnnouncementRow = {
+  id: 5, guild_id: GUILD, channel_id: CHANNEL, title: '주간 초기화', body: '초기화 됐어요', days_mask: daysMaskFromChoice('d0')!,
+  post_hour: 16, post_minute: 0, timezone: SEOUL, mention_role_id: null,
+};
+
+test('each occurrence posts once, across ticks and across instances', async () => {
+  const { store, runs, questions } = memoryStore({ qotd: [qotdConfig], announcements: [announcement], questions: [{ id: 1, question: '첫 질문' }] });
+  const { sender, sent } = recordingSender();
+  const deps: EngineDeps = { store, sender, settled: new Set() };
+  const monday21 = at('2026-12-21T12:00:10Z');
+  const monday16 = at('2026-12-21T07:00:10Z');
+
+  assert.equal((await runScheduledPostsTick(deps, monday16)).posted, 1, 'announcement at 16:00');
+  assert.equal((await runScheduledPostsTick(deps, monday16 + 60_000)).posted, 0);
+  const first = await runScheduledPostsTick(deps, monday21);
+  assert.equal(first.posted, 1, 'question at 21:00');
+  // A second instance with its own cache still cannot win the claim.
+  const other: EngineDeps = { store, sender, settled: new Set() };
+  assert.equal((await runScheduledPostsTick(other, monday21 + 60_000)).posted, 0);
+
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]?.threadName, '오늘의 질문 · 12월 21일');
+  assert.equal(sent[1]?.footer, qotdMarker('2026-12-21'));
+  assert.equal(runs.filter((r) => r.status === 'posted').length, 2);
+  assert.equal(questions[0]?.used, true, 'the approved question is consumed only after it is posted');
+});
+
+test('with no approved questions the built-in deck is used, and no thread when it is off', async () => {
+  const { store, runs } = memoryStore({ qotd: [{ ...qotdConfig, open_thread: false }] });
+  const { sender, sent } = recordingSender();
+  await runScheduledPostsTick({ store, sender }, at('2026-12-21T12:00:10Z'));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.threadName, undefined);
+  assert.equal(runs[0]?.questionId, null);
+});
+
+test('a send failure releases the claim, retries, and gives up after the attempt limit with one alert', async () => {
+  const { store, runs, questions } = memoryStore({ qotd: [qotdConfig], questions: [{ id: 9, question: 'q' }] });
+  const { sender, sent } = recordingSender(() => new Error('Missing Access'));
+  const alerts: OpsAlert[] = [];
+  const deps: EngineDeps = { store, sender, settled: new Set(), alert: async (a) => { alerts.push(a); } };
+  const base = at('2026-12-21T12:00:10Z');
+  const outcomes = [];
+  for (let i = 0; i < MAX_RUN_ATTEMPTS + 2; i += 1) outcomes.push(await runScheduledPostsTick(deps, base + i * 60_000));
+  assert.deepEqual(outcomes.map((o) => (o.released ? 'released' : o.failed ? 'failed' : 'none')), ['released', 'released', 'failed', 'none', 'none']);
+  assert.equal(runs[0]?.status, 'failed');
+  assert.equal(runs[0]?.attempts, MAX_RUN_ATTEMPTS);
+  assert.equal(sent.length, 0);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0]?.kind, 'scheduled_post_failed');
+  assert.equal(questions[0]?.used, false, 'an unposted question stays in the queue');
+});
+
+test('a released claim posts on the next tick when the second send works', async () => {
+  const { store, runs } = memoryStore({ announcements: [announcement] });
+  const { sender, sent } = recordingSender((n) => (n === 1 ? new Error('503') : { messageId: '900000000000000003', threadId: null, threadError: null }));
+  const deps: EngineDeps = { store, sender, settled: new Set() };
+  const base = at('2026-12-21T07:00:10Z');
+  await runScheduledPostsTick(deps, base);
+  await runScheduledPostsTick(deps, base + 60_000);
+  assert.equal(sent.length, 1);
+  assert.equal(runs[0]?.status, 'posted');
+  assert.equal(runs[0]?.attempts, 2);
+});
+
+test('a send that never settles is left pending, never re-sent', async () => {
+  const { store, runs } = memoryStore({ announcements: [announcement] });
+  const { sender } = recordingSender(() => 'hang');
+  const deps: EngineDeps = { store, sender, settled: new Set(), sendDeadlineMs: 20 };
+  const result = await runScheduledPostsTick(deps, at('2026-12-21T07:00:10Z'));
+  assert.equal(result.unknown, 1);
+  assert.equal(runs[0]?.status, 'pending');
+  const again = await runScheduledPostsTick(deps, at('2026-12-21T07:01:10Z'));
+  assert.equal(again.skipped, 1);
+});
+
+test('a message that went out but could not open its thread still counts as posted', async () => {
+  const { store, runs } = memoryStore({ qotd: [qotdConfig] });
+  const { sender } = recordingSender(() => ({ messageId: '900000000000000004', threadId: null, threadError: 'Missing Permissions' }));
+  await runScheduledPostsTick({ store, sender }, at('2026-12-21T12:00:10Z'));
+  assert.equal(runs[0]?.status, 'posted');
+  assert.equal(runs[0]?.lastError, 'Missing Permissions');
+});
+
+test('an on-demand question is a separate occurrence from the scheduled one', async () => {
+  const { store, runs } = memoryStore({ qotd: [qotdConfig] });
+  const { sender, sent } = recordingSender();
+  const deps: EngineDeps = { store, sender };
+  assert.equal((await postQotd(deps, qotdConfig, '2026-12-21', 'now-1')).outcome, 'posted');
+  await runScheduledPostsTick(deps, at('2026-12-21T12:00:10Z'));
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0]?.footer, qotdMarker('2026-12-21', true));
+  assert.deepEqual(runs.map((r) => r.occurrenceKey), ['2026-12-21#now-1', '2026-12-21']);
+});
+
+test('one broken item does not stop the others', async () => {
+  const { store } = memoryStore({ qotd: [qotdConfig], announcements: [{ ...announcement, post_hour: 21 }] });
+  const original = store.nextQuestion;
+  store.nextQuestion = async () => { throw new Error('db down'); };
+  const { sender, sent } = recordingSender();
+  const result = await runScheduledPostsTick({ store, sender }, at('2026-12-21T12:00:10Z'));
+  assert.equal(result.unknown, 1);
+  assert.equal(result.posted, 1);
+  assert.equal(sent.length, 1);
+  store.nextQuestion = original;
+});
+
+// ---------------------------------------------------------------- restart reconcile
+
+const orphanStore = (rows: RunRow[]) => {
+  const settled: Array<{ id: string; status: string; messageId?: string; note: string }> = [];
+  const store = {
+    async listPendingClaimedBefore(beforeIso: string) { return rows.filter((r) => r.claimed_at < beforeIso); },
+    async settleOrphan(row: RunRow, outcome: { status: 'posted'; messageId: string } | { status: 'released' }, note: string) {
+      settled.push({ id: row.id, status: outcome.status, messageId: 'messageId' in outcome ? outcome.messageId : undefined, note });
+      return true;
+    },
+  } as unknown as ScheduledPostStore;
+  return { store, settled };
+};
+
+const START = at('2026-12-21T07:30:00Z');
+const orphanRow = (over: Partial<RunRow> = {}): RunRow => ({
+  id: 'r1', kind: 'announcement', ref_id: '5', occurrence_key: '2026-12-21T16:00', guild_id: GUILD, channel_id: CHANNEL,
+  claimed_at: '2026-12-21T07:00:05.000Z', ...over,
+});
+
+test('orphan claims wait until the old instance is surely gone', async () => {
+  const { store, settled } = orphanStore([orphanRow()]);
+  const sender: ScheduledPostSender = { send: async () => { throw new Error('unused'); }, findByMarker: async () => { throw new Error('unexpected lookup'); } };
+  const result = await reconcileOrphanedRuns({ store, sender }, { now: START + ORPHAN_MIN_UPTIME_MS - 1, startedAtMs: START });
+  assert.deepEqual(result, { posted: 0, released: 0, untouched: 0 });
+  assert.equal(settled.length, 0);
+});
+
+test('orphans: found → posted, not found → released, lookup error → untouched', async () => {
+  const rows = [
+    orphanRow({ id: 'found' }),
+    orphanRow({ id: 'missing', kind: 'qotd', ref_id: GUILD, occurrence_key: '2026-12-20' }),
+    orphanRow({ id: 'unreadable', ref_id: '6' }),
+  ];
+  const { store, settled } = orphanStore(rows);
+  const markers: string[] = [];
+  const alerts: OpsAlert[] = [];
+  const sender: ScheduledPostSender = {
+    send: async () => { throw new Error('unused'); },
+    findByMarker: async (_channel, marker, since) => {
+      markers.push(marker);
+      assert.equal(since, '2026-12-21T06:59:05.000Z', 'search starts slightly before the claim');
+      if (marker === announcementMarker(6)) throw new Error('Missing Access');
+      return marker === announcementMarker(5) ? ['900000000000000009'] : [];
+    },
+  };
+  const result = await reconcileOrphanedRuns({ store, sender, alert: async (a) => { alerts.push(a); } }, { now: START + ORPHAN_MIN_UPTIME_MS + 1, startedAtMs: START });
+  assert.deepEqual(result, { posted: 1, released: 1, untouched: 1 });
+  assert.deepEqual(markers, [announcementMarker(5), qotdMarker('2026-12-20'), announcementMarker(6)]);
+  assert.deepEqual(settled, [
+    { id: 'found', status: 'posted', messageId: '900000000000000009', note: ORPHAN_RECOVERED_NOTE },
+    { id: 'missing', status: 'released', messageId: undefined, note: ORPHAN_RELEASED_NOTE },
+  ]);
+  assert.deepEqual(alerts.map((a) => a.kind), ['scheduled_post_recovered', 'scheduled_post_released']);
+});
+
+test('markers distinguish scheduled and extra question posts', () => {
+  assert.equal(markerForRun({ kind: 'qotd', ref_id: GUILD, occurrence_key: '2026-12-20' }), qotdMarker('2026-12-20'));
+  assert.equal(markerForRun({ kind: 'qotd', ref_id: GUILD, occurrence_key: '2026-12-20#now-1' }), qotdMarker('2026-12-20', true));
+  assert.equal(markerForRun({ kind: 'announcement', ref_id: '12', occurrence_key: 'x' }), announcementMarker(12));
+});
+
+// ---------------------------------------------------------------- runtime helpers and commands
+
+test('runtime helpers: snowflakes and the missing-migration signal', () => {
+  assert.equal(snowflakeFromMs(1420070400000), '0');
+  assert.equal(BigInt(snowflakeFromMs(at('2026-12-21T00:00:00Z'))) >> 22n, BigInt(at('2026-12-21T00:00:00Z') - 1420070400000));
+  assert.equal(isMissingRelationError({ code: '42P01' }), true);
+  assert.equal(isMissingRelationError({ code: 'PGRST205', message: "Could not find the table 'public.muel_qotd_configs'" }), true);
+  assert.equal(isMissingRelationError({ code: '23505' }), false);
+});
+
+test('admin commands require Manage Server; suggesting a question does not', () => {
+  const manage = String(PermissionFlagsBits.ManageGuild);
+  const qotd = buildQotdSlashCommand().toJSON();
+  const ann = buildAnnouncementSlashCommand().toJSON();
+  const suggest = buildQotdSuggestSlashCommand().toJSON();
+  assert.equal(qotd.default_member_permissions, manage);
+  assert.equal(ann.default_member_permissions, manage);
+  assert.ok(suggest.default_member_permissions === undefined || suggest.default_member_permissions === null);
+  for (const command of [qotd, ann, suggest]) assert.deepEqual(command.contexts, [0], `${command.name} is server-only`);
+  assert.deepEqual(qotd.options?.map((o) => o.name), ['설정', '끄기', '추가', '검토', '지금']);
+  assert.deepEqual(ann.options?.map((o) => o.name), ['추가', '목록', '삭제', '일시정지', '재개']);
+});
+
+test('review buttons and modal ids only accept well-formed values', () => {
+  assert.deepEqual(parseQotdButton('qotd:review:approve:42'), { action: 'approve', id: 42 });
+  assert.equal(parseQotdButton('qotd:review:delete:42'), null);
+  assert.equal(parseQotdButton('qotd:review:approve:42;drop'), null);
+
+  const draft = { daysMask: 1, hour: 16, minute: 0, channelId: CHANNEL, roleId: ROLE };
+  const id = encodeAnnouncementModalId(draft);
+  assert.ok(id.length <= 100);
+  assert.deepEqual(decodeAnnouncementModalId(id), draft);
+  assert.deepEqual(decodeAnnouncementModalId(encodeAnnouncementModalId({ ...draft, roleId: null })), { ...draft, roleId: null });
+  assert.equal(decodeAnnouncementModalId(`ann:add:200:16:0:${CHANNEL}:0`), null);
+  assert.equal(decodeAnnouncementModalId(`ann:add:1:24:0:${CHANNEL}:0`), null);
+  assert.equal(decodeAnnouncementModalId('ann:add:1:16:0:123:0'), null);
+});
+
+test('questions are normalized and the review card never pings the suggester', () => {
+  assert.equal(normalizeQuestion('  요즘   뭐 해?\n '), '요즘 뭐 해?');
+  assert.equal(normalizeQuestion('   '), null);
+  assert.equal(normalizeQuestion('가'.repeat(301)), null);
+  const empty = buildReviewView(null, 0);
+  assert.equal(empty.components.length, 0);
+  const view = buildReviewView({ id: 3, question: 'q', suggested_by_user_id: '444444444444444444', created_at: '' }, 2);
+  assert.equal(view.components.length, 1);
+  const ids = view.components[0]!.toJSON().components.map((c) => ('custom_id' in c ? c.custom_id : ''));
+  assert.deepEqual(ids, ['qotd:review:approve:3', 'qotd:review:reject:3']);
+});
