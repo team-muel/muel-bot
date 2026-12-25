@@ -91,8 +91,12 @@ export const config = {
   aiPrimaryPaymentCooldownMs: positiveIntegerEnv('AI_PRIMARY_PAYMENT_COOLDOWN_MS', 10 * 60_000),
   // chat 레인 프로바이더 스위치 — 잡담/lightweight 턴의 소셜 캘리브레이션(반어·드립·답장 문맥)
   // 개선용. mindlogic 이면 chat 레인만 MindLogic 게이트웨이의 frontier 모델로 라우팅.
-  chatProvider: (optionalEnv('MUEL_CHAT_PROVIDER') ?? 'gemini') as 'gemini' | 'mindlogic',
+  chatProvider: (optionalEnv('MUEL_CHAT_PROVIDER') ?? 'gemini') as 'gemini' | 'mindlogic' | 'groq',
   mindlogicChatModel: optionalEnv('MINDLOGIC_CHAT_MODEL') ?? 'gpt-5.6-sol',
+  // Groq serves the chat lane only, and only when MUEL_CHAT_PROVIDER=groq. A stored
+  // key alone sends no user text there; it only adds the boot healthcheck probe.
+  groqApiKey: optionalEnv('GROQ_API_KEY'),
+  groqChatModel: optionalEnv('GROQ_CHAT_MODEL') ?? 'qwen/qwen3.8-27b',
   // 부팅 시 프로바이더 도달성 프로브(muel_ai_events source='healthcheck'). 비용 무시 가능.
   enableProviderHealthcheck: booleanEnv('ENABLE_PROVIDER_HEALTHCHECK', true),
   // 후보 모델 실측용 추가 프로브: "provider:modelId" 콤마 목록 (예: "mindlogic:gpt-5.6-terra,nvidia:z-ai/glm-5.2").

@@ -59,6 +59,7 @@ Optional tuning variables:
 - `MUEL_AI_MODEL`
 - `MUEL_CHAT_PROVIDER`
 - `MINDLOGIC_CHAT_MODEL`
+- `GROQ_API_KEY` and `GROQ_CHAT_MODEL` (chat replies use them only when `MUEL_CHAT_PROVIDER=groq`; the boot healthcheck probes them whenever the key is set)
 - `MINDLOGIC_MODEL`
 - `MUEL_HEAVY_PROVIDER`
 - `NVIDIA_ENABLED` (default `false`; NVIDIA NIM is skipped everywhere unless `true`, even with a key stored)

@@ -48,7 +48,7 @@ export const startRuntimeServices = async (client: Client<true>): Promise<void> 
 
   if (isPrivacyHoldActive()) {
     const provider = config.chatProvider;
-    console.info('[privacy] text-only provider', provider === 'mindlogic' || provider === 'gemini' ? provider : 'unavailable');
+    console.info('[privacy] text-only provider', provider === 'mindlogic' || provider === 'gemini' || provider === 'groq' ? provider : 'unavailable');
   }
   void runProviderHealthcheck(supabase).catch((error) => {
     console.warn('[provider-healthcheck] crashed', error);

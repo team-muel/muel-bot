@@ -31,7 +31,7 @@ export const collectRuntimeStatus = (inputs: RuntimeStatusInputs): RuntimeStatus
   ...inputs,
   enableYoutubeMonitor: config.enableYoutubeMonitor,
   llmConfigured: isPrivacyHoldActive() ? privateChatConfigured()
-    : Boolean(config.googleGenerativeAiApiKey || config.nvidiaApiKey || config.mindlogicApiKey),
+    : Boolean(config.googleGenerativeAiApiKey || config.nvidiaApiKey || config.mindlogicApiKey || config.groqApiKey),
   youtubeMonitor: getYouTubeMonitorStatus(),
   jobWorker: getJobWorkerStatus(),
   commands: getCommandRegistrationStatus(),

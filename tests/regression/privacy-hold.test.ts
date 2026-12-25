@@ -92,7 +92,7 @@ test('limited prompts do not reach a second provider or a database, even on erro
   const { config } = await import('../../src/config.js');
   const { generateMuelReply } = await import('../../src/muelAgent.js');
   const { privateChatConfigured } = await import('../../src/modelRegistry.js');
-  const saved = { chatProvider: config.chatProvider, googleGenerativeAiApiKey: config.googleGenerativeAiApiKey, mindlogicApiKey: config.mindlogicApiKey };
+  const saved = { chatProvider: config.chatProvider, googleGenerativeAiApiKey: config.googleGenerativeAiApiKey, mindlogicApiKey: config.mindlogicApiKey, groqApiKey: config.groqApiKey };
   t.after(() => { Object.assign(config, saved); });
   t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
@@ -107,24 +107,35 @@ test('limited prompts do not reach a second provider or a database, even on erro
     });
     return Response.json({ error: { message: 'synthetic failure', code: 503, status: 'UNAVAILABLE' } }, { status: 503 });
   });
-  Object.assign(config, { googleGenerativeAiApiKey: 'fixture', mindlogicApiKey: 'fixture' });
+  Object.assign(config, { googleGenerativeAiApiKey: 'fixture', mindlogicApiKey: 'fixture', groqApiKey: 'fixture' });
   const run = () => generateMuelReply({ mode: 'text-only', userText: '간단한 봄맞이 인사말을 짧은 문장 세 개로 제안해 줘.' });
-  for (const provider of ['mindlogic', 'gemini'] as const) {
+  const hosts = { mindlogic: 'factchat-cloud.mindlogic.ai', gemini: 'generativelanguage.googleapis.com', groq: 'api.groq.com' };
+  for (const provider of ['mindlogic', 'gemini', 'groq'] as const) {
     Object.assign(config, { chatProvider: provider });
     assert.ok(privateChatConfigured());
     calls.length = 0;
     await assert.rejects(run, /LLM All Failed/);
-    assert.deepEqual(calls, [provider === 'mindlogic' ? 'factchat-cloud.mindlogic.ai' : 'generativelanguage.googleapis.com']);
+    assert.deepEqual(calls, [hosts[provider]]);
   }
   calls.length = 0;
   Object.assign(config, { chatProvider: 'mindlogic', mindlogicApiKey: null });
   assert.equal(privateChatConfigured(), false);
   await assert.rejects(run, /provider-unavailable/);
   assert.deepEqual(calls, []);
-  Object.assign(config, { mindlogicApiKey: 'fixture' });
+  Object.assign(config, { chatProvider: 'groq', groqApiKey: null });
+  assert.equal(privateChatConfigured(), false);
+  await assert.rejects(run, /provider-unavailable/);
+  assert.deepEqual(calls, []);
+  Object.assign(config, { chatProvider: 'mindlogic', mindlogicApiKey: 'fixture' });
   success = true;
   const reply = await run();
   assert.equal(reply.text, '반가워요.');
   assert.equal(reply.provider, 'mindlogic');
   assert.deepEqual(calls, ['factchat-cloud.mindlogic.ai']);
+  calls.length = 0;
+  Object.assign(config, { chatProvider: 'groq', groqApiKey: 'fixture' });
+  const groqReply = await run();
+  assert.equal(groqReply.text, '반가워요.');
+  assert.equal(groqReply.provider, 'groq');
+  assert.deepEqual(calls, ['api.groq.com']);
 });

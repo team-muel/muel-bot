@@ -4,7 +4,7 @@ import { config } from './config.js';
 import { withTelemetry, withFallback } from './aiMiddleware.js';
 
 export type MuelModelTask = 'chat' | 'router' | 'extract' | 'summary' | 'heavy' | 'vision';
-export type MuelModelProvider = 'gemini' | 'nvidia' | 'mindlogic';
+export type MuelModelProvider = 'gemini' | 'nvidia' | 'mindlogic' | 'groq';
 
 export type ResolvedMuelModel = {
   model: any;
@@ -27,12 +27,19 @@ export const getGenerationProviderOptions = (
   if (provider === 'nvidia' && /deepseek-ai\/deepseek-v4-/.test(modelId)) {
     return { nvidia: { chat_template_kwargs: { thinking: false } } };
   }
+  // Groq's Qwen thinks by default, which spends the small free token quota and
+  // can put the reasoning in the reply. GPT-OSS rejects 'none', so it gets 'low'.
+  if (provider === 'groq') {
+    if (modelId.startsWith('groq:qwen/')) return { groq: { reasoningEffort: 'none' } };
+    if (modelId.startsWith('groq:openai/gpt-oss-')) return { groq: { reasoningEffort: 'low' } };
+  }
   return undefined;
 };
 
 let googleProvider: ReturnType<typeof createGoogle> | null = null;
 let nvidiaProvider: ReturnType<typeof createOpenAICompatible> | null = null;
 let mindlogicProvider: ReturnType<typeof createOpenAICompatible> | null = null;
+let groqProvider: ReturnType<typeof createOpenAICompatible> | null = null;
 
 export const normalizeGeminiModelName = (modelName: string): string =>
   modelName.replace(/^models\//, '').trim();
@@ -73,6 +80,18 @@ const getMindlogicProvider = () => {
     });
   }
   return mindlogicProvider;
+};
+
+const getGroqProvider = () => {
+  if (!config.groqApiKey) return null;
+  if (!groqProvider) {
+    groqProvider = createOpenAICompatible({
+      name: 'groq',
+      baseURL: 'https://api.groq.com/openai/v1',
+      apiKey: config.groqApiKey,
+    });
+  }
+  return groqProvider;
 };
 
 export const getModelIdForTask = (task: MuelModelTask): string => {
@@ -180,6 +199,26 @@ export const getMindlogicTextModel = (modelId: string, task: MuelModelTask): Res
   };
 };
 
+// chat 레인 전용: Groq 주력 + Gemini 역방향 폴백 — mindlogic 패턴과 동일.
+// privacy hold 중에는 쓰이지 않는다(getPrivateChatModel 은 폴백이 없다).
+export const getGroqTextModel = (modelId: string, task: MuelModelTask): ResolvedMuelModel | null => {
+  const groq = getGroqProvider();
+  if (!groq) return null;
+  const fullId = `groq:${modelId}`;
+  const primary = withTelemetry(groq(modelId) as any, { provider: 'groq', modelId: fullId, task });
+  const google = getGoogleProvider();
+  const geminiId = normalizeGeminiModelName(getModelIdForTask(task));
+  const reverseFallback = google
+    ? withTelemetry(google(geminiId) as any, { provider: 'gemini', modelId: geminiId, task })
+    : null;
+  return {
+    model: withFallback(primary, reverseFallback, { fromModelId: fullId, toModelId: geminiId, task, paymentCooldownMs: config.aiPrimaryPaymentCooldownMs }),
+    provider: 'groq',
+    modelId: fullId,
+    task,
+  };
+};
+
 // heavy 레인 전용: NVIDIA 주력 + Gemini 역방향 폴백 — chat 레인 mindlogic 패턴과 동일.
 // getNvidiaTextModel(폴백 없음)은 getFallbackTextModel 의 2순위 레그용으로 남긴다
 // (거긴 이미 gemini 가 죽은 뒤라 역방향 폴백이 무의미).
@@ -225,6 +264,12 @@ export const getBareTextModel = (provider: MuelModelProvider, modelId: string): 
       const fullId = `nvidia:${modelId}`;
       return { model: withTelemetry(nvidia(modelId) as any, { provider, modelId: fullId, task: 'healthcheck' }), provider, modelId: fullId };
     }
+    case 'groq': {
+      const groq = getGroqProvider();
+      if (!groq) return null;
+      const fullId = `groq:${modelId}`;
+      return { model: withTelemetry(groq(modelId) as any, { provider, modelId: fullId, task: 'healthcheck' }), provider, modelId: fullId };
+    }
   }
 };
 
@@ -232,6 +277,7 @@ export const getBareTextModel = (provider: MuelModelProvider, modelId: string): 
 // include cross-provider retries and telemetry, even for a primary request.
 export const privateChatConfigured = (): boolean =>
   config.chatProvider === 'mindlogic' ? Boolean(config.mindlogicApiKey)
+    : config.chatProvider === 'groq' ? Boolean(config.groqApiKey)
     : config.chatProvider === 'gemini' && Boolean(config.googleGenerativeAiApiKey);
 
 export const getPrivateChatModel = (): ResolvedMuelModel | null => {
@@ -240,6 +286,11 @@ export const getPrivateChatModel = (): ResolvedMuelModel | null => {
     const client = getMindlogicProvider();
     const id = config.mindlogicChatModel;
     return client ? { model: client(id), provider: 'mindlogic', modelId: 'mindlogic:' + id, task: 'chat' } : null;
+  }
+  if (config.chatProvider === 'groq') {
+    const client = getGroqProvider();
+    const id = config.groqChatModel;
+    return client ? { model: client(id), provider: 'groq', modelId: 'groq:' + id, task: 'chat' } : null;
   }
   const client = getGoogleProvider();
   const id = normalizeGeminiModelName(config.muelChatModel);
@@ -250,6 +301,7 @@ export const getPrivateChatModel = (): ResolvedMuelModel | null => {
 // 라우팅 — substantive 턴의 reasoning/tool-use 전용. 실패 시 Gemini 역방향 폴백.
 // chat 레인은 MUEL_CHAT_PROVIDER=mindlogic 이면 MindLogic frontier 모델(MINDLOGIC_CHAT_MODEL)으로
 // 라우팅 — 잡담 턴 소셜 캘리브레이션 개선용. MindLogic 미가용 시 Gemini 로 폴백.
+// MUEL_CHAT_PROVIDER=groq 이면 chat 레인을 Groq(GROQ_CHAT_MODEL)로 보낸다.
 // 그 외 레인(vision 등)과 기본값은 Gemini.
 export const getLaneModel = (task: MuelModelTask): ResolvedMuelModel | null => {
   if (task === 'heavy' && config.heavyProvider === 'nvidia') {
@@ -257,6 +309,9 @@ export const getLaneModel = (task: MuelModelTask): ResolvedMuelModel | null => {
   }
   if (task === 'chat' && config.chatProvider === 'mindlogic') {
     return getMindlogicTextModel(config.mindlogicChatModel, task) ?? getGeminiTextModel(task);
+  }
+  if (task === 'chat' && config.chatProvider === 'groq') {
+    return getGroqTextModel(config.groqChatModel, task) ?? getGeminiTextModel(task);
   }
   return getGeminiTextModel(task);
 };
