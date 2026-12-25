@@ -4,7 +4,7 @@ import { ComponentType, DiscordAPIError } from 'discord.js';
 import { describeLayoutChoice, planCommunityLayout, type CommunityPostCard } from '../../src/rendering/adaptiveLayout.js';
 import { analyzeContent, extractLinks, extractSchedules } from '../../src/rendering/contentSignals.js';
 import { renderLayoutPlan } from '../../src/rendering/discordLayout.js';
-import { composeCommunityMessages, sendFirstAccepted } from '../../src/youtubeCommunityCard.js';
+import { composeCommunityMessages, readCommunityPost, sendFirstAccepted } from '../../src/youtubeCommunityCard.js';
 
 const kst = (value: string): number => Date.parse(`${value}+09:00`) / 1_000;
 const NOW = kst('2026-12-24T09:00:00');
@@ -14,12 +14,13 @@ const card = (body: string, extra: Partial<CommunityPostCard> = {}): CommunityPo
   type: 'youtube-community-post-card', id: 'Ug123', tone: 'neutral', title: '제목',
   authorName: '채널', body, sourceUrl: SOURCE, ...extra,
 });
-const compose = (body: string, options: Partial<Parameters<typeof composeCommunityMessages>[2]> = {}, overflow = '', extra: Partial<CommunityPostCard> = {}) =>
+const composeAll = (body: string, options: Partial<Parameters<typeof composeCommunityMessages>[2]> = {}, overflow = '', extra: Partial<CommunityPostCard> = {}) =>
   composeCommunityMessages(
     card(body, extra),
     { signals: analyzeContent(`${body}\n${overflow}`, { now: NOW, imageCount: extra.imageUrls?.length }), original: `${body}\n${overflow}`, overflow },
     { v2Mode: 'cards', layoutMode: 'on', collapsible: false, now: NOW, ...options },
   );
+const compose = (...args: Parameters<typeof composeAll>) => composeAll(...args).messages;
 const parts = (message: { payload: any }): any[] => message.payload.components[0].toJSON().components;
 const texts = (message: { payload: any }): string =>
   parts(message).filter((part) => part.type === ComponentType.TextDisplay).map((part) => part.content).join('\n');
@@ -160,10 +161,43 @@ test('only a refused payload moves on to the next layout', async (t) => {
     return { id: 'sent' };
   }, messages);
   assert.deepEqual([calls, result.sent.id, result.overflow], [2, 'sent', '나머지']);
+  assert.deepEqual([result.layout, result.refused], ['adaptive', ['collapsible']]);
 
   for (const error of [apiError(500), apiError(403), new Error('timeout')]) {
     calls = 0;
     await assert.rejects(sendFirstAccepted(async () => { calls += 1; throw error; }, messages), error);
     assert.equal(calls, 1, 'an uncertain send must not be repeated');
   }
+});
+
+test('shadow mode records whether each layout would have worked', (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const ok = composeAll('본문', { layoutMode: 'shadow' });
+  assert.deepEqual(ok.trials, [{ layout: 'adaptive', usable: true }]);
+  assert.deepEqual(ok.messages.map((message) => message.layout), ['fixed']);
+
+  const long = composeAll('본문', { layoutMode: 'shadow', collapsible: true }, '가'.repeat(4_100));
+  assert.deepEqual(long.trials.map(({ layout, usable }) => [layout, usable]), [['collapsible', false], ['adaptive', true]]);
+  assert.match(long.trials[0]!.reason!, /would be cut/);
+  assert.equal(long.messages.length, 1);
+});
+
+test('a failing analysis is recorded and the fixed card still goes out', (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const post = { content: '본문', imageCount: 0, sourceUrl: SOURCE };
+  const { signals, record } = readCommunityPost(post, 'on', () => { throw new Error('boom'); });
+  assert.equal(signals, null);
+  assert.deepEqual(record, { mode: 'on', error: 'boom' });
+  const { messages, trials } = composeCommunityMessages(
+    card('본문'), { signals, original: '본문', overflow: '' }, { v2Mode: 'cards', layoutMode: 'on', collapsible: false },
+  );
+  assert.deepEqual([messages.map((message) => message.layout), trials], [['fixed'], []]);
+  assert.deepEqual(readCommunityPost(post, 'off'), { signals: null, record: null });
+});
+
+test('a listed date missing from an edited body keeps its countdown at the top', () => {
+  const signals = analyzeContent('12/25(금) 19:00 - 결승전', { now: NOW });
+  const plan = planCommunityLayout(card('요약한 본문', { metadata: { editor: 'ai' } }), signals, { now: NOW });
+  const schedule = plan.blocks.find((block) => block.kind === 'schedule');
+  assert.deepEqual(schedule?.lines, [`**결승전** 12/25(금) 19:00 · <t:${kst('2026-12-25T19:00:00')}:R> 시작`]);
 });

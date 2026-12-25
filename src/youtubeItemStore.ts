@@ -108,6 +108,23 @@ export async function upsertYouTubeItem(
   }
 }
 
+/** Replace an item's metadata after delivery. Bookkeeping only: never throws. */
+export async function updateYouTubeItemMetadata(
+  supabase: SupabaseClient,
+  input: { kind: string; youtubeId: string; metadata: Record<string, unknown> },
+): Promise<void> {
+  try {
+    const { error } = await supabase
+      .from('muel_youtube_items')
+      .update({ metadata: input.metadata })
+      .eq('kind', input.kind)
+      .eq('youtube_id', input.youtubeId);
+    if (error) console.warn('[youtube] failed to update item metadata', error);
+  } catch (error) {
+    console.warn('[youtube] failed to update item metadata', error);
+  }
+}
+
 /**
  * Atomically claim a YouTube/community item for delivery, keyed per source.
  *

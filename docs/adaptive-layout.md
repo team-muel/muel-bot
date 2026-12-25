@@ -41,6 +41,12 @@ after Discord answers HTTP 400, which means it created no message. Timeouts and
 
 ## Reviewing recorded choices
 
+`layout` holds the choice, then after delivery `trials` (each layout, whether it
+fitted Discord's limits, and why not) and `outcome` (`sent` with the layout Discord
+took and any it refused, or `uncertain`). `error` means the post could not be
+analysed; the fixed card went out anyway. No `outcome` means the process stopped
+before recording it.
+
 ```sql
 select created_at, channel_title, title, metadata->'layout' as layout
   from public.muel_youtube_items
