@@ -61,11 +61,11 @@ test('archive projection keeps indices stable and removes duplicate visible text
 test('another inbox and old public share controls are refused before reading or publishing', async () => {
   const { handleRollingCommand, handleRollingButton } = await import('../../src/rollingPaperHandler.js');
   const notices: string[] = [];
-  const capture = async ({ content }: { content: string }) => { notices.push(content); };
+  const capture = async ({ embeds }: any) => { notices.push(embeds[0].data.description); };
   const user = { id: 'self' };
   await handleRollingCommand({
     user, options: { getUser: () => ({ id: 'other' }), getString: () => '' },
-    deferReply: async () => {}, editReply: capture,
+    deferred: true, deferReply: async () => {}, editReply: capture,
   } as any);
   for (const customId of ['rp:btn:showrecv', 'rp:btn:show:other']) {
     await handleRollingButton({ user, customId, reply: capture } as any);

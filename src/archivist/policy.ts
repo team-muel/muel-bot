@@ -5,14 +5,17 @@ import {
   type RESTPostAPIChatInputApplicationCommandsJSONBody,
 } from 'discord.js';
 import { config } from '../config.js';
+import { commandCardJson, failCard, respondCard } from '../commandReply.js';
 
 export const ARCHIVE_POLICY_COMMAND_NAME = '정책';
 
 export const buildArchivePolicyCommand = (): RESTPostAPIChatInputApplicationCommandsJSONBody =>
   new SlashCommandBuilder()
     .setName(ARCHIVE_POLICY_COMMAND_NAME)
-    .setDescription('이 서버의 기록 보존·마스킹·삭제 정책을 확인합니다.')
+    .setDescription('이 서버의 기록 보존 정책 보기')
     .toJSON();
+
+const unavailable = () => failCard('기록 보존 정책', '이 서버에서는 쓸 수 없는 명령어야.');
 
 export const buildArchivePolicyEmbed = () => ({
   color: 0x5865f2,
@@ -44,7 +47,7 @@ export const handleArchivePolicyCommand = async (
   interaction: ChatInputCommandInteraction,
 ): Promise<void> => {
   if (!config.ownedGuildId || interaction.guildId !== config.ownedGuildId) {
-    await interaction.reply({ content: '이 서버에서는 사용할 수 없는 명령이야.', flags: MessageFlags.Ephemeral });
+    await respondCard(interaction, unavailable());
     return;
   }
   await interaction.reply({ embeds: [buildArchivePolicyEmbed()], flags: MessageFlags.Ephemeral });
@@ -52,7 +55,7 @@ export const handleArchivePolicyCommand = async (
 
 export const buildArchivePolicyHttpResponse = (guildId: string | null | undefined) => {
   if (!config.ownedGuildId || guildId !== config.ownedGuildId) {
-    return { content: '이 서버에서는 사용할 수 없는 명령이야.', flags: 1 << 6 };
+    return { ...commandCardJson(unavailable()), flags: 1 << 6 };
   }
   return { embeds: [buildArchivePolicyEmbed()], flags: 1 << 6 };
 };

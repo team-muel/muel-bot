@@ -1,10 +1,11 @@
 import { isPrivacyHoldActive } from './privacyHold.js';
 import type { ButtonInteraction, MessageReplyOptions } from 'discord.js';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { activateHubChannel, deactivateHubChannel } from './hubChannels.js';
 import { logMuelAgentAction } from './agentActions.js';
 import { errorDetail, flavorError } from './errorFlavor.js';
+import { commandCard, doneCard, failCard, respondCard } from './commandReply.js';
 
 const PREFIX = 'muel:action';
 const HUB_ON = 'hub_on';
@@ -14,7 +15,7 @@ const CANCEL = 'cancel';
 type HubAction = typeof HUB_ON | typeof HUB_OFF;
 
 const labelFor = (action: HubAction): string =>
-  action === HUB_ON ? '허브 활성화' : '허브 비활성화';
+  action === HUB_ON ? '켜기' : '끄기';
 
 const parseCustomId = (customId: string): { kind: HubAction | typeof CANCEL; userId: string; channelId: string } | null => {
   const parts = customId.split(':');
@@ -48,10 +49,9 @@ export const buildHubActionConfirmation = (args: {
       .setStyle(ButtonStyle.Secondary),
   );
 
-  const actionText = kind === HUB_ON ? '이 채널에서 Muel Hub를 켜기' : '이 채널에서 Muel Hub를 끄기';
+  const question = kind === HUB_ON ? '이 채널에서 허브를 켤까?' : '이 채널에서 허브를 끌까?';
   return {
-    content: `${actionText} 전에 확인이 필요해. 채널 관리 권한이 있는 요청자만 실행할 수 있어.`,
-    components: [row],
+    ...commandCard(question, '채널 관리 권한이 있는 요청한 사람만 누를 수 있어.', { components: [row] }),
     allowedMentions: { parse: [], repliedUser: false },
   };
 };
@@ -62,38 +62,38 @@ export const handleMuelActionButton = async (
 ): Promise<void> => {
   const parsed = parseCustomId(interaction.customId);
   if (!parsed) {
-    await interaction.reply({ content: '확인 버튼 데이터가 손상됐어.', flags: [MessageFlags.Ephemeral] }).catch(() => {});
+    await respondCard(interaction, failCard('허브', '확인 버튼 데이터가 손상됐어.')).catch(() => {});
     return;
   }
 
   if (interaction.user.id !== parsed.userId) {
-    await interaction.reply({ content: '이 확인 버튼은 요청한 사람만 누를 수 있어.', flags: [MessageFlags.Ephemeral] }).catch(() => {});
+    await respondCard(interaction, failCard('허브', '이 확인 버튼은 요청한 사람만 누를 수 있어.')).catch(() => {});
     return;
   }
 
   if (parsed.kind === CANCEL) {
-    await interaction.update({ content: '작업을 취소했어.', components: [] }).catch(() => {});
+    await interaction.update(commandCard('취소했어', '아무것도 바꾸지 않았어.')).catch(() => {});
     return;
   }
 
   if (parsed.kind === HUB_ON && isPrivacyHoldActive()) {
-    await interaction.reply({ content: '이전 활성화 요청은 만료됐어. 개인정보 보호 검토 중에는 직접 멘션해 줘.', flags: MessageFlags.Ephemeral });
+    await respondCard(interaction, failCard('허브', '이전 활성화 요청은 만료됐어. 개인정보 보호 검토 중에는 직접 멘션해 줘.'));
     return;
   }
 
   if (!interaction.guildId) {
-    await interaction.reply({ content: '서버 안에서만 실행할 수 있어.', flags: [MessageFlags.Ephemeral] }).catch(() => {});
+    await respondCard(interaction, failCard('허브', '서버 안에서만 실행할 수 있어.')).catch(() => {});
     return;
   }
 
   if (interaction.channelId !== parsed.channelId) {
-    await interaction.reply({ content: '요청했던 채널에서만 실행할 수 있어.', flags: [MessageFlags.Ephemeral] }).catch(() => {});
+    await respondCard(interaction, failCard('허브', '요청했던 채널에서만 실행할 수 있어.')).catch(() => {});
     return;
   }
 
   const hasPermission = interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels) ?? false;
   if (!hasPermission) {
-    await interaction.reply({ content: '채널 관리 권한이 있어야 실행할 수 있어.', flags: [MessageFlags.Ephemeral] }).catch(() => {});
+    await respondCard(interaction, failCard('허브', '채널 관리 권한이 있어야 실행할 수 있어.')).catch(() => {});
     void logMuelAgentAction(supabase, {
       triggerSource: 'mention',
       triggerDetail: parsed.kind,
@@ -121,12 +121,9 @@ export const handleMuelActionButton = async (
       });
     }
 
-    await interaction.update({
-      content: parsed.kind === HUB_ON
-        ? '확인 완료. 이 채널에서 Muel Hub를 활성화했어.'
-        : '확인 완료. 이 채널의 Muel Hub를 비활성화했어.',
-      components: [],
-    }).catch(() => {});
+    await interaction.update(parsed.kind === HUB_ON
+      ? doneCard('허브를 켰어', '이 채널에서는 멘션 없이도 답할게.')
+      : doneCard('허브를 껐어', '이 채널에서는 멘션할 때만 답할게.')).catch(() => {});
 
     void logMuelAgentAction(supabase, {
       triggerSource: 'mention',
@@ -138,7 +135,7 @@ export const handleMuelActionButton = async (
       metadata: { triggerKind: 'action_confirmation' },
     });
   } catch (error) {
-    await interaction.reply({ content: flavorError(error), flags: [MessageFlags.Ephemeral] }).catch(() => {});
+    await respondCard(interaction, failCard('허브', flavorError(error))).catch(() => {});
     void logMuelAgentAction(supabase, {
       triggerSource: 'mention',
       triggerDetail: parsed.kind,

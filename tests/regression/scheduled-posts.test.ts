@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { PermissionFlagsBits } from 'discord.js';
 import {
@@ -43,17 +44,30 @@ import {
 } from '../../src/scheduledPosts/engine.js';
 import { isMissingRelationError, snowflakeFromMs } from '../../src/scheduledPosts/runtime.js';
 import {
+  buildQotdPanel,
+  buildQotdSetupForm,
   buildQotdSlashCommand,
-  buildQotdSuggestSlashCommand,
   buildReviewView,
+  decodeQotdSetupId,
+  encodeQotdSetupId,
+  handleQotdButton,
+  handleQotdForm,
   normalizeQuestion,
-  parseQotdButton,
+  parseQotdReview,
 } from '../../src/qotdHandler.js';
 import {
+  MAX_ANNOUNCEMENTS_PER_GUILD,
+  buildAnnouncementDetail,
+  buildAnnouncementForm,
+  buildAnnouncementPanel,
   buildAnnouncementSlashCommand,
-  decodeAnnouncementModalId,
-  encodeAnnouncementModalId,
+  handleAnnouncementControl,
+  handleAnnouncementForm,
+  parseAnnouncementControl,
 } from '../../src/announcementHandler.js';
+import { asTargetChannel, parseClock } from '../../src/scheduledPosts/commandSupport.js';
+import { buildMuelGlobalCommands } from '../../src/discordCommandRegistry.js';
+import { commandCard, commandCardJson, respondCard } from '../../src/commandReply.js';
 
 const GUILD = '111111111111111111';
 const CHANNEL = '222222222222222222';
@@ -376,42 +390,163 @@ test('runtime helpers: snowflakes and the missing-migration signal', () => {
   assert.equal(isMissingRelationError({ code: '23505' }), false);
 });
 
-test('admin commands require Manage Server; suggesting a question does not', () => {
-  const manage = String(PermissionFlagsBits.ManageGuild);
-  const qotd = buildQotdSlashCommand().toJSON();
+const idsOf = (card: { components: any[] }): string[] =>
+  card.components.flatMap((row) => row.toJSON().components.map((c: any) => c.custom_id as string));
+const textOf = (payload: any): string => JSON.stringify(payload.embeds[0].toJSON());
+
+test('every command is one entry: no subcommands, no required action', () => {
+  for (const command of buildMuelGlobalCommands()) {
+    const options = ('options' in command ? command.options ?? [] : []) as Array<{ type: number; name: string; required?: boolean }>;
+    assert.ok(options.every((o) => o.type > 2), `/${command.name} must not use subcommands`);
+    assert.ok(options.every((o) => !o.required), `/${command.name} must show its state when used bare`);
+  }
   const ann = buildAnnouncementSlashCommand().toJSON();
-  const suggest = buildQotdSuggestSlashCommand().toJSON();
-  assert.equal(qotd.default_member_permissions, manage);
-  assert.equal(ann.default_member_permissions, manage);
-  assert.ok(suggest.default_member_permissions === undefined || suggest.default_member_permissions === null);
-  for (const command of [qotd, ann, suggest]) assert.deepEqual(command.contexts, [0], `${command.name} is server-only`);
-  assert.deepEqual(qotd.options?.map((o) => o.name), ['설정', '끄기', '추가', '검토', '지금']);
-  assert.deepEqual(ann.options?.map((o) => o.name), ['추가', '목록', '삭제', '일시정지', '재개']);
+  const qotd = buildQotdSlashCommand().toJSON();
+  assert.equal(ann.default_member_permissions, String(PermissionFlagsBits.ManageGuild));
+  assert.ok(qotd.default_member_permissions == null, 'members open it to suggest a question');
+  for (const command of [ann, qotd]) {
+    assert.deepEqual(command.contexts, [0], `${command.name} is server-only`);
+    assert.equal(command.options?.length ?? 0, 0);
+  }
 });
 
-test('review buttons and modal ids only accept well-formed values', () => {
-  assert.deepEqual(parseQotdButton('qotd:review:approve:42'), { action: 'approve', id: 42 });
-  assert.equal(parseQotdButton('qotd:review:delete:42'), null);
-  assert.equal(parseQotdButton('qotd:review:approve:42;drop'), null);
+test('command answers are embeds, private, and clear what the message had before', async () => {
+  const card = commandCard('제목', '내용');
+  assert.equal(card.content, '');
+  assert.deepEqual(card.components, []);
+  assert.deepEqual(card.allowedMentions, { parse: [] });
+  const calls: any[] = [];
+  const target = (deferred: boolean) => ({
+    deferred, replied: false,
+    reply: async (p: any) => calls.push(['reply', p.flags]),
+    editReply: async () => calls.push(['edit']),
+  });
+  await respondCard(target(false), card);
+  await respondCard(target(true), card);
+  assert.deepEqual(calls, [['reply', 64], ['edit']]);
+  assert.equal(commandCardJson(card).embeds[0]?.title, '제목');
+});
 
-  const draft = { daysMask: 1, hour: 16, minute: 0, channelId: CHANNEL, roleId: ROLE };
-  const id = encodeAnnouncementModalId(draft);
-  assert.ok(id.length <= 100);
-  assert.deepEqual(decodeAnnouncementModalId(id), draft);
-  assert.deepEqual(decodeAnnouncementModalId(encodeAnnouncementModalId({ ...draft, roleId: null })), { ...draft, roleId: null });
-  assert.equal(decodeAnnouncementModalId(`ann:add:200:16:0:${CHANNEL}:0`), null);
-  assert.equal(decodeAnnouncementModalId(`ann:add:1:24:0:${CHANNEL}:0`), null);
-  assert.equal(decodeAnnouncementModalId('ann:add:1:16:0:123:0'), null);
+test('members only get the suggestion button; admins get the settings', () => {
+  const state = { config: { ...qotdConfig, enabled: true }, approved: 2, pending: 1 };
+  const now = at('2026-12-21T03:00:00Z');
+  assert.deepEqual(idsOf(buildQotdPanel(state, { admin: false, now })), ['qotd:suggest']);
+  assert.doesNotMatch(textOf(buildQotdPanel(state, { admin: false, now })), /준비된 질문/);
+  assert.deepEqual(idsOf(buildQotdPanel(state, { admin: true, now })), [
+    `qotd:setup:${CHANNEL}:21:0:1`, 'qotd:add', 'qotd:review', 'qotd:now', 'qotd:off',
+  ]);
+  const off = buildQotdPanel({ config: null, approved: 0, pending: 0 }, { admin: true, now });
+  assert.deepEqual(idsOf(off), ['qotd:setup:0:21:0:1', 'qotd:add', 'qotd:review']);
+  assert.match(textOf(off), /꺼져 있어/);
+});
+
+test('controls and forms refuse members without Manage Server before touching anything', async () => {
+  const outcomes: string[] = [];
+  const interaction = (customId: string) => ({
+    customId, guildId: GUILD, memberPermissions: { has: () => false }, deferred: false, replied: false,
+    reply: async (p: any) => { outcomes.push(textOf(p)); },
+    deferUpdate: async () => { throw new Error('must not run'); },
+    showModal: async () => { throw new Error('must not open'); },
+  }) as any;
+  for (const id of ['ann:new', 'ann:confirm-delete:5', 'ann:role:5']) await handleAnnouncementControl(interaction(id));
+  await handleAnnouncementForm(interaction('ann:form:new'));
+  for (const id of ['qotd:off', 'qotd:add', 'qotd:now', `qotd:post:${CHANNEL}`, 'qotd:review:approve:3', 'qotd:setup:0:21:0:1']) {
+    await handleQotdButton(interaction(id));
+  }
+  for (const id of ['qotd:form:setup', 'qotd:form:add']) await handleQotdForm(interaction(id));
+  assert.equal(outcomes.length, 12);
+  assert.ok(outcomes.every((text) => text.includes('서버 관리 권한')));
+});
+
+test('posting now asks first, and the confirm button carries the ledger key', async () => {
+  const edits: any[] = [];
+  await handleQotdButton({
+    customId: 'qotd:now', id: ROLE, guildId: GUILD, memberPermissions: { has: () => true }, deferred: false, replied: false,
+    deferUpdate: async () => {}, editReply: async (p: any) => { edits.push(p); },
+  } as any);
+  assert.deepEqual(idsOf(edits[0]), [`qotd:post:${ROLE}`, 'qotd:home']);
+
+  // The same key twice posts once.
+  const { store } = memoryStore({ qotd: [qotdConfig] });
+  const { sender, sent } = recordingSender();
+  await postQotd({ store, sender }, qotdConfig, '2026-12-21', `now-${ROLE}`);
+  assert.equal((await postQotd({ store, sender }, qotdConfig, '2026-12-21', `now-${ROLE}`)).outcome, 'skipped');
+  assert.equal(sent.length, 1);
+});
+
+test('the announcement panel, detail and form stay inside Discord limits', () => {
+  const row = { ...announcement, enabled: true, title: '가'.repeat(100), body: '나'.repeat(1800), mention_role_id: ROLE };
+  const now = at('2026-12-21T03:00:00Z');
+  assert.deepEqual(idsOf(buildAnnouncementPanel([], undefined, now)), ['ann:new']);
+  const full = buildAnnouncementPanel(Array.from({ length: MAX_ANNOUNCEMENTS_PER_GUILD }, (_, i) => ({ ...row, id: i + 1 })), undefined, now);
+  assert.equal(full.components[1].toJSON().components[0].disabled, true, 'no new one past the limit');
+
+  const detail = buildAnnouncementDetail(row, undefined, now);
+  assert.deepEqual(idsOf(detail), ['ann:role:5', 'ann:edit:5', 'ann:pause:5', 'ann:delete:5', 'ann:list']);
+  assert.deepEqual(detail.allowedMentions, { parse: [] }, 'the preview never pings');
+  assert.ok(idsOf(buildAnnouncementDetail({ ...row, enabled: false }, undefined, now)).includes('ann:resume:5'));
+
+  const form = buildAnnouncementForm({ ...row, days_mask: WEEKDAYS }, null).toJSON() as any;
+  assert.equal(form.components.length, 5, 'a form holds at most five fields');
+  assert.equal(form.components[0].component.options.filter((o: any) => o.default).length, 5);
+  assert.equal(form.components[1].component.value, '16:00');
+  assert.equal((buildQotdSetupForm({ channelId: null, hour: 21, minute: 0, openThread: true }).toJSON() as any).components.length, 3);
+});
+
+test('a refused announcement form writes nothing and hands the text back', async () => {
+  const followUps: any[] = [];
+  const values: Record<string, string> = { time: '25:00', title: '', body: '주간 초기화 안내' };
+  await handleAnnouncementForm({
+    customId: 'ann:form:new', guildId: GUILD, memberPermissions: { has: () => true }, isFromMessage: () => true,
+    deferUpdate: async () => {}, followUp: async (p: any) => { followUps.push(p); },
+    editReply: async () => { throw new Error('the panel must stay as it was'); },
+    fields: { getTextInputValue: (id: string) => values[id], getStringSelectValues: () => ['d0', 'd2'] },
+  } as any);
+  assert.equal(followUps.length, 1);
+  assert.match(textOf(followUps[0]), /21:00/);
+  assert.match(textOf(followUps[0]), /주간 초기화 안내/);
+});
+
+test('times of day are read the way people type them', () => {
+  const cases: Array<[string, string | null]> = [
+    ['21:00', '21:0'], ['9:05', '9:5'], ['21', '21:0'], ['21시', '21:0'], ['21시 30분', '21:30'], ['오후 9시', '21:0'],
+    ['오전 12시', '0:0'], ['오후 12:30', '12:30'], ['24:00', null], ['9:60', null], ['오후 13시', null], ['저녁', null], ['', null],
+  ];
+  for (const [raw, want] of cases) {
+    const got = parseClock(raw);
+    assert.equal(got && `${got.hour}:${got.minute}`, want, raw);
+  }
+  assert.equal(asTargetChannel({ id: CHANNEL, type: 11 }), null, 'a thread cannot hold a scheduled post');
+  assert.equal(asTargetChannel({ id: CHANNEL, type: 0 })?.id, CHANNEL);
+});
+
+test('control ids only accept well-formed values', () => {
+  assert.deepEqual(parseQotdReview('qotd:review:approve:42'), { action: 'approve', id: 42 });
+  assert.equal(parseQotdReview('qotd:review:delete:42'), null);
+  assert.equal(parseQotdReview('qotd:review:approve:42;drop'), null);
+  assert.deepEqual(parseAnnouncementControl('ann:confirm-delete:7'), { action: 'confirm-delete', id: 7 });
+  assert.equal(parseAnnouncementControl('ann:drop:7'), null);
+  assert.equal(parseAnnouncementControl('ann:pause:7x'), null);
+  const setup = { channelId: CHANNEL, hour: 9, minute: 5, openThread: false };
+  assert.deepEqual(decodeQotdSetupId(encodeQotdSetupId(setup)), setup);
+  assert.equal(decodeQotdSetupId(`qotd:setup:${CHANNEL}:24:0:1`), null);
 });
 
 test('questions are normalized and the review card never pings the suggester', () => {
   assert.equal(normalizeQuestion('  요즘   뭐 해?\n '), '요즘 뭐 해?');
   assert.equal(normalizeQuestion('   '), null);
   assert.equal(normalizeQuestion('가'.repeat(301)), null);
-  const empty = buildReviewView(null, 0);
-  assert.equal(empty.components.length, 0);
-  const view = buildReviewView({ id: 3, question: 'q', suggested_by_user_id: '444444444444444444', created_at: '' }, 2);
-  assert.equal(view.components.length, 1);
-  const ids = view.components[0]!.toJSON().components.map((c) => ('custom_id' in c ? c.custom_id : ''));
-  assert.deepEqual(ids, ['qotd:review:approve:3', 'qotd:review:reject:3']);
+  assert.deepEqual(idsOf(buildReviewView(null, 0)), ['qotd:home']);
+  const view = buildReviewView({ id: 3, question: 'q', suggested_by_user_id: '444444444444444444' }, 2);
+  assert.deepEqual(idsOf(view), ['qotd:review:approve:3', 'qotd:review:reject:3', 'qotd:home']);
+  assert.deepEqual(view.allowedMentions, { parse: [] });
+});
+
+test('command handlers answer through cards, not plain text', () => {
+  for (const file of ['announcementHandler', 'qotdHandler', 'welcomeHandler', 'memoHandler', 'rollingPaperHandler',
+    'subscribe', 'actionConfirmations', 'muelInteractionEvents', 'discordInteractions', 'researchEnrich', 'archivist/policy']) {
+    const source = readFileSync(new URL(`../../src/${file}.ts`, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /(?:reply|editReply|followUp|update)\(\{\s*content:/, `${file} sends plain text`);
+    assert.doesNotMatch(source, /data: \{ content:/, `${file} sends plain text over HTTP`);
+  }
 });

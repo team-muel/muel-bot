@@ -9,6 +9,7 @@ import { upsertDiscordMuelProfile } from './muelProfiles.js';
 import { generateMuelReply, toDiscordReplyChunks } from './muelAgent.js';
 import { deliverOverflowChunks } from './rendering/discordDelivery.js';
 import { errorDetail, flavorError } from './errorFlavor.js';
+import { commandCard, doneCard, failCard, respondCard } from './commandReply.js';
 import { formatForContext } from './channelBuffer.js';
 import { formatGuildTopology } from './guildTopology.js';
 import { config } from './config.js';
@@ -21,7 +22,6 @@ import { REACTION_DONE, REACTION_QUESTION, REACTION_SEEN, tagMessage } from './a
 import {
   activateHubChannel,
   deactivateHubChannel,
-  isHubChannelActive,
   getHubChannelConfig,
   listHubChannels,
 } from './hubChannels.js';
@@ -29,7 +29,7 @@ import {
 /**
  * Concierge entry points.
  *
- *   1. /허브 slash command (subcommands 활성화 / 비활성화 / 목록 / 상태) — config
+ *   1. /허브 slash command (보기 / 켜기 / 켜고 먼저 인사하기 / 끄기) — config
  *      only, no LLM call. Default-member-permissions = ManageChannels.
  *
  *   2. handleHubChannelMessage — fires on plain (non-mention) messages in a
@@ -45,7 +45,6 @@ import {
 export const HUB_COMMAND_NAME = '허브';
 const HUB_SUB_ACTIVATE = '활성화';
 const HUB_SUB_DEACTIVATE = '비활성화';
-const HUB_SUB_LIST = '목록';
 const HUB_SUB_STATUS = '상태';
 const HUB_SUB_FULL = '100';
 
@@ -73,18 +72,17 @@ const pickNumberField = (record: Record<string, unknown> | undefined, key: strin
 export const buildHubSlashCommand = () =>
   new SlashCommandBuilder()
     .setName(HUB_COMMAND_NAME)
-    .setDescription('뮤엘 등장')
+    .setDescription('이 채널에서 Muel이 먼저 답할지 관리')
     .addStringOption((opt) =>
       opt
         .setName('동작')
-        .setDescription('활성화 / 100% / 비활성화 / 목록 / 상태')
-        .setRequired(true)
+        .setDescription('비우면 보기')
+        .setRequired(false)
         .addChoices(
-          { name: '활성화', value: HUB_SUB_ACTIVATE },
-          { name: '100%', value: HUB_SUB_FULL },
-          { name: '비활성화', value: HUB_SUB_DEACTIVATE },
-          { name: '목록', value: HUB_SUB_LIST },
-          { name: '상태', value: HUB_SUB_STATUS },
+          { name: '보기', value: HUB_SUB_STATUS },
+          { name: '켜기', value: HUB_SUB_ACTIVATE },
+          { name: '켜고 먼저 인사하기', value: HUB_SUB_FULL },
+          { name: '끄기', value: HUB_SUB_DEACTIVATE },
         ),
     )
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
@@ -100,9 +98,7 @@ export const handleHubSlashInteraction = async (
   await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
 
   if (!guildId) {
-    await interaction.editReply({
-      content: '서버 안에서만 쓸 수 있어.',
-    }).catch(() => {});
+    await respondCard(interaction, failCard('허브', '서버 안에서만 쓸 수 있어.')).catch(() => {});
     return;
   }
 
@@ -110,9 +106,7 @@ export const handleHubSlashInteraction = async (
   // ManageChannels via setDefaultMemberPermissions, but the cache can lag.
   const hasPermission = interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels) ?? false;
   if (!hasPermission) {
-    await interaction.editReply({
-      content: '이 명령은 채널 관리 권한이 있는 사용자만 쓸 수 있어.',
-    }).catch(() => {});
+    await respondCard(interaction, failCard('허브', '채널 관리 권한이 있어야 쓸 수 있어.')).catch(() => {});
     void logMuelAgentAction(supabase, {
       triggerSource: 'slash_command',
       triggerDetail: `hub_${interaction.options.getString('동작', false) ?? 'unknown'}_denied`,
@@ -125,10 +119,10 @@ export const handleHubSlashInteraction = async (
     return;
   }
 
-  const subcommand = interaction.options.getString('동작', true);
+  const subcommand = interaction.options.getString('동작', false) ?? HUB_SUB_STATUS;
 
   if (isPrivacyHoldActive() && (subcommand === HUB_SUB_ACTIVATE || subcommand === HUB_SUB_FULL)) {
-    await interaction.editReply({ content: '개인정보 보호 검토 중에는 자동 대화 관측 허브를 활성화할 수 없어. 직접 멘션은 가능해.' });
+    await respondCard(interaction, failCard('허브를 켤 수 없어', '개인정보 보호 검토 중에는 먼저 답하는 기능을 쉬고 있어. 직접 멘션하면 답할게.'));
     return;
   }
 
@@ -147,11 +141,7 @@ export const handleHubSlashInteraction = async (
           : { guild_id: guildId, channel_id: channelId, enabled: false },
         { onConflict: 'guild_id,channel_id' },
       );
-      await interaction.editReply({
-        content: full
-          ? '앞으로 자주 인사할게.'
-          : '좋아, 여긴 이제 내 허브야.',
-      });
+      await respondCard(interaction, doneCard('허브를 켰어', full ? '이 채널에서 답하고, 먼저 인사도 할게.' : '이 채널에서는 멘션 없이도 답할게.'));
       void logMuelAgentAction(supabase, {
         triggerSource: 'slash_command',
         triggerDetail: full ? 'hub_activate_full' : 'hub_activate',
@@ -163,9 +153,7 @@ export const handleHubSlashInteraction = async (
       });
     } catch (error) {
       console.error('[hub] activate failed', error);
-      await interaction.editReply({
-        content: flavorError(error),
-      }).catch(() => {});
+      await respondCard(interaction, failCard('허브', flavorError(error))).catch(() => {});
       void logMuelAgentAction(supabase, {
         triggerSource: 'slash_command',
         triggerDetail: 'hub_activate',
@@ -186,9 +174,7 @@ export const handleHubSlashInteraction = async (
         { guild_id: guildId, channel_id: channelId, enabled: false },
         { onConflict: 'guild_id,channel_id' },
       );
-      await interaction.editReply({
-        content: '이 채널의 뮤엘 허브를 껐어. 다시 켜려면 `/허브 동작:활성화`.',
-      });
+      await respondCard(interaction, doneCard('허브를 껐어', '이 채널에서는 멘션할 때만 답할게.'));
       void logMuelAgentAction(supabase, {
         triggerSource: 'slash_command',
         triggerDetail: 'hub_deactivate',
@@ -199,9 +185,7 @@ export const handleHubSlashInteraction = async (
       });
     } catch (error) {
       console.error('[hub] deactivate failed', error);
-      await interaction.editReply({
-        content: flavorError(error),
-      }).catch(() => {});
+      await respondCard(interaction, failCard('허브', flavorError(error))).catch(() => {});
       void logMuelAgentAction(supabase, {
         triggerSource: 'slash_command',
         triggerDetail: 'hub_deactivate',
@@ -215,67 +199,38 @@ export const handleHubSlashInteraction = async (
     return;
   }
 
-  if (subcommand === HUB_SUB_LIST) {
-    try {
-      const channels = await listHubChannels(supabase, { guildId });
-      if (channels.length === 0) {
-        await interaction.editReply({
-          content: '이 서버에 활성화된 허브 채널이 없어.',
-        }).catch(() => {});
-        return;
-      }
-      const lines = channels.map((row) => {
-        const conf = row.responsiveConfidenceMin.toFixed(2);
-        const who = row.activatedByUsername ? ` (by ${row.activatedByUsername})` : '';
-        return `- <#${row.channelId}> · 응답 임계값 ${conf}${who}`;
-      });
-      await interaction.editReply({
-        content: [
-          `활성 허브 채널 ${channels.length}개:`,
-          ...lines,
-        ].join('\n'),
-        allowedMentions: { parse: [] },
-      }).catch(() => {});
-      void logMuelAgentAction(supabase, {
-        triggerSource: 'slash_command',
-        triggerDetail: 'hub_list',
-        status: 'responded',
-        discordGuildId: guildId,
-        discordChannelId: channelId,
-        discordUserId: interaction.user.id,
-        metadata: { count: channels.length },
-      });
-    } catch (error) {
-      console.error('[hub] list failed', error);
-      await interaction.editReply({
-        content: flavorError(error),
-      }).catch(() => {});
-    }
-    return;
-  }
-
-
-  if (subcommand === HUB_SUB_STATUS) {
-    if (isPrivacyHoldActive()) {
-      await interaction.editReply({ content: '현재 모든 채널에서 자동 응답이 중단됐어. 직접 멘션으로 질문해 줘.' });
-      return;
-    }
-    const active = await isHubChannelActive(supabase, { guildId, channelId }).catch(() => false);
-    const { data: pro } = await supabase
-      .from('muel_proactive_configs')
-      .select('enabled')
-      .eq('guild_id', guildId)
-      .eq('channel_id', channelId)
-      .maybeSingle();
-    const proactiveOn = !!(pro as { enabled?: boolean } | null)?.enabled;
-    await interaction.editReply({
-      content: !active
-        ? '여긴 허브가 아니야, 멘션해줄래?'
+  try {
+    const channels = await listHubChannels(supabase, { guildId });
+    const active = channels.some((row) => row.channelId === channelId);
+    const { data: pro } = active
+      ? await supabase.from('muel_proactive_configs').select('enabled')
+        .eq('guild_id', guildId).eq('channel_id', channelId).maybeSingle()
+      : { data: null };
+    const proactiveOn = Boolean((pro as { enabled?: boolean } | null)?.enabled);
+    const here = isPrivacyHoldActive()
+      ? '개인정보 보호 검토 중이라 모든 채널에서 먼저 답하는 기능을 쉬고 있어. 직접 멘션하면 답할게.'
+      : !active
+        ? '이 채널은 꺼져 있어. 멘션하면 답할게.'
         : proactiveOn
-          ? '안녕? Muel은 지금 100%야!'
-          : '여긴 내가 지켜보는 허브야.',
-    }).catch(() => {});
-    return;
+          ? '이 채널은 켜져 있어. 멘션 없이도 답하고 먼저 인사해.'
+          : '이 채널은 켜져 있어. 멘션 없이도 답해.';
+    await respondCard(interaction, commandCard('허브', here, {
+      fields: channels.length
+        ? [{ name: `켜 둔 채널 ${channels.length}개`, value: channels.map((row) => `<#${row.channelId}>`).join(' ') }]
+        : [],
+    }));
+    void logMuelAgentAction(supabase, {
+      triggerSource: 'slash_command',
+      triggerDetail: 'hub_status',
+      status: 'responded',
+      discordGuildId: guildId,
+      discordChannelId: channelId,
+      discordUserId: interaction.user.id,
+      metadata: { count: channels.length },
+    });
+  } catch (error) {
+    console.error('[hub] status failed', error);
+    await respondCard(interaction, failCard('허브', flavorError(error))).catch(() => {});
   }
 };
 

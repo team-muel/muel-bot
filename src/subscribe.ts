@@ -27,7 +27,7 @@ export const SUBSCRIBE_ACTION_REMOVE = 'remove';
 const getErrorMessage = (error: unknown): string =>
   error instanceof Error && error.message.startsWith('유효한 YouTube 채널 URL')
     ? '채널 주소를 확인해 줘. 예시 · https://www.youtube.com/@YouTube'
-    : '결과를 확인하지 못했어. /구독 동작:조회로 목록을 확인한 뒤 다시 시도해 줘.';
+    : '결과를 확인하지 못했어. `/구독`에서 확인한 뒤 다시 해 줘.';
 
 const buildSimpleEmbed = (title: string, description: string, tone: RenderTone = 'muel') =>
   renderDiscordMessage([{
@@ -118,12 +118,12 @@ export const handleSubscribeYouTubeCommand = async (
   const targetChannel = interaction.channel;
 
   if (!channelInput) {
-    await sendSubscribeReply(interaction, buildSimpleEmbed('입력 오류', 'YouTube 채널 URL 또는 UC 채널 ID를 입력해주세요.', 'warning'));
+    await sendSubscribeReply(interaction, buildSimpleEmbed('입력을 확인해 줘', '유튜브 채널 링크나 UC 채널 ID를 넣어 줘.', 'warning'));
     return;
   }
 
   if (!targetChannel || !isValidSubscribeChannelType(targetChannel.type)) {
-    await sendSubscribeReply(interaction, buildSimpleEmbed('채널 오류', 'Muel DM 또는 서버의 텍스트, 공지, 스레드 채널에서만 사용할 수 있어요.', 'warning'));
+    await sendSubscribeReply(interaction, buildSimpleEmbed('여기선 쓸 수 없어', 'Muel DM 또는 서버의 텍스트, 공지, 스레드 채널에서만 쓸 수 있어.', 'warning'));
     return;
   }
 
@@ -135,14 +135,13 @@ export const handleSubscribeYouTubeCommand = async (
       channelInput,
       kind,
     });
-    const state = result.created ? '등록했어' : '이미 등록되어 있어';
     await interaction.editReply(buildSimpleEmbed(
-      'YouTube 구독',
-      `${state}: [${toKindLabel(kind)}] ${formatYouTubeTarget(result.row)} → ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`,
+      result.created ? '구독을 추가했어' : '이미 구독 중이야',
+      `[${toKindLabel(kind)}] ${formatYouTubeTarget(result.row)} → ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`,
       result.created ? 'success' : 'muel',
     ));
   } catch (error) {
-    await interaction.editReply(buildSimpleEmbed('구독 실패', getErrorMessage(error), 'warning'));
+    await interaction.editReply(buildSimpleEmbed('구독을 추가하지 못했어', getErrorMessage(error), 'warning'));
   }
 };
 
@@ -157,7 +156,7 @@ export const handleSubscriptionListCommand = async (
       userId: interaction.guildId ? undefined : interaction.user.id,
     });
     if (rows.length === 0) {
-      await interaction.editReply(buildSimpleEmbed('구독 목록', '아직 받아보는 소식이 없어. /구독에서 추가와 영상 또는 게시글을 선택하고 채널 링크를 넣어 줘.', 'muel'));
+      await interaction.editReply(buildSimpleEmbed('구독 목록', '아직 받아보는 소식이 없어. `/구독 동작:추가`에서 종류를 고르고 채널 링크를 넣어 줘.', 'muel'));
       return;
     }
 
@@ -171,7 +170,7 @@ export const handleSubscriptionListCommand = async (
 
     await interaction.editReply(buildSimpleEmbed('구독 목록', [...lines, suffix].filter(Boolean).join('\n'), 'muel'));
   } catch (error) {
-    await interaction.editReply(buildSimpleEmbed('목록 조회 실패', getErrorMessage(error), 'warning'));
+    await interaction.editReply(buildSimpleEmbed('목록을 못 읽었어', getErrorMessage(error), 'warning'));
   }
 };
 
@@ -186,17 +185,17 @@ export const handleUnsubscribeCommand = async (
   const targetChannel = interaction.channel;
 
   if (!kind) {
-    await sendSubscribeReply(interaction, buildSimpleEmbed('입력 오류', '영상 또는 게시글을 선택해주세요.', 'warning'));
+    await sendSubscribeReply(interaction, buildSimpleEmbed('입력을 확인해 줘', '종류에서 영상이나 게시글을 골라 줘.', 'warning'));
     return;
   }
 
   if (!channelInput) {
-    await sendSubscribeReply(interaction, buildSimpleEmbed('입력 오류', '제거할 YouTube 채널을 입력해주세요.', 'warning'));
+    await sendSubscribeReply(interaction, buildSimpleEmbed('입력을 확인해 줘', '삭제할 유튜브 채널 링크를 넣어 줘.', 'warning'));
     return;
   }
 
   if (!targetChannel || !isValidSubscribeChannelType(targetChannel.type)) {
-    await sendSubscribeReply(interaction, buildSimpleEmbed('채널 오류', 'Muel DM 또는 서버의 텍스트, 공지, 스레드 채널에서만 사용할 수 있어요.', 'warning'));
+    await sendSubscribeReply(interaction, buildSimpleEmbed('여기선 쓸 수 없어', 'Muel DM 또는 서버의 텍스트, 공지, 스레드 채널에서만 쓸 수 있어.', 'warning'));
     return;
   }
 
@@ -210,14 +209,14 @@ export const handleUnsubscribeCommand = async (
     });
 
     await interaction.editReply(buildSimpleEmbed(
-      result.deleted ? '구독 제거 완료' : '구독을 찾지 못했어요',
+      result.deleted ? '구독을 삭제했어' : '구독을 찾지 못했어',
       result.deleted
-        ? `제거했어: [${toKindLabel(kind)}] ${formatYouTubeTarget(result.channelId)} → ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`
-        : `제거할 항목이 없어: [${toKindLabel(kind)}] ${formatYouTubeTarget(result.channelId)} → ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`,
+        ? `[${toKindLabel(kind)}] ${formatYouTubeTarget(result.channelId)} → ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`
+        : `삭제할 항목이 없어: [${toKindLabel(kind)}] ${formatYouTubeTarget(result.channelId)} → ${formatDiscordTarget({ id: targetChannel.id, name: getChannelName(targetChannel), type: targetChannel.type })}`,
       result.deleted ? 'success' : 'warning',
     ));
   } catch (error) {
-    await interaction.editReply(buildSimpleEmbed('구독 제거 실패', getErrorMessage(error), 'warning'));
+    await interaction.editReply(buildSimpleEmbed('구독을 삭제하지 못했어', getErrorMessage(error), 'warning'));
   }
 };
 
@@ -235,7 +234,7 @@ export const handleGroupedSubscribeCommand = async (
   if (subcommand === 'add') {
     const kind = getKindOption(interaction);
     if (!kind) {
-      await sendSubscribeReply(interaction, buildSimpleEmbed('입력 오류', '영상 또는 게시글을 선택해주세요.', 'warning'));
+      await sendSubscribeReply(interaction, buildSimpleEmbed('입력을 확인해 줘', '종류에서 영상이나 게시글을 골라 줘.', 'warning'));
       return;
     }
     await handleSubscribeYouTubeCommand(interaction, kind);
@@ -256,14 +255,20 @@ export const handleFlatSubscribeCommand = async (
   await acknowledgeSubscribeCommand(interaction);
   const action = interaction.options.getString(OPTION_ACTION)?.trim();
 
-  if (action === SUBSCRIBE_ACTION_LIST) {
+  // Without an action the command only shows. Inputs without an action are
+  // ambiguous (add or remove), so ask instead of guessing.
+  if (action === SUBSCRIBE_ACTION_LIST || (!action && !getKindOption(interaction) && !getChannelInput(interaction))) {
     await handleSubscriptionListCommand(interaction);
+    return;
+  }
+  if (!action) {
+    await sendSubscribeReply(interaction, buildSimpleEmbed('입력을 확인해 줘', '동작에서 추가나 삭제를 골라 줘.', 'warning'));
     return;
   }
 
   const kind = getKindOption(interaction);
   if (!kind) {
-    await sendSubscribeReply(interaction, buildSimpleEmbed('입력 오류', '영상 또는 게시글을 선택해주세요.', 'warning'));
+    await sendSubscribeReply(interaction, buildSimpleEmbed('입력을 확인해 줘', '종류에서 영상이나 게시글을 골라 줘.', 'warning'));
     return;
   }
 
@@ -277,5 +282,5 @@ export const handleFlatSubscribeCommand = async (
     return;
   }
 
-  await sendSubscribeReply(interaction, buildSimpleEmbed('입력 오류', '조회, 추가, 제거 중 하나를 선택해주세요.', 'warning'));
+  await sendSubscribeReply(interaction, buildSimpleEmbed('입력을 확인해 줘', '동작에서 추가나 삭제를 골라 줘.', 'warning'));
 };
