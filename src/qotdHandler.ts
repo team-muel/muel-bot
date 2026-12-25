@@ -327,15 +327,28 @@ export const handleQotdButton = async (interaction: ButtonInteraction): Promise<
   }
 };
 
-const insertQuestion = async (guildId: string, userId: string, question: string, approved: boolean) => {
-  const { error } = await getSupabaseClient().from('muel_qotd_questions').insert({
+const insertQuestion = async (guildId: string, userId: string, question: string, approved: boolean): Promise<number> => {
+  const { data, error } = await getSupabaseClient().from('muel_qotd_questions').insert({
     guild_id: guildId,
     question,
     status: approved ? 'approved' : 'pending',
     suggested_by_user_id: userId,
     ...(approved ? { reviewed_by_user_id: userId, reviewed_at: new Date().toISOString() } : {}),
-  });
+  }).select('id').single();
   if (error) throw error;
+  return (data as { id: number }).id;
+};
+
+/** Why a suggestion does not fit, or null. `adding` counts one not yet saved. */
+const suggestionLimit = async (guildId: string, userId: string, adding: 0 | 1): Promise<string | null> => {
+  const [mine, all] = await Promise.all([
+    countQuestions(guildId, 'pending', userId),
+    countQuestions(guildId, 'pending'),
+  ]);
+  if (mine + adding > MAX_PENDING_PER_USER) {
+    return `검토를 기다리는 제안이 이미 ${MAX_PENDING_PER_USER}개 있어. 관리자가 보고 나면 다시 내 줘.`;
+  }
+  return all + adding > MAX_PENDING_PER_GUILD ? '검토를 기다리는 제안이 많아. 조금 뒤에 다시 내 줘.' : null;
 };
 
 export const handleQotdForm = async (interaction: ModalSubmitInteraction): Promise<void> => {
@@ -394,16 +407,20 @@ export const handleQotdForm = async (interaction: ModalSubmitInteraction): Promi
   if (!question) return refuse(`질문은 1~${QOTD_MAX_LENGTH}자로 적어 줘.`);
   try {
     if (id === FORM_SUGGEST) {
-      const [mine, all] = await Promise.all([
-        countQuestions(guildId, 'pending', interaction.user.id),
-        countQuestions(guildId, 'pending'),
-      ]);
-      if (mine >= MAX_PENDING_PER_USER) {
-        return await refuse(`검토를 기다리는 제안이 이미 ${MAX_PENDING_PER_USER}개 있어. 관리자가 보고 나면 다시 내 줘.`, question);
-      }
-      if (all >= MAX_PENDING_PER_GUILD) return await refuse('검토를 기다리는 제안이 많아. 조금 뒤에 다시 내 줘.', question);
+      const full = await suggestionLimit(guildId, interaction.user.id, 1);
+      if (full) return await refuse(full, question);
     }
-    await insertQuestion(guildId, interaction.user.id, question, id === FORM_ADD);
+    const questionId = await insertQuestion(guildId, interaction.user.id, question, id === FORM_ADD);
+    if (id === FORM_SUGGEST) {
+      // Two forms can pass the first check together, so check again and give way.
+      const over = await suggestionLimit(guildId, interaction.user.id, 0);
+      if (over) {
+        const { error } = await getSupabaseClient().from('muel_qotd_questions').delete()
+          .eq('guild_id', guildId).eq('id', questionId).eq('status', 'pending');
+        if (error) throw error;
+        return await refuse(over, question);
+      }
+    }
     await interaction.editReply(await loadPanel(guildId, admin, id === FORM_ADD
       ? `넣었어: ${question}`
       : `제안 고마워. 관리자가 승인하면 올라가.\n> ${question}`));

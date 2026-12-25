@@ -26,8 +26,8 @@ import {
   ANNOUNCEMENT_TITLE_MAX_LENGTH,
   buildAnnouncementPayload,
 } from './scheduledPosts/content.js';
-import { announcementRule, type AnnouncementRow } from './scheduledPosts/engine.js';
-import { isMissingRelationError } from './scheduledPosts/runtime.js';
+import { announcementRule, occurrenceToSkip, type AnnouncementRow } from './scheduledPosts/engine.js';
+import { isMissingRelationError, skipAnnouncementOccurrence } from './scheduledPosts/runtime.js';
 import {
   DAY_CHOICES,
   DEFAULT_TIME_ZONE,
@@ -74,7 +74,7 @@ const FIELD_TITLE = 'title';
 const FIELD_BODY = 'body';
 // A form must be the first answer, within Discord's 3 seconds.
 const FORM_READ_DEADLINE_MS = 2_000;
-const COLUMNS = 'id,guild_id,channel_id,title,body,days_mask,post_hour,post_minute,timezone,mention_role_id,enabled';
+const COLUMNS = 'id,guild_id,channel_id,title,body,days_mask,post_hour,post_minute,timezone,mention_role_id,enabled,created_at';
 
 export type StoredAnnouncement = AnnouncementRow & { enabled: boolean };
 type RowAction = 'edit' | 'pause' | 'resume' | 'delete' | 'confirm-delete' | 'open' | 'role';
@@ -226,6 +226,15 @@ const updateRow = async (guildId: string, id: number, patch: Record<string, unkn
   return data as StoredAnnouncement | null;
 };
 
+/** For changes to when or whether it posts: never let the change itself trigger a late post. */
+const reschedule = async (guildId: string, id: number, patch: Partial<StoredAnnouncement>): Promise<StoredAnnouncement | null> => {
+  const before = await loadRow(guildId, id);
+  if (!before) return null;
+  const skip = occurrenceToSkip(before, { ...before, ...patch }, Date.now());
+  if (skip) await skipAnnouncementOccurrence(getSupabaseClient(), before, skip);
+  return updateRow(guildId, id, patch);
+};
+
 const GONE = '그 공지는 이미 없어.';
 
 const accessProblem = (interaction: Parameters<typeof hasManageGuild>[0] & { guildId: string | null }): string | null =>
@@ -285,7 +294,7 @@ export const handleAnnouncementControl = async (interaction: ComponentInteractio
     let notice: string | undefined;
     let row: StoredAnnouncement | null;
     if (control.action === 'pause' || control.action === 'resume') {
-      row = await updateRow(guildId, control.id, { enabled: control.action === 'resume' });
+      row = await reschedule(guildId, control.id, { enabled: control.action === 'resume' });
       notice = control.action === 'resume' ? '다시 켰어.' : '멈췄어. 다시 켤 때까지 올리지 않아.';
     } else if (control.action === 'role' && interaction.isRoleSelectMenu()) {
       const roleId = interaction.values[0] ?? null;
@@ -352,18 +361,21 @@ export const handleAnnouncementForm = async (interaction: ModalSubmitInteraction
 
   try {
     if (match[1] !== 'new') {
-      const row = await updateRow(guildId, Number(match[1]), values);
+      const row = await reschedule(guildId, Number(match[1]), values);
       if (!row) return refuse('저장하지 못했어', GONE);
       await interaction.editReply(buildAnnouncementDetail(row, '고쳤어. 아래 카드가 그대로 올라가.'));
       return;
     }
     const supabase = getSupabaseClient();
-    const { count, error: countError } = await supabase.from('muel_announcements')
-      .select('id', { count: 'exact', head: true }).eq('guild_id', guildId);
-    if (countError) throw countError;
-    if ((count ?? 0) >= MAX_ANNOUNCEMENTS_PER_GUILD) {
-      return refuse('더 만들 수 없어', `반복 공지는 서버당 ${MAX_ANNOUNCEMENTS_PER_GUILD}개까지야. 안 쓰는 공지를 먼저 지워 줘.`);
-    }
+    const countRows = async (): Promise<number> => {
+      const { count, error } = await supabase.from('muel_announcements')
+        .select('id', { count: 'exact', head: true }).eq('guild_id', guildId);
+      if (error) throw error;
+      return count ?? 0;
+    };
+    const refuseFull = () =>
+      refuse('더 만들 수 없어', `반복 공지는 서버당 ${MAX_ANNOUNCEMENTS_PER_GUILD}개까지야. 안 쓰는 공지를 먼저 지워 줘.`);
+    if (await countRows() >= MAX_ANNOUNCEMENTS_PER_GUILD) return await refuseFull();
     const { data, error } = await supabase.from('muel_announcements').insert({
       ...values,
       guild_id: guildId,
@@ -373,6 +385,13 @@ export const handleAnnouncementForm = async (interaction: ModalSubmitInteraction
       created_by_user_id: interaction.user.id,
     }).select(COLUMNS).single();
     if (error) throw error;
+    // Two admins can pass the first count together, so count again and give way.
+    if (await countRows() > MAX_ANNOUNCEMENTS_PER_GUILD) {
+      const { error: undoError } = await supabase.from('muel_announcements').delete()
+        .eq('guild_id', guildId).eq('id', (data as StoredAnnouncement).id);
+      if (undoError) throw undoError;
+      return await refuseFull();
+    }
     await interaction.editReply(buildAnnouncementDetail(
       data as StoredAnnouncement,
       '만들었어. 아래 카드가 그대로 올라가. 알릴 역할이 있으면 골라 줘.',

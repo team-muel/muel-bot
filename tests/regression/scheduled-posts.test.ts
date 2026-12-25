@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { PermissionFlagsBits } from 'discord.js';
 import {
@@ -29,6 +29,7 @@ import {
   ORPHAN_RELEASED_NOTE,
   QOTD_CATCH_UP_MS,
   markerForRun,
+  occurrenceToSkip,
   postQotd,
   reconcileOrphanedRuns,
   runScheduledPostsTick,
@@ -42,7 +43,7 @@ import {
   type ScheduledPostSender,
   type ScheduledPostStore,
 } from '../../src/scheduledPosts/engine.js';
-import { isMissingRelationError, snowflakeFromMs } from '../../src/scheduledPosts/runtime.js';
+import { isMissingRelationError, skipAnnouncementOccurrence, snowflakeFromMs } from '../../src/scheduledPosts/runtime.js';
 import {
   buildQotdPanel,
   buildQotdSetupForm,
@@ -542,11 +543,57 @@ test('questions are normalized and the review card never pings the suggester', (
   assert.deepEqual(view.allowedMentions, { parse: [] });
 });
 
-test('command handlers answer through cards, not plain text', () => {
-  for (const file of ['announcementHandler', 'qotdHandler', 'welcomeHandler', 'memoHandler', 'rollingPaperHandler',
-    'subscribe', 'actionConfirmations', 'muelInteractionEvents', 'discordInteractions', 'researchEnrich', 'archivist/policy']) {
-    const source = readFileSync(new URL(`../../src/${file}.ts`, import.meta.url), 'utf8');
-    assert.doesNotMatch(source, /(?:reply|editReply|followUp|update)\(\{\s*content:/, `${file} sends plain text`);
-    assert.doesNotMatch(source, /data: \{ content:/, `${file} sends plain text over HTTP`);
+test('no interaction anywhere is answered with plain text', () => {
+  const root = new URL('../../src/', import.meta.url);
+  const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.ts'));
+  assert.ok(files.length > 50, 'the scan must reach the source tree');
+  for (const file of files) {
+    const source = readFileSync(new URL(file.replaceAll('\\', '/'), root), 'utf8');
+    assert.doesNotMatch(source, /interaction\s*\.(?:reply|editReply|followUp|update)\(\s*\{\s*content\b/, `${file} sends plain text`);
   }
+  const http = readFileSync(new URL('discordInteractions.ts', root), 'utf8');
+  assert.doesNotMatch(http, /data: \{\s*content\b/, 'the HTTP transport sends plain text');
+});
+
+test('changing the time never posts the same announcement again', async () => {
+  // Posted at 16:00, moved to 16:05 at 16:10: inside the 30-minute catch-up window.
+  const row = { ...announcement, enabled: true };
+  const moved = { ...row, post_minute: 5 };
+  const now = at('2026-12-21T07:10:00Z');
+  const { store, runs } = memoryStore({ announcements: [moved] });
+  const { sender, sent } = recordingSender();
+  const key = occurrenceToSkip(row, moved, now);
+  assert.equal(key, '2026-12-21T16:05');
+  const run = await store.claimRun({ kind: 'announcement', refId: '5', occurrenceKey: key!, guildId: GUILD, channelId: CHANNEL, questionId: null });
+  await store.releaseRun(run!, 'skipped', true);
+  await runScheduledPostsTick({ store, sender }, now);
+  assert.equal(sent.length, 0);
+  assert.equal(runs.length, 1);
+
+  assert.equal(occurrenceToSkip(row, { ...row, body: '고친 내용' }, now), null, 'a text edit keeps the due post');
+  assert.equal(occurrenceToSkip(row, { ...row, post_hour: 17 }, now), null, 'a later time today is still to come');
+  assert.equal(occurrenceToSkip({ ...row, enabled: false }, row, now), '2026-12-21T16:00', 'resuming does not catch up');
+  assert.equal(occurrenceToSkip(row, { ...row, enabled: false }, now), null);
+});
+
+test('an announcement made after its time waits for the next one', async () => {
+  const now = at('2026-12-21T07:10:00Z');
+  const made = async (created_at: string) => {
+    const { store } = memoryStore({ announcements: [{ ...announcement, created_at }] });
+    const { sender, sent } = recordingSender();
+    await runScheduledPostsTick({ store, sender }, now);
+    return sent.length;
+  };
+  assert.equal(await made('2026-12-21T07:09:00Z'), 0);
+  assert.equal(await made('2026-12-20T07:09:00Z'), 1, 'an older one still catches up');
+});
+
+test('closing an occurrence tolerates one that already ran, and nothing else', async () => {
+  const inserted: any[] = [];
+  const client = (error: unknown) => ({ from: () => ({ insert: async (row: unknown) => { inserted.push(row); return { error }; } }) }) as any;
+  const target = { id: 5, guild_id: GUILD, channel_id: CHANNEL };
+  await skipAnnouncementOccurrence(client(null), target, '2026-12-21T16:05');
+  assert.equal(inserted[0].status, 'failed', 'a closed row is never re-claimed');
+  await skipAnnouncementOccurrence(client({ code: '23505', message: 'duplicate' }), target, 'x');
+  await assert.rejects(skipAnnouncementOccurrence(client({ code: '08006', message: 'down' }), target, 'x'));
 });

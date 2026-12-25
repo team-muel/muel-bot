@@ -5,9 +5,9 @@ How Muel's slash commands look and answer. Code: `src/commandReply.ts` and the h
 ## Rules
 
 1. **One feature, one entry.** No subcommands: Discord lists each one as its own command. A feature with several actions opens a panel, or takes one optional `동작`.
-2. **A bare command only shows.** `/환영`, `/허브`, `/구독`, `/메모`, `/오늘의질문` and `/반복공지` show the current state and change nothing.
+2. **A bare command only shows.** `/환영`, `/허브`, `/구독`, `/메모`, `/오늘의질문` and `/반복공지` show the current state and change nothing. One exception: `/메모 내용:…` saves the note without a `동작`, because text to save has only one meaning. `/구독` with a link but no `동작` asks, since it could mean add or remove.
 3. **The same words everywhere.** 보기, 추가, 삭제, 켜기, 끄기.
-4. **Answers are embeds.** Use `commandCard`, `doneCard` or `failCard`; green shows information, success green means something changed, red means it did not. A test fails when a listed handler sends plain text.
+4. **Answers are embeds.** Use `commandCard`, `doneCard` or `failCard`; green shows information, success green means something changed, red means it did not. A test scans all of `src` and fails when an interaction is answered with plain text.
 5. **Answers are private**, except `/구독` in a DM, and never ping.
 6. **Every control checks again.** Hiding a button is not a permission check.
 7. **Conversation stays plain text.** Mentions, DMs and research results are not commands.
@@ -20,6 +20,8 @@ How Muel's slash commands look and answer. Code: `src/commandReply.ts` and the h
 | `/반복공지` | Manage Server | List, 새 공지, and per announcement: 고치기, 멈추기, 지우기, 알릴 역할 |
 
 `지금 올리기` asks first. The confirm button carries the id of the click that opened it, and that id is the ledger key, so pressing it twice posts once.
+
+Changing when an announcement posts never triggers a late post. If the new time has just passed, that occurrence is closed in the ledger before the change is saved. Editing only the text leaves a post that is about to go out alone.
 
 A form cannot be reopened with its input. When it is refused, the answer hands the typed text back.
 

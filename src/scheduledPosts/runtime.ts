@@ -62,6 +62,29 @@ const toClaimed = (row: { id: string; claimed_at: string; attempts: number }): C
   attempts: row.attempts,
 });
 
+/**
+ * Close an announcement occurrence without posting it. Write this before the
+ * schedule change that would make it due, so the scheduler can never see the
+ * new time without the closed row. An occurrence that already ran is left as is.
+ */
+export const skipAnnouncementOccurrence = async (
+  supabase: SupabaseClient,
+  row: { id: number; guild_id: string; channel_id: string },
+  occurrenceKey: string,
+): Promise<void> => {
+  const { error } = await supabase.from('muel_scheduled_runs').insert({
+    kind: 'announcement',
+    ref_id: String(row.id),
+    occurrence_key: occurrenceKey,
+    guild_id: row.guild_id,
+    channel_id: row.channel_id,
+    status: 'failed',
+    attempts: 1,
+    last_error: 'skipped: the schedule was changed after this time had passed',
+  });
+  if (error?.code !== '23505') throwIfError(error, 'skip occurrence failed');
+};
+
 export const createSupabaseScheduledPostStore = (supabase: SupabaseClient): ScheduledPostStore => ({
   async listQotdConfigs() {
     const { data, error } = await supabase
@@ -74,7 +97,7 @@ export const createSupabaseScheduledPostStore = (supabase: SupabaseClient): Sche
   async listAnnouncements() {
     const { data, error } = await supabase
       .from('muel_announcements')
-      .select('id,guild_id,channel_id,title,body,days_mask,post_hour,post_minute,timezone,mention_role_id')
+      .select('id,guild_id,channel_id,title,body,days_mask,post_hour,post_minute,timezone,mention_role_id,created_at')
       .eq('enabled', true);
     throwIfError(error, 'announcement list failed');
     return (data ?? []) as AnnouncementRow[];
