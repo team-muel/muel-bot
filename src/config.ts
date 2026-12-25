@@ -23,6 +23,18 @@ const positiveIntegerEnv = (key: string, fallback: number): number => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+export type ChatProvider = 'gemini' | 'mindlogic' | 'groq' | 'unavailable';
+
+// An unknown value must not fall back to a default provider: that would send user
+// text to a company the operator did not choose. It disables the chat lane instead.
+export const parseChatProvider = (raw: string | null | undefined): ChatProvider => {
+  const value = raw?.trim().toLowerCase();
+  if (!value) return 'gemini';
+  if (value === 'gemini' || value === 'mindlogic' || value === 'groq') return value;
+  console.error('[config] MUEL_CHAT_PROVIDER must be gemini, mindlogic or groq; private chat replies are off');
+  return 'unavailable';
+};
+
 export type DiscordComponentsV2Mode = 'off' | 'community' | 'cards';
 
 const discordComponentsV2ModeEnv = (
@@ -91,7 +103,7 @@ export const config = {
   aiPrimaryPaymentCooldownMs: positiveIntegerEnv('AI_PRIMARY_PAYMENT_COOLDOWN_MS', 10 * 60_000),
   // chat 레인 프로바이더 스위치 — 잡담/lightweight 턴의 소셜 캘리브레이션(반어·드립·답장 문맥)
   // 개선용. mindlogic 이면 chat 레인만 MindLogic 게이트웨이의 frontier 모델로 라우팅.
-  chatProvider: (optionalEnv('MUEL_CHAT_PROVIDER') ?? 'gemini') as 'gemini' | 'mindlogic' | 'groq',
+  chatProvider: parseChatProvider(process.env.MUEL_CHAT_PROVIDER),
   mindlogicChatModel: optionalEnv('MINDLOGIC_CHAT_MODEL') ?? 'gpt-5.6-sol',
   // Groq serves the chat lane only, and only when MUEL_CHAT_PROVIDER=groq. A stored
   // key alone sends no user text there; it only adds the boot healthcheck probe.

@@ -273,6 +273,12 @@ export const getBareTextModel = (provider: MuelModelProvider, modelId: string): 
   }
 };
 
+// Whether any provider can answer outside the privacy hold. Groq serves only the
+// chat lane, so its key counts only while that lane is routed to it.
+export const anyTextProviderConfigured = (): boolean =>
+  Boolean(config.googleGenerativeAiApiKey || config.nvidiaApiKey || config.mindlogicApiKey)
+    || (config.chatProvider === 'groq' && Boolean(config.groqApiKey));
+
 // Restricted prompts use a direct SDK client. The normal lane wrappers
 // include cross-provider retries and telemetry, even for a primary request.
 export const privateChatConfigured = (): boolean =>
