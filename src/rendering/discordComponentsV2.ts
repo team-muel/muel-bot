@@ -30,7 +30,7 @@ import type {
   RenderTone,
 } from './types.js';
 
-const V2_TOTAL_COMPONENT_LIMIT = 40;
+export const V2_TOTAL_COMPONENT_LIMIT = 40;
 const V2_TEXT_LIMIT = 3_900;
 const V2_SECTION_LIMIT = 12;
 
@@ -45,12 +45,12 @@ const toneColor = (tone?: RenderTone): number | null => {
   return null;
 };
 
-const setContainerTone = (container: ContainerBuilder, tone?: RenderTone): ContainerBuilder => {
+export const setContainerTone = (container: ContainerBuilder, tone?: RenderTone): ContainerBuilder => {
   const color = toneColor(tone);
   return color == null ? container : container.setAccentColor(color);
 };
 
-const heading = (text: string | undefined, level = 2): TextDisplayBuilder | null => {
+export const heading = (text: string | undefined, level = 2): TextDisplayBuilder | null => {
   const value = text?.trim();
   if (!value) return null;
   return new TextDisplayBuilder().setContent(
@@ -58,25 +58,25 @@ const heading = (text: string | undefined, level = 2): TextDisplayBuilder | null
   );
 };
 
-const textDisplay = (text: string | undefined, max = V2_TEXT_LIMIT): TextDisplayBuilder | null => {
+export const textDisplay = (text: string | undefined, max = V2_TEXT_LIMIT): TextDisplayBuilder | null => {
   const value = text?.trim();
   if (!value) return null;
   return new TextDisplayBuilder().setContent(truncateDiscordText(value, max));
 };
 
-const metadataDisplay = (parts: Array<string | undefined>): TextDisplayBuilder | null => {
+export const metadataDisplay = (parts: Array<string | undefined>): TextDisplayBuilder | null => {
   const value = parts.map((part) => part?.trim()).filter(Boolean).join(' · ');
   return value ? new TextDisplayBuilder().setContent(`-# ${truncateDiscordText(value, 500)}`) : null;
 };
 
-const addText = (
+export const addText = (
   container: ContainerBuilder,
   component: TextDisplayBuilder | null,
 ): void => {
   if (component) container.addTextDisplayComponents(component);
 };
 
-const addSeparator = (container: ContainerBuilder): void => {
+export const addSeparator = (container: ContainerBuilder): void => {
   container.addSeparatorComponents(
     new SeparatorBuilder()
       .setDivider(true)
@@ -84,7 +84,7 @@ const addSeparator = (container: ContainerBuilder): void => {
   );
 };
 
-const buttonStyle = (style: CardActionButton['style']): ButtonStyle => {
+export const buttonStyle = (style: CardActionButton['style']): ButtonStyle => {
   if (style === 'primary') return ButtonStyle.Primary;
   if (style === 'success') return ButtonStyle.Success;
   if (style === 'danger') return ButtonStyle.Danger;
@@ -152,7 +152,7 @@ const addControls = (
   if (select) container.addActionRowComponents(select);
 };
 
-const addImageGallery = (
+export const addImageGallery = (
   container: ContainerBuilder,
   urls: Array<string | undefined>,
   description: string,
@@ -317,7 +317,7 @@ const renderCard = (part: Exclude<MuelRenderablePart, { type: 'text' }>): Contai
   return container;
 };
 
-const countComponents = (value: unknown): number => {
+export const countComponents = (value: unknown): number => {
   if (Array.isArray(value)) return value.reduce((sum, item) => sum + countComponents(item), 0);
   if (!value || typeof value !== 'object') return 0;
   const record = value as Record<string, unknown>;

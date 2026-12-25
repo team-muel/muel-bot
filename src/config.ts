@@ -34,6 +34,17 @@ const discordComponentsV2ModeEnv = (
   return fallback;
 };
 
+export type DiscordAdaptiveLayoutMode = 'off' | 'shadow' | 'on';
+
+const discordAdaptiveLayoutModeEnv = (
+  key: string,
+  fallback: DiscordAdaptiveLayoutMode,
+): DiscordAdaptiveLayoutMode => {
+  const value = process.env[key]?.trim().toLowerCase();
+  if (value === 'off' || value === 'shadow' || value === 'on') return value;
+  return fallback;
+};
+
 const youtubeWebSubCallbackUrl = (): string | null => {
   const explicit = optionalEnv('YOUTUBE_WEBSUB_CALLBACK_URL');
   if (explicit) return explicit;
@@ -138,6 +149,14 @@ export const config = {
   // - cards: community cards plus durable rich-card DMs (for example research results)
   // Interaction state machines remain legacy because the V2 message flag is irreversible.
   discordComponentsV2Mode: discordComponentsV2ModeEnv('DISCORD_COMPONENTS_V2', 'cards'),
+  // Content-aware community cards (docs/adaptive-layout.md):
+  // - off: fixed card only
+  // - shadow: send the fixed card, record what the adaptive layout would be
+  // - on: send the adaptive card; the fixed card stays as the fallback
+  discordAdaptiveLayoutMode: discordAdaptiveLayoutModeEnv('DISCORD_ADAPTIVE_LAYOUT', 'shadow'),
+  // Collapsible (component type 24) is new. Keep it off until a real channel
+  // has accepted one; without it long posts continue in a thread as before.
+  discordCollapsibleEnabled: booleanEnv('DISCORD_COLLAPSIBLE', false),
   spamBlockEnabled: booleanEnv('MUEL_SPAM_BLOCK_ENABLED', true),
   spamBlockMinConfidence: Number(process.env.MUEL_SPAM_BLOCK_MIN_CONFIDENCE ?? 0.75),
   // 명시적 호출(mention/DM/reply/!muel) 경로 전용 상향 임계. 사용자가 일부러 부른

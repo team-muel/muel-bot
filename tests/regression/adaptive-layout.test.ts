@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ComponentType, DiscordAPIError } from 'discord.js';
+import { describeLayoutChoice, planCommunityLayout, type CommunityPostCard } from '../../src/rendering/adaptiveLayout.js';
+import { analyzeContent, extractLinks, extractSchedules } from '../../src/rendering/contentSignals.js';
+import { renderLayoutPlan } from '../../src/rendering/discordLayout.js';
+import { composeCommunityMessages, sendFirstAccepted } from '../../src/youtubeCommunityCard.js';
+
+const kst = (value: string): number => Date.parse(`${value}+09:00`) / 1_000;
+const NOW = kst('2026-12-24T09:00:00');
+const SOURCE = 'https://www.youtube.com/post/Ug123';
+
+const card = (body: string, extra: Partial<CommunityPostCard> = {}): CommunityPostCard => ({
+  type: 'youtube-community-post-card', id: 'Ug123', tone: 'neutral', title: '제목',
+  authorName: '채널', body, sourceUrl: SOURCE, ...extra,
+});
+const compose = (body: string, options: Partial<Parameters<typeof composeCommunityMessages>[2]> = {}, overflow = '', extra: Partial<CommunityPostCard> = {}) =>
+  composeCommunityMessages(
+    card(body, extra),
+    { signals: analyzeContent(`${body}\n${overflow}`, { now: NOW, imageCount: extra.imageUrls?.length }), original: `${body}\n${overflow}`, overflow },
+    { v2Mode: 'cards', layoutMode: 'on', collapsible: false, now: NOW, ...options },
+  );
+const parts = (message: { payload: any }): any[] => message.payload.components[0].toJSON().components;
+const texts = (message: { payload: any }): string =>
+  parts(message).filter((part) => part.type === ComponentType.TextDisplay).map((part) => part.content).join('\n');
+const buttons = (message: { payload: any }): any[] =>
+  parts(message).find((part) => part.type === ComponentType.ActionRow).components;
+
+test('reads labelled ranges, deadlines, lists and prose', () => {
+  const [range] = extractSchedules('🗓️행사 기간: 12/24(목) 10:00 ~ 12/31(목) 23:59', NOW);
+  assert.deepEqual(
+    [range!.form, range!.label, range!.startAt, range!.endAt],
+    ['labelled', '행사 기간', kst('2026-12-24T10:00:00'), kst('2026-12-31T23:59:00')],
+  );
+  const [deadline] = extractSchedules('📅 사용 기한: 12/27(일) 09:00 (KST)까지', NOW);
+  assert.deepEqual([deadline!.kind, deadline!.form, deadline!.endAt], ['deadline', 'labelled', kst('2026-12-27T09:00:00')]);
+  const [listed] = extractSchedules('12/25(금) 19:00 - 서바이벌 스테이지 KEL', NOW);
+  assert.deepEqual([listed!.form, listed!.label], ['listed', '서바이벌 스테이지 KEL']);
+  const [prose] = extractSchedules("12월 26일(토) 04:00부터 개방될 예정인 SideStory", NOW);
+  assert.deepEqual([prose!.form, prose!.startAt], ['prose', kst('2026-12-26T04:00:00')]);
+  const [japanese] = extractSchedules('【参加〆切】2027年2月14日(日)23:59まで', NOW);
+  assert.equal(japanese!.endAt, kst('2027-02-14T23:59:00'));
+});
+
+test('crosses the year end and shares the month of a day-only end', () => {
+  const [crossing] = extractSchedules('기간: 12/22(화) 점검 후 ~ 1/5(화) 10:59', NOW);
+  assert.equal(crossing!.endAt, kst('2027-01-05T10:59:00'));
+  assert.equal(crossing!.startTimed, false);
+  const [weekend] = extractSchedules('📅 12월 26일(토) ~ 27일(일)', NOW);
+  assert.equal(weekend!.endAt, kst('2026-12-27T23:59:59'));
+});
+
+test('opening hours after a range are not the end time', () => {
+  const [item] = extractSchedules('📅 12/26(토) ~ 12/27(일) 10:00~19:00', NOW);
+  assert.equal(item!.endAt, kst('2026-12-27T23:59:59'));
+});
+
+test('drops dates it cannot trust', () => {
+  for (const line of [
+    '일정: 12/25(월) 19:00', // the 25th is a Friday
+    '일정: 13/45 19:00',
+    '일정: 12/25 7:00 PST',
+    'Stream on 12/25 19:00', // no zone known
+    '【미국 증시 요약 ｜2026년 12월 24일 (목)】',
+    '아마존은 12월 27일까지 연례 행사를 진행하는 가운데 상승했습니다.',
+    '기간: 12/1(화) ~ 12/13(일) 23:59', // already over
+    '금리는 3.5에서 4.0 사이',
+    '11/13(금), 12/27(일), 12/29(화) 19:00',
+  ]) assert.deepEqual(extractSchedules(line, NOW), [], line);
+});
+
+test('picks useful links and never credits, cut or credentialed URLs', () => {
+  const links = extractLinks([
+    '➡️상세 내용: https://forum.example.com/view?a=1&b=2',
+    '편집, 제작 : https://www.instagram.com/editor/',
+    '🎵 MV 보러가기: https://www.youtube.com/watch?v=Hx4XW...',
+    '공지: https://user:pass@example.com/',
+    'naver.com 안내: https://evil.example.com/',
+  ].join('\n'));
+  assert.deepEqual(links.map(({ label, url }) => [label, url]), [
+    ['상세 내용', 'https://forum.example.com/view?a=1&b=2'],
+    // A label that names another site must not hide the destination.
+    ['자세히 보기', 'https://evil.example.com/'],
+  ]);
+});
+
+test('moves represented lines, annotates lists and keeps everything else', () => {
+  const [message] = compose([
+    '본문 첫 줄', '🗓️행사 기간: 12/24(목) 10:00 ~ 12/31(목) 23:59',
+    '➡️상세 내용: https://forum.example.com/view', '12/25(금) 19:00 - 결승전', '#태그 #둘',
+  ].join('\n'));
+  const text = texts(message!);
+  const end = kst('2026-12-31T23:59:00');
+  assert.match(text, new RegExp(`\\*\\*행사 기간\\*\\* 12/24\\(목\\) 10:00 ~ 12/31\\(목\\) 23:59 · .*<t:${end}:R> 종료`));
+  assert.equal(text.match(/행사 기간/g)!.length, 1);
+  assert.match(text, new RegExp(`12/25\\(금\\) 19:00 - 결승전 · <t:${kst('2026-12-25T19:00:00')}:R> 시작`));
+  assert.match(text, /본문 첫 줄/);
+  assert.match(text, /^-# #태그 #둘$/m);
+  assert.ok(!text.includes('forum.example.com'));
+  assert.deepEqual(buttons(message!).map((button) => button.label), ['상세 내용', '원문 보기']);
+});
+
+test('a link that is not a button keeps its line', () => {
+  const [message] = compose('첫째 안내: https://a.example.com/1\n둘째 안내: https://a.example.com/2\n셋째 안내: https://a.example.com/3');
+  assert.equal(buttons(message!).length, 3);
+  assert.match(texts(message!), /셋째 안내: https:\/\/a\.example\.com\/3/);
+});
+
+test('image count decides between a grid and a lead image', () => {
+  const galleries = (count: number): number[] => {
+    const imageUrls = Array.from({ length: count }, (_, i) => `https://img.example.com/${i}.png`);
+    return parts(compose('본문', {}, '', { imageUrls })[0]!)
+      .filter((part) => part.type === ComponentType.MediaGallery).map((part) => part.items.length);
+  };
+  assert.deepEqual([1, 2, 3, 5, 6].map(galleries), [[1], [2], [1, 2], [1, 4], [6]]);
+});
+
+test('shadow and off send only the fixed card', () => {
+  const body = '🗓️행사 기간: 12/24(목) 10:00 ~ 12/31(목) 23:59';
+  for (const layoutMode of ['shadow', 'off'] as const) {
+    const messages = compose(body, { layoutMode });
+    assert.equal(messages.length, 1);
+    assert.ok(!texts(messages[0]!).includes('<t:'));
+  }
+  assert.equal(compose(body, { v2Mode: 'off' }).length, 1);
+  assert.deepEqual(describeLayoutChoice(analyzeContent(body, { now: NOW, imageCount: 3 }), SOURCE).images, 'lead');
+});
+
+test('collapsible carries the overflow, or leaves it to the thread', () => {
+  const [withFold, withoutFold, fixed] = compose('본문', { collapsible: true }, '나머지 전문');
+  assert.equal(withFold!.overflow, '');
+  const fold = parts(withFold!).find((part) => part.type === ComponentType.Collapsible);
+  assert.equal(fold.items[0].components[0].content, '나머지 전문');
+  assert.equal(withoutFold!.overflow, '나머지 전문');
+  assert.equal(fixed!.overflow, '나머지 전문');
+
+  const edited = compose('요약', { collapsible: true }, '뒤', { metadata: { editor: 'ai' } })[0]!;
+  assert.equal(parts(edited).find((part) => part.type === ComponentType.Collapsible).items[0].components[0].content, '요약\n뒤');
+});
+
+test('text that cannot fit falls back before any send', (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const messages = compose('본문', { collapsible: true }, '가'.repeat(4_100));
+  assert.equal(messages.length, 2);
+  assert.ok(messages.every((message) => message.overflow.length === 4_100));
+  const plan = planCommunityLayout(card('나'.repeat(2_000), { highlights: ['다'.repeat(2_500)] }), analyzeContent(''));
+  assert.throws(() => renderLayoutPlan(plan), /text characters/);
+});
+
+const apiError = (status: number): DiscordAPIError =>
+  new DiscordAPIError({ code: 50035, message: 'Invalid Form Body' }, 50035, status, 'POST', 'https://discord.test', {});
+
+test('only a refused payload moves on to the next layout', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const messages = compose('본문', { collapsible: true }, '나머지');
+  let calls = 0;
+  const result = await sendFirstAccepted(async () => {
+    calls += 1;
+    if (calls === 1) throw apiError(400);
+    return { id: 'sent' };
+  }, messages);
+  assert.deepEqual([calls, result.sent.id, result.overflow], [2, 'sent', '나머지']);
+
+  for (const error of [apiError(500), apiError(403), new Error('timeout')]) {
+    calls = 0;
+    await assert.rejects(sendFirstAccepted(async () => { calls += 1; throw error; }, messages), error);
+    assert.equal(calls, 1, 'an uncertain send must not be repeated');
+  }
+});

@@ -11,7 +11,9 @@ import { fetchWithTimeout } from './utils/network.js';
 import { isPrivacyHoldActive } from './privacyHold.js';
 import { cachePost } from './youtubePostCache.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
-import { renderDiscordComponentsV2WithFallback } from './rendering/discordComponentsV2.js';
+import { describeLayoutChoice, type CommunityPostCard } from './rendering/adaptiveLayout.js';
+import { analyzeContent } from './rendering/contentSignals.js';
+import { composeCommunityMessages, sendFirstAccepted } from './youtubeCommunityCard.js';
 import { insertWeaveNode } from './weaveNodes.js';
 import type { MuelRenderablePart, RenderTone } from './rendering/types.js';
 import { enqueueJob } from './muelJobs.js';
@@ -612,6 +614,9 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
   const channel = await resolveDeliveryDestination(client, row);
   const privateRow = isPrivateRow(row);
 
+  const signals = analyzeContent(latest.content, { imageCount: latest.images?.length ?? 0 });
+  const layoutMode = config.discordComponentsV2Mode === 'off' ? 'off' : config.discordAdaptiveLayoutMode;
+
   await upsertYouTubeItem(getSupabaseClient(), {
     sourceId: row.id,
     kind: 'community_post',
@@ -626,6 +631,7 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     raw: {
       source: 'youtube_community_experimental',
       images: latest.images ?? [],
+      ...(layoutMode === 'off' ? {} : { layout: { mode: layoutMode, ...describeLayoutChoice(signals, displayLink(latest)) } }),
     },
   });
 
@@ -633,7 +639,7 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     latest.content, latest.images?.length ? DISCORD_SAFE.communityBodyWithImage : 1950,
   );
 
-  let intentBase: MuelRenderablePart = {
+  let intentBase: CommunityPostCard = {
     type: 'youtube-community-post-card',
     id: latest.id,
     tone: 'neutral',
@@ -688,11 +694,15 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
       },
     ];
   }
-  const intent: MuelRenderablePart[] = [intentBase];
-
-  const communityMessage = config.discordComponentsV2Mode === 'off'
-    ? renderDiscordMessage(intent)
-    : renderDiscordComponentsV2WithFallback(intent);
+  const messages = composeCommunityMessages(
+    intentBase,
+    { signals, original: latest.content, overflow },
+    {
+      v2Mode: config.discordComponentsV2Mode,
+      layoutMode,
+      collapsible: config.discordCollapsibleEnabled,
+    },
+  );
   // Reserve immediately before external delivery. Only a verified complete
   // delivery may advance this cursor; pending/uncertain claims fail closed.
   const claimed = await claimYouTubeDelivery(getSupabaseClient(), {
@@ -710,19 +720,21 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
   const delivery = createYouTubeDeliveryRecorder(getSupabaseClient(), { sourceId: row.id, youtubeId: latest.id });
   let sentMessage: Awaited<ReturnType<typeof channel.send>> & { id?: string };
   try {
-    sentMessage = await channel.send(communityMessage);
+    const accepted = await sendFirstAccepted((payload) => channel.send(payload), messages);
+    sentMessage = accepted.sent;
+    const remaining = accepted.overflow;
     await delivery.record(sentMessage);
 
-    if (overflow) {
+    if (remaining) {
       // DMs have no threads; deliver the rest inline so nothing is lost. The
       // thread path also falls back inline if Discord refuses the thread.
       const threaded = channel.type === ChannelType.DM
         ? false
-        : await postOverflowToThread(sentMessage, threadTitle('이어서 보기', latest), overflow, {
+        : await postOverflowToThread(sentMessage, threadTitle('이어서 보기', latest), remaining, {
             footer: displayLink(latest), onSent: delivery.record,
           });
       if (!threaded) {
-        await postOverflowInline(channel, overflow, { footer: displayLink(latest), onSent: delivery.record });
+        await postOverflowInline(channel, remaining, { footer: displayLink(latest), onSent: delivery.record });
       }
     }
     await delivery.complete();
