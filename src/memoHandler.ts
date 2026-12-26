@@ -3,6 +3,7 @@ import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { getSupabaseClient } from './supabase.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
+import { doneCard, failCard, respondCard } from './commandReply.js';
 import { deleteWeaveNodesBySourceRef, insertWeaveNode } from './weaveNodes.js';
 import { config } from './config.js';
 import { getPrimaryTextModel } from './modelRegistry.js';
@@ -25,36 +26,36 @@ const EPHEMERAL = MessageFlags.Ephemeral;
 export const buildMemoSlashCommand = () => {
   const cmd = new SlashCommandBuilder()
     .setName(MEMO_COMMAND_NAME)
-    .setDescription('내 계정의 개인 메모 작성·목록·삭제')
+    .setDescription('내 개인 메모 관리')
     .addStringOption((opt) =>
       opt
         .setName('동작')
-        .setDescription('작성 / 목록 / 지우기')
-        .setRequired(true)
+        .setDescription('비우면 보기')
+        .setRequired(false)
         .addChoices(
-          { name: '작성', value: MEMO_SUB_ADD },
-          { name: '목록', value: MEMO_SUB_LIST },
-          { name: '지우기', value: MEMO_SUB_DELETE },
+          { name: '보기', value: MEMO_SUB_LIST },
+          { name: '추가', value: MEMO_SUB_ADD },
+          { name: '삭제', value: MEMO_SUB_DELETE },
         ),
     )
     .addStringOption((opt) =>
       opt
         .setName('내용')
-        .setDescription('동작=작성 일 때 저장할 개인 메모')
+        .setDescription('추가할 메모')
         .setRequired(false)
         .setMaxLength(2000),
     )
     .addIntegerOption((opt) =>
       opt
         .setName('번호')
-        .setDescription('동작=지우기 일 때 카드 #번호')
+        .setDescription('삭제할 메모 번호')
         .setRequired(false)
         .setMinValue(1),
     )
     .addIntegerOption((opt) =>
       opt
         .setName('페이지')
-        .setDescription('동작=목록 일 때 페이지 (1부터)')
+        .setDescription('볼 페이지')
         .setRequired(false)
         .setMinValue(1),
     );
@@ -208,7 +209,7 @@ const buildAddSuccess = (content: string) =>
     tone: 'muel',
     title: '개인 메모에 저장했어',
     body: content,
-    fields: [{ name: '​', value: '/메모 동작:목록 에서 확인하거나 지울 수 있어.' }],
+    fields: [{ name: '​', value: '`/메모`에서 확인하거나 지울 수 있어.' }],
   }]) as any;
 
 const buildListMessage = (memos: MemoRow[], page: number, ownerUserId: string) => {
@@ -217,7 +218,7 @@ const buildListMessage = (memos: MemoRow[], page: number, ownerUserId: string) =
       type: 'info-card',
       tone: 'muel',
       title: '메모 없음',
-      body: '아직 저장된 메모가 없어. `/메모 동작:작성 내용:읽고 싶은 책` 으로 시작해.',
+      body: '아직 저장된 메모가 없어. `/메모 동작:추가 내용:읽고 싶은 책`으로 시작해.',
     }]) as any;
   }
 
@@ -234,7 +235,7 @@ const buildListMessage = (memos: MemoRow[], page: number, ownerUserId: string) =
     title: `페이지 ${safePage} / ${totalPages}`,
     body: [
       `총 ${memos.length}건`,
-      hasNext ? `다음 페이지: \`/메모 동작:목록 페이지:${safePage + 1}\`` : null,
+      hasNext ? `다음 페이지: \`/메모 페이지:${safePage + 1}\`` : null,
       '선택한 메모는 삭제돼. 삭제 전 내용을 확인해 줘.',
     ].filter(Boolean).join(' · '),
     linkButton: { label: 'Weave 열기', url: `${config.hubUrl}/weave` },
@@ -257,7 +258,7 @@ const handleMemoAdd = async (interaction: ChatInputCommandInteraction) => {
   await interaction.deferReply({ flags: EPHEMERAL });
   const content = (interaction.options.getString('내용') ?? '').trim();
   if (!content) {
-    await interaction.editReply({ content: '`동작:작성` 엔 `내용` 도 같이 적어줘.' });
+    await respondCard(interaction, failCard('메모를 추가하지 못했어', '`내용`도 같이 적어 줘.'));
     return;
   }
   const supabase = getSupabaseClient();
@@ -271,7 +272,7 @@ const handleMemoAdd = async (interaction: ChatInputCommandInteraction) => {
     .single();
   if (error) {
     console.warn('[memo] add failed', error.code);
-    await interaction.editReply({ content: '메모를 저장하지 못했어. 잠시 후 다시 시도해 줘.' });
+    await respondCard(interaction, failCard('메모를 추가하지 못했어', '잠시 뒤 다시 해 줘.'));
     return;
   }
   if (isPrivacyHoldActive()) {
@@ -302,14 +303,12 @@ const handleMemoDelete = async (interaction: ChatInputCommandInteraction) => {
   await interaction.deferReply({ flags: EPHEMERAL });
   const number = interaction.options.getInteger('번호') ?? 0;
   if (number < 1) {
-    await interaction.editReply({ content: '`동작:지우기` 엔 `번호` 도 같이. (1 이상)' });
+    await respondCard(interaction, failCard('메모를 지우지 못했어', '`번호`도 같이 골라 줘. 번호는 `/메모`에서 볼 수 있어.'));
     return;
   }
   const memos = await fetchAllMemos(interaction.user.id);
   if (number > memos.length) {
-    await interaction.editReply({
-      content: `#${number} 은 없는 번호야. 총 ${memos.length}건.`,
-    });
+    await respondCard(interaction, failCard('메모를 지우지 못했어', `${number}번은 없는 번호야. 지금 메모는 ${memos.length}개야.`));
     return;
   }
   const target = memos[number - 1];
@@ -319,12 +318,10 @@ const handleMemoDelete = async (interaction: ChatInputCommandInteraction) => {
     ownerUserId: interaction.user.id,
   });
   if (!result.ok) {
-    await interaction.editReply({ content: result.message });
+    await respondCard(interaction, failCard('메모를 지우지 못했어', result.message));
     return;
   }
-  await interaction.editReply({
-    content: `지웠어 #${number} (${target.source === 'user_direct' ? '직접' : '자동 비활성'}).`,
-  });
+  await respondCard(interaction, doneCard(`메모 #${number} 삭제`, preview(target.content)));
 };
 
 const deleteOrArchiveMemo = async (
@@ -352,7 +349,7 @@ const deleteOrArchiveMemo = async (
       sourceRef: { muel_user_memos_id: args.id },
       client: supabase,
     });
-    return { ok: true, label: '직접 메모 삭제됨' };
+    return { ok: true, label: '메모를 지웠어' };
   }
 
   if (isPrivacyHoldActive()) return { ok: false, message: '이전 자동 메모 메뉴는 만료됐어.' };
@@ -377,7 +374,7 @@ const deleteOrArchiveMemo = async (
     sourceRef: { muel_memory_entries_id: args.id },
     client: supabase,
   });
-  return { ok: true, label: '자동 메모 비활성화됨' };
+  return { ok: true, label: '자동 메모를 껐어' };
 };
 
 const parseMemoSelectValue = (value: string): { source: MemoRow['source']; id: string } | null => {
@@ -397,13 +394,13 @@ export const isMemoSelectMenu = (customId: string): boolean =>
 export const handleMemoSelectMenu = async (interaction: StringSelectMenuInteraction): Promise<void> => {
   const ownerUserId = interaction.customId.slice(MEMO_ACTION_FORGET_SELECT_PREFIX.length);
   if (!ownerUserId || ownerUserId !== interaction.user.id) {
-    await interaction.reply({ content: '이 메모 목록은 요청한 사람만 조작할 수 있어.', flags: EPHEMERAL }).catch(() => {});
+    await respondCard(interaction, failCard('메모', '이 목록은 연 사람만 쓸 수 있어.')).catch(() => {});
     return;
   }
 
   const parsed = parseMemoSelectValue(interaction.values[0] ?? '');
   if (!parsed) {
-    await interaction.reply({ content: '선택 데이터가 손상됐어. 목록을 다시 열어줘.', flags: EPHEMERAL }).catch(() => {});
+    await respondCard(interaction, failCard('메모', '선택한 메모를 읽지 못했어. `/메모`를 다시 열어 줘.')).catch(() => {});
     return;
   }
 
@@ -414,27 +411,26 @@ export const handleMemoSelectMenu = async (interaction: StringSelectMenuInteract
     ownerUserId,
   });
 
-  const message = result.ok
-    ? `${result.label}. 최신 상태는 \`/메모 동작:목록\` 으로 다시 확인해줘.`
-    : result.message;
-  await interaction.editReply({ content: message }).catch(() => {});
+  const card = result.ok
+    ? doneCard(result.label, '남은 메모는 `/메모`에서 볼 수 있어.')
+    : failCard('메모를 지우지 못했어', result.message);
+  await respondCard(interaction, card).catch(() => {});
 };
 
 export const handleMemoCommand = async (interaction: ChatInputCommandInteraction): Promise<void> => {
-  const sub = interaction.options.getString('동작', true);
+  // Without an action the command only shows, unless there is text to save.
+  const sub = interaction.options.getString('동작') ?? (interaction.options.getString('내용')?.trim() ? MEMO_SUB_ADD : MEMO_SUB_LIST);
   try {
     if (sub === MEMO_SUB_ADD) await handleMemoAdd(interaction);
     else if (sub === MEMO_SUB_LIST) await handleMemoList(interaction);
     else if (sub === MEMO_SUB_DELETE) await handleMemoDelete(interaction);
     else {
-      await interaction.reply({ content: '그건 모르는 동작이야.', flags: EPHEMERAL });
+      await respondCard(interaction, failCard('메모', '`/메모`를 다시 열어 줘.'));
     }
   } catch (err) {
     console.error('[memo] handler failed');
     try {
-      const flavored = '메모를 처리하지 못했어. 목록을 확인한 뒤 다시 시도해 줘.';
-      if (interaction.deferred) await interaction.editReply({ content: flavored });
-      else if (!interaction.replied) await interaction.reply({ content: flavored, flags: EPHEMERAL });
+      await respondCard(interaction, failCard('메모를 처리하지 못했어', '`/메모`에서 확인한 뒤 다시 해 줘.'));
     } catch { /* ignore */ }
   }
 };

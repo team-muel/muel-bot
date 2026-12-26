@@ -59,7 +59,7 @@ test('stale hub activation controls are refused without any database action', as
   let response = '';
   await handleMuelActionButton(new Proxy({} as any, { get() { throw Error('unexpected access'); } }), {
     customId: `muel:action:hub_on:${id}:${id}`, user: { id }, channelId: id, guildId: id,
-    memberPermissions: { has: () => true }, reply: async (data: { content: string }) => { response = data.content; },
+    memberPermissions: { has: () => true }, reply: async (data: any) => { response = data.embeds[0].data.description; },
   } as any);
   assert.match(response, /만료/);
 });

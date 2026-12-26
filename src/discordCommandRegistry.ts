@@ -19,7 +19,7 @@ import { buildHubSlashCommand } from './conciergeHandler.js';
 import { buildMemoSlashCommand } from './memoHandler.js';
 import { buildRollingSlashCommand } from './rollingPaperHandler.js';
 import { buildWelcomeSlashCommand } from './welcomeHandler.js';
-import { buildQotdSlashCommand, buildQotdSuggestSlashCommand } from './qotdHandler.js';
+import { buildQotdSlashCommand } from './qotdHandler.js';
 import { buildAnnouncementSlashCommand } from './announcementHandler.js';
 import {
   ARCHIVE_POLICY_COMMAND_NAME,
@@ -65,24 +65,24 @@ const registrationStatus: CommandRegistrationStatus = {
 
 const pingCommand = new SlashCommandBuilder()
   .setName('ping')
-  .setDescription('내가 깨어 있는지 확인.');
+  .setDescription('연결 확인');
 
 const helpCommand = new SlashCommandBuilder()
   .setName('도움말')
-  .setDescription('내가 뭘 할 수 있는지 알려줄게.');
+  .setDescription('Muel 사용법');
 
 const subscribeCommand = new SlashCommandBuilder()
   .setName(SUBSCRIBE_COMMAND_NAME)
-  .setDescription('유튜브 새 영상·커뮤니티 게시글 알림을 추가하거나 관리해요.')
+  .setDescription('유튜브 새 영상과 게시글 알림 관리')
   .addStringOption((option) =>
     option
       .setName(OPTION_ACTION)
-      .setDescription('조회 / 추가 / 제거')
-      .setRequired(true)
+      .setDescription('비우면 보기')
+      .setRequired(false)
       .addChoices(
-        { name: '조회', value: SUBSCRIBE_ACTION_LIST },
+        { name: '보기', value: SUBSCRIBE_ACTION_LIST },
         { name: '추가', value: SUBSCRIBE_ACTION_ADD },
-        { name: '제거', value: SUBSCRIBE_ACTION_REMOVE },
+        { name: '삭제', value: SUBSCRIBE_ACTION_REMOVE },
       ),
   )
   .addStringOption((option) =>
@@ -132,7 +132,7 @@ export const LEGACY_GUILD_HUB_COMMAND_NAMES = new Set([
 
 export const buildMuelGlobalCommands = (): ApplicationCommandPayload[] => [
   helpCommand.toJSON(),
-  withEveryDiscordContext(new SlashCommandBuilder().setName('개인정보').setDescription('Muel 개인정보 처리 및 제한 모드 안내').toJSON()),
+  withEveryDiscordContext(new SlashCommandBuilder().setName('개인정보').setDescription('개인정보 처리와 제한 모드 안내').toJSON()),
   withEveryDiscordContext(subscribeCommand.toJSON()),
   pingCommand.toJSON(),
   withEveryDiscordContext(buildMemoSlashCommand().toJSON()),
@@ -140,7 +140,6 @@ export const buildMuelGlobalCommands = (): ApplicationCommandPayload[] => [
   buildRollingSlashCommand().toJSON(),
   buildWelcomeSlashCommand().toJSON(),
   buildQotdSlashCommand().toJSON(),
-  buildQotdSuggestSlashCommand().toJSON(),
   buildAnnouncementSlashCommand().toJSON(),
   {
     name: '뮤엘',
@@ -155,11 +154,11 @@ export const buildMuelGlobalCommands = (): ApplicationCommandPayload[] => [
 export const buildGomdoriGlobalCommands = (): ApplicationCommandPayload[] => [
   new SlashCommandBuilder()
     .setName('ping')
-    .setDescription('Check whether Gomdori Bot is online.')
+    .setDescription('연결 확인')
     .toJSON(),
   {
     name: '게임',
-    description: 'Gomdori 게임을 시작합니다.',
+    description: 'Gomdori 게임 시작',
     type: 4,
     handler: 2,
     integration_types: [0, 1],

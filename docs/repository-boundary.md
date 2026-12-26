@@ -8,7 +8,7 @@
 
 - Repository: `muel-bot`
 - Role: small Render-hosted Discord bot for the current Muel platform
-- Current command surface: `/도움말`, `/메모`, `/허브`, `/구독`, `/ping`
+- Current command surface: see [command-surface.md](command-surface.md)
 - Current utility focus: Muel hub entry, memory capture/correction, Weave entry, YouTube video/community procurement
 - Current operations layer: optional private Discord MCP server for Codex/Cowork/Claude Code
 

@@ -62,6 +62,41 @@ const toClaimed = (row: { id: string; claimed_at: string; attempts: number }): C
   attempts: row.attempts,
 });
 
+/**
+ * Close an announcement's local day without posting it. Write this before the
+ * schedule change that would make it newly overdue. A posted claim is left as
+ * is; a pending or released one can no longer be retried at the new time.
+ */
+export const skipAnnouncementOccurrence = async (
+  supabase: SupabaseClient,
+  row: { id: number; guild_id: string; channel_id: string },
+  occurrenceKey: string,
+): Promise<void> => {
+  const { error } = await supabase.from('muel_scheduled_runs').insert({
+    kind: 'announcement',
+    ref_id: String(row.id),
+    occurrence_key: occurrenceKey,
+    guild_id: row.guild_id,
+    channel_id: row.channel_id,
+    status: 'failed',
+    attempts: 1,
+    last_error: 'skipped: the schedule was changed after this time had passed',
+  });
+  if (error?.code !== '23505') {
+    throwIfError(error, 'skip occurrence failed');
+    return;
+  }
+  // Another claim owns this day, possibly under a legacy date-and-time key. Use
+  // up its attempts in one statement: a send in flight may still finish, but
+  // neither its failure nor an already released claim can be retried later.
+  const { error: closeError } = await supabase.from('muel_scheduled_runs')
+    .update({ attempts: MAX_RUN_ATTEMPTS, last_error: 'skipped: the schedule was changed after this time had passed' })
+    .eq('kind', 'announcement').eq('ref_id', String(row.id))
+    .like('occurrence_key', `${occurrenceKey}%`)
+    .in('status', ['pending', 'released']);
+  throwIfError(closeError, 'close claimed occurrence failed');
+};
+
 export const createSupabaseScheduledPostStore = (supabase: SupabaseClient): ScheduledPostStore => ({
   async listQotdConfigs() {
     const { data, error } = await supabase
@@ -74,7 +109,7 @@ export const createSupabaseScheduledPostStore = (supabase: SupabaseClient): Sche
   async listAnnouncements() {
     const { data, error } = await supabase
       .from('muel_announcements')
-      .select('id,guild_id,channel_id,title,body,days_mask,post_hour,post_minute,timezone,mention_role_id')
+      .select('id,guild_id,channel_id,title,body,days_mask,post_hour,post_minute,timezone,mention_role_id,created_at')
       .eq('enabled', true);
     throwIfError(error, 'announcement list failed');
     return (data ?? []) as AnnouncementRow[];
@@ -101,6 +136,17 @@ export const createSupabaseScheduledPostStore = (supabase: SupabaseClient): Sche
     throwIfError(error, 'mark question used failed');
   },
   async claimRun(input) {
+    // Old deployments used YYYY-MM-DDTHH:MM for announcements. Treat any
+    // existing legacy claim on this local day as closed for the new key,
+    // including uncertain/released rows; never create a second delivery from
+    // old history. This check is not needed for ordinary QOTD or manual posts.
+    if (input.kind === 'announcement' && /^\d{4}-\d{2}-\d{2}$/.test(input.occurrenceKey)) {
+      const { data: legacy, error: legacyError } = await supabase.from('muel_scheduled_runs')
+        .select('id').eq('kind', input.kind).eq('ref_id', input.refId)
+        .like('occurrence_key', `${input.occurrenceKey}T%`).limit(1);
+      throwIfError(legacyError, 'legacy announcement claim lookup failed');
+      if (legacy?.length) return null;
+    }
     const row = {
       kind: input.kind,
       ref_id: input.refId,

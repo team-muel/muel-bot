@@ -5,6 +5,7 @@ import {
   type StringSelectMenuInteraction,
 } from "discord.js";
 import { renderDiscordMessage } from "./rendering/discordRenderer.js";
+import { failCard, respondCard } from "./commandReply.js";
 import {
   type CodexAbility,
   type CodexEntry,
@@ -35,7 +36,7 @@ const FACTION_TONE = "muel" as const;
 export const buildCodexSlashCommand = () =>
   new SlashCommandBuilder()
     .setName(CODEX_COMMAND_NAME)
-    .setDescription("Gomdori 직업 도감 — 진영별 직업과 능력을 살펴봅니다.")
+    .setDescription("진영별 직업과 능력 보기")
     .addStringOption((opt) =>
       opt
         .setName("진영")
@@ -122,7 +123,7 @@ export async function handleCodexSelect(interaction: StringSelectMenuInteraction
   const roleId = interaction.values[0];
   const entry = roleId ? codexById(roleId) : undefined;
   if (!entry) {
-    await interaction.reply({ content: "그 직업은 도감에 없어. 목록을 다시 열어줘.", flags: EPHEMERAL }).catch(() => {});
+    await respondCard(interaction, failCard("도감", "그 직업은 도감에 없어. 목록을 다시 열어 줘.")).catch(() => {});
     return;
   }
   const rendered = detailMessage(entry) as Record<string, unknown>;

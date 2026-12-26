@@ -1,8 +1,8 @@
 import {
   ChannelType,
   PermissionFlagsBits,
-  type ChatInputCommandInteraction,
   type GuildBasedChannel,
+  type ModalSubmitInteraction,
 } from 'discord.js';
 import { isScheduledPostChannelType } from './runtime.js';
 
@@ -10,8 +10,8 @@ import { isScheduledPostChannelType } from './runtime.js';
 
 export const SCHEDULED_CHANNEL_TYPES = [ChannelType.GuildText, ChannelType.GuildAnnouncement] as const;
 
-export const NOT_IN_GUILD = '이건 서버 안에서만 돼.';
-export const NEED_MANAGE_GUILD = '이건 서버 관리 권한 있는 사람만 정할 수 있어.';
+export const NOT_IN_GUILD = '서버 안에서만 쓸 수 있어.';
+export const NEED_MANAGE_GUILD = '서버 관리 권한이 있어야 바꿀 수 있어.';
 export const TABLES_NOT_READY = '아직 준비 중인 기능이야. 운영자가 저장소를 열면 바로 쓸 수 있어.';
 
 export const hasManageGuild = (interaction: { memberPermissions?: { has(flag: bigint): boolean } | null }): boolean =>
@@ -19,23 +19,34 @@ export const hasManageGuild = (interaction: { memberPermissions?: { has(flag: bi
 
 export type TargetChannel = { id: string; channel: GuildBasedChannel };
 
-/**
- * The channel option, or the channel the command was used in. Only text and
- * announcement channels qualify; threads and forums cannot hold a scheduled post.
- */
-export const resolveTargetChannel = (
-  interaction: ChatInputCommandInteraction,
-  optionName: string,
-): TargetChannel | { error: string } => {
-  const picked = interaction.options.getChannel(optionName, false);
-  const candidate = (picked ?? interaction.channel) as GuildBasedChannel | null;
-  if (!candidate || !('type' in candidate) || !isScheduledPostChannelType(candidate.type)) {
-    return { error: picked
-      ? '일반 텍스트 채널이나 공지 채널만 고를 수 있어.'
-      : '여기선 못 올려. `채널` 옵션으로 일반 텍스트 채널이나 공지 채널을 골라 줘.' };
-  }
-  return { id: candidate.id, channel: candidate };
+/** Only text and announcement channels qualify; threads and forums cannot hold a scheduled post. */
+export const asTargetChannel = (candidate: unknown): TargetChannel | null => {
+  const channel = candidate as GuildBasedChannel | null | undefined;
+  if (!channel || typeof channel !== 'object' || !('type' in channel) || !isScheduledPostChannelType(channel.type)) return null;
+  return { id: channel.id, channel };
 };
+
+/** The channel picked in a form. Prefers the cached channel, which can answer permission checks. */
+export const pickedTargetChannel = (interaction: ModalSubmitInteraction, fieldId: string): TargetChannel | null => {
+  const picked = interaction.fields.getSelectedChannels(fieldId, false)?.first();
+  if (!picked) return null;
+  return asTargetChannel(interaction.guild?.channels.cache.get(picked.id) ?? picked);
+};
+
+/** "21:00", "9:5", "21", "오후 9시", "오전 7시 30분". Null when it is not a time of day. */
+export const parseClock = (raw: string): { hour: number; minute: number } | null => {
+  const match = /^(오전|오후)?\s*(\d{1,2})\s*(?:(?::|시)\s*(?:(\d{1,2})\s*분?)?)?$/.exec(raw.trim());
+  if (!match) return null;
+  let hour = Number(match[2]);
+  const minute = Number(match[3] ?? 0);
+  if (match[1]) {
+    if (hour < 1 || hour > 12) return null;
+    hour = (hour % 12) + (match[1] === '오후' ? 12 : 0);
+  }
+  return hour <= 23 && minute <= 59 ? { hour, minute } : null;
+};
+
+export const BAD_CLOCK = '시각은 `21:00`이나 `오후 9시`처럼 적어 줘. 한국 시간이야.';
 
 /**
  * Permissions Muel is missing in the channel, by Discord's own labels.
