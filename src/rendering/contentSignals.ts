@@ -64,8 +64,10 @@ const DAY_ONLY_END_RE = new RegExp(String.raw`^\s*(?<D>\d{1,2})\s*[일日]` + WE
 // Text right after a date that still states a time, such as "저녁 6시", "18:xx"
 // or "자정": reading the date alone would invent an end of day.
 const UNREAD_TIME_RE = /^\s*(?:오전|오후|午前|午後|새벽|아침|낮|저녁|밤|정오|자정|正午|深夜|\d{1,2}\s*(?:[:：]|[시時](?![간間])))/u;
-// Text right after a clock time that would change it, such as "6시반" or "18:00:30".
-const UNREAD_CLOCK_TAIL_RE = /^(?:[:：\d분초分秒]|\s*[반半](?:까지|부터|まで|から|(?![\p{L}\p{N}])))/u;
+// Text right after a clock time that would change it, such as "18:00:30".
+const UNREAD_CLOCK_TAIL_RE = /^[:：\d분초分秒]/u;
+// "6시반에": after an hour without minutes, 반 is half past, whatever follows.
+const HALF_PAST_RE = /^\s*[반半]/u;
 
 const WEEKDAY_INDEX: Record<string, number> = {
   일: 0, 월: 1, 화: 2, 수: 3, 목: 4, 금: 5, 토: 6,
@@ -116,7 +118,8 @@ const readClock = (
   if (hour === undefined) return UNREAD_TIME_RE.test(rest) ? undefined : null;
   if (period && Number(hour) > 12) return undefined;
   const minutes = toMinutes(period, hour, minute);
-  return minutes === null || minutes > 24 * 60 || UNREAD_CLOCK_TAIL_RE.test(rest) ? undefined : minutes;
+  if (minutes === null || minutes > 24 * 60 || UNREAD_CLOCK_TAIL_RE.test(rest)) return undefined;
+  return minute === undefined && HALF_PAST_RE.test(rest) ? undefined : minutes;
 };
 
 /** Every date on the line, or null when one of them cannot be trusted. */

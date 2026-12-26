@@ -326,6 +326,8 @@ test('full dates follow the same clock rules as abbreviated ends', () => {
     '행사 기간: 12월 26일 ~ 12월 27일 18:70', '행사 기간: 12월 26일 ~ 12월 27일 18:xx',
     '행사 기간: 12월 26일 ~ 12월 27일 오후 18시', '행사 기간: 12월 26일 ~ 12월 27일 24:30',
     '사용 기한: 12/27 18:00:30까지', '시작: 12월 26일 오후 6시반',
+    '시작: 12월 26일 오후 6시반에 만나요', '시작: 12월 26일 오후 6시 반에는 열려요', '시작은 12월 26일 오후 6시반이에요',
+    '행사 기간: 12월 26일 ~ 27일 오후 6시반에 종료',
   ]) assert.deepEqual(extractSchedules(line, NOW), [], line);
   assert.equal(extractSchedules('행사 기간: 12월 26일 ~ 12월 27일 오후 6시 30분', NOW)[0]?.endAt, kst('2026-12-27T18:30:00'));
   assert.equal(extractSchedules('행사 기간: 12월 26일 ~ 12월 27일 24:00', NOW)[0]?.endAt, kst('2026-12-28T00:00:00'));
