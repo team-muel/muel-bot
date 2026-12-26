@@ -41,11 +41,16 @@ after Discord answers HTTP 400, which means it created no message. Timeouts and
 
 ## Reviewing recorded choices
 
-`layout` holds the choice, then after delivery `trials` (each layout, whether it
-fitted Discord's limits, and why not) and `outcome` (`sent` with the layout Discord
-took and any it refused, or `uncertain`). `error` means the post could not be
-analysed; the fixed card went out anyway. No `outcome` means the process stopped
-before recording it.
+`layout` holds the latest observation per community item (not per destination).
+It records `analysis` (success/failed), `plan` (usable/unusable/not_attempted),
+and `trials` (which layouts fitted Discord's limits and why not) before sending,
+then the final `outcome`. `sent` means the primary, overflow and final ledger
+checkpoint all completed. `uncertain` states which phase failed, and
+`primary: accepted` may coexist with a failed overflow or checkpoint. A pending
+or missing outcome is not delivery evidence. The per-source
+`muel_youtube_deliveries` ledger remains the authoritative destination-level
+record. Metadata write failures are warnings, never resend triggers. In shadow
+mode the actual payload remains fixed, even when adaptive plans are usable.
 
 ```sql
 select created_at, channel_title, title, metadata->'layout' as layout

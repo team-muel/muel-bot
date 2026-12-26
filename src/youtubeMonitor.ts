@@ -12,7 +12,7 @@ import { isPrivacyHoldActive } from './privacyHold.js';
 import { cachePost } from './youtubePostCache.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
 import type { CommunityPostCard } from './rendering/adaptiveLayout.js';
-import { composeCommunityMessages, readCommunityPost, sendFirstAccepted } from './youtubeCommunityCard.js';
+import { buildCommunityLayoutRecord, composeCommunityMessages, deliverCommunityMessages, readCommunityPost, type CommunityDeliveryOutcome } from './youtubeCommunityCard.js';
 import { insertWeaveNode } from './weaveNodes.js';
 import type { MuelRenderablePart, RenderTone } from './rendering/types.js';
 import { enqueueJob } from './muelJobs.js';
@@ -720,44 +720,37 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
   }
 
   const delivery = createYouTubeDeliveryRecorder(getSupabaseClient(), { sourceId: row.id, youtubeId: latest.id });
-  // What was possible and what Discord took, so shadow mode answers both.
-  const recordLayoutOutcome = async (outcome: Record<string, unknown>) => {
+  // This cache is the latest layout observation for the item, not the
+  // authoritative per-destination delivery ledger. Record the actual plan
+  // before sending, and only mark 'sent' after all receipts are committed.
+  const recordLayoutOutcome = async (outcome: CommunityDeliveryOutcome) => {
     if (!layoutRecord) return;
     await updateYouTubeItemMetadata(getSupabaseClient(), {
       kind: 'community_post',
       youtubeId: latest.id,
-      metadata: itemMetadata({ ...layoutRecord, trials, outcome }),
+      metadata: itemMetadata(buildCommunityLayoutRecord(layoutRecord, trials, outcome)),
     });
   };
-  let layoutOutcome: Record<string, unknown> = { status: 'uncertain' };
-  let sentMessage: Awaited<ReturnType<typeof channel.send>> & { id?: string };
-  try {
-    const accepted = await sendFirstAccepted((payload) => channel.send(payload), messages);
-    sentMessage = accepted.sent;
-    const remaining = accepted.overflow;
-    layoutOutcome = { status: 'sent', layout: accepted.layout, refused: accepted.refused };
-    await delivery.record(sentMessage);
-
-    if (remaining) {
+  const sentMessage = await deliverCommunityMessages(messages, {
+    send: (payload) => channel.send(payload),
+    record: delivery.record,
+    overflow: async (message, remaining) => {
       // DMs have no threads; deliver the rest inline so nothing is lost. The
       // thread path also falls back inline if Discord refuses the thread.
       const threaded = channel.type === ChannelType.DM
         ? false
-        : await postOverflowToThread(sentMessage, threadTitle('이어서 보기', latest), remaining, {
+        : await postOverflowToThread(message, threadTitle('이어서 보기', latest), remaining, {
             footer: displayLink(latest), onSent: delivery.record,
           });
       if (!threaded) {
         await postOverflowInline(channel, remaining, { footer: displayLink(latest), onSent: delivery.record });
       }
-    }
-    await delivery.complete();
-    onDelivered();
-    await recordLayoutOutcome(layoutOutcome);
-  } catch (error) {
-    await delivery.uncertain(error).catch((checkpointError) => console.warn('[youtube] delivery needs reconciliation; checkpoint failed', checkpointError));
-    await recordLayoutOutcome(layoutOutcome);
-    throw error;
-  }
+    },
+    complete: delivery.complete,
+    uncertain: delivery.uncertain,
+    persist: layoutRecord ? recordLayoutOutcome : undefined,
+  });
+  onDelivered();
 
   void insertWeaveNode({
     sourceKind: 'community_post',

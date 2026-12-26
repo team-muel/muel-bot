@@ -4,7 +4,9 @@ import { ComponentType, DiscordAPIError } from 'discord.js';
 import { describeLayoutChoice, planCommunityLayout, type CommunityPostCard } from '../../src/rendering/adaptiveLayout.js';
 import { analyzeContent, extractLinks, extractSchedules } from '../../src/rendering/contentSignals.js';
 import { renderLayoutPlan } from '../../src/rendering/discordLayout.js';
-import { composeCommunityMessages, readCommunityPost, sendFirstAccepted } from '../../src/youtubeCommunityCard.js';
+import { buildCommunityLayoutRecord, composeCommunityMessages, deliverCommunityMessages, readCommunityPost, sendFirstAccepted, type CommunityDeliveryOutcome } from '../../src/youtubeCommunityCard.js';
+
+import { updateYouTubeItemMetadata } from '../../src/youtubeItemStore.js';
 
 const kst = (value: string): number => Date.parse(`${value}+09:00`) / 1_000;
 const NOW = kst('2026-12-24T09:00:00');
@@ -187,7 +189,7 @@ test('a failing analysis is recorded and the fixed card still goes out', (t) => 
   const post = { content: '본문', imageCount: 0, sourceUrl: SOURCE };
   const { signals, record } = readCommunityPost(post, 'on', () => { throw new Error('boom'); });
   assert.equal(signals, null);
-  assert.deepEqual(record, { mode: 'on', error: 'boom' });
+  assert.deepEqual(record, { mode: 'on', analysis: 'failed', error: 'boom' });
   const { messages, trials } = composeCommunityMessages(
     card('본문'), { signals, original: '본문', overflow: '' }, { v2Mode: 'cards', layoutMode: 'on', collapsible: false },
   );
@@ -200,4 +202,104 @@ test('a listed date missing from an edited body keeps its countdown at the top',
   const plan = planCommunityLayout(card('요약한 본문', { metadata: { editor: 'ai' } }), signals, { now: NOW });
   const schedule = plan.blocks.find((block) => block.kind === 'schedule');
   assert.deepEqual(schedule?.lines, [`**결승전** 12/25(금) 19:00 · <t:${kst('2026-12-25T19:00:00')}:R> 시작`]);
+});
+
+
+test('shadow records plan trials and final delivery, including primary receipt and overflow failures', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const { messages, trials } = composeAll('본문', { layoutMode: 'shadow', collapsible: true }, '가'.repeat(4_100));
+  assert.deepEqual(trials.map(({ layout, usable }) => [layout, usable]), [['collapsible', false], ['adaptive', true]]);
+  for (const failure of ['none', 'primary', 'receipt', 'overflow', 'completion'] as const) {
+    const writes: CommunityDeliveryOutcome[] = [];
+    const calls: string[] = [];
+    const fail = (phase: string) => { if (phase === failure) throw new Error(phase); };
+    let caught: unknown;
+    try {
+      const sent = await deliverCommunityMessages(messages, {
+        send: async (payload) => {
+          assert.equal(payload, messages[0]!.payload);
+          calls.push('primary');
+          fail('primary');
+          return { id: 'primary-receipt' };
+        },
+        record: async (sent) => { assert.equal(sent.id, 'primary-receipt'); calls.push('receipt'); fail('receipt'); },
+        overflow: async (_sent, remaining) => { assert.equal(remaining.length, 4_100); calls.push('overflow'); fail('overflow'); },
+        complete: async () => { calls.push('completion'); fail('completion'); },
+        uncertain: async (error) => { assert.equal((error as Error).message, failure); calls.push('uncertain'); },
+        persist: async (outcome) => { writes.push(outcome); },
+      });
+      assert.equal(sent.id, 'primary-receipt');
+    } catch (error) { caught = error; }
+    assert.deepEqual(writes[0], { status: 'pending', primary: 'pending' });
+    const observation = buildCommunityLayoutRecord({ mode: 'shadow', analysis: 'success' }, trials, writes[1]!);
+    assert.equal(observation.plan, 'usable');
+    assert.deepEqual(observation.trials, trials);
+    assert.equal(observation.outcome, writes[1]);
+    assert.equal(calls.filter((call) => call === 'primary').length, 1, 'never resend shadow cards');
+    if (failure === 'none') {
+      assert.equal(caught, undefined);
+      assert.deepEqual(writes[1], { status: 'sent', primary: 'accepted', layout: 'fixed', refused: [] });
+      assert.deepEqual(calls, ['primary', 'receipt', 'overflow', 'completion']);
+    } else {
+      assert.equal((caught as Error).message, failure);
+      assert.equal(writes[1]?.status, 'uncertain');
+      assert.equal(writes[1]?.primary, failure === 'primary' ? 'uncertain' : 'accepted');
+      assert.equal(writes[1]?.phase, failure);
+      assert.equal(calls.at(-1), 'uncertain');
+    }
+  }
+});
+
+test('layout persistence failures never turn a successful send into failure or hide the original send error', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const messages = compose('본문', { layoutMode: 'shadow' });
+  for (const failSend of [false, true]) {
+    let sentCount = 0;
+    let uncertainCount = 0;
+    let persistCount = 0;
+    const result = deliverCommunityMessages(messages, {
+      send: async () => { sentCount++; if (failSend) throw new Error('send failed'); return { id: 'receipt' }; },
+      record: async () => {},
+      overflow: async () => {},
+      complete: async () => {},
+      uncertain: async () => { uncertainCount++; throw new Error('checkpoint failed'); },
+      persist: async () => { persistCount++; throw new Error('metadata write failed'); },
+    });
+    if (failSend) await assert.rejects(result, /send failed/);
+    else assert.equal((await result).id, 'receipt');
+    assert.equal(sentCount, 1);
+    assert.equal(persistCount, 2);
+    assert.equal(uncertainCount, failSend ? 1 : 0);
+  }
+});
+
+test('layout metadata persistence checks the item and actual updated row, tolerates DB failure', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  for (const state of ['success', 'error', 'missing', 'throw'] as const) {
+    const calls: unknown[] = [];
+    const metadata = { layout: { outcome: { status: 'uncertain', primary: 'accepted', phase: 'overflow' } } };
+    const query = {
+      update: (value: unknown) => { calls.push(value); return query; },
+      eq: (key: string, value: string) => { calls.push([key, value]); return query; },
+      select: async (value: string) => {
+        calls.push(value);
+        if (state === 'throw') throw new Error('network');
+        return { error: state === 'error' ? { message: 'DB error' } : null, data: state === 'success' ? [{ youtube_id: 'Ug123' }] : [] };
+      },
+    };
+    const before = warnings.mock.callCount();
+    await updateYouTubeItemMetadata({ from: (table: string) => { calls.push(table); return query; } } as any, {
+      kind: 'community_post', youtubeId: 'Ug123', metadata,
+    });
+    assert.deepEqual(calls, ['muel_youtube_items', { metadata }, ['kind', 'community_post'], ['youtube_id', 'Ug123'], 'youtube_id']);
+    assert.equal(warnings.mock.callCount() - before, state === 'success' ? 0 : 1);
+  }
+});
+
+test('layout record explicitly distinguishes unusable plans and failed analysis', () => {
+  const outcome = { status: 'sent', primary: 'accepted', layout: 'fixed' } as const;
+  assert.deepEqual(buildCommunityLayoutRecord({ analysis: 'success' }, [{ layout: 'adaptive', usable: false, reason: 'too long' }], outcome),
+    { analysis: 'success', plan: 'unusable', trials: [{ layout: 'adaptive', usable: false, reason: 'too long' }], outcome });
+  assert.deepEqual(buildCommunityLayoutRecord({ analysis: 'failed', error: 'boom' }, [], outcome),
+    { analysis: 'failed', error: 'boom', plan: 'not_attempted', trials: [], outcome });
 });

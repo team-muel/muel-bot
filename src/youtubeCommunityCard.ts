@@ -33,10 +33,10 @@ export const readCommunityPost = (
   if (mode === 'off') return { signals: null, record: null };
   try {
     const signals = analyze(post.content, { imageCount: post.imageCount });
-    return { signals, record: { mode, ...describeLayoutChoice(signals, post.sourceUrl) } };
+    return { signals, record: { mode, analysis: 'success', ...describeLayoutChoice(signals, post.sourceUrl) } };
   } catch (error) {
     console.warn('[youtube] adaptive layout analysis failed; using the fixed card', { reason: reasonOf(error) });
-    return { signals: null, record: { mode, error: reasonOf(error) } };
+    return { signals: null, record: { mode, analysis: 'failed', error: reasonOf(error) } };
   }
 };
 
@@ -106,4 +106,72 @@ export const sendFirstAccepted = async <T>(
     }
   }
   throw new Error('No community message to send');
+};
+
+
+export type CommunityDeliveryOutcome = {
+  /** 'sent' requires every overflow segment and the final ledger checkpoint. */
+  status: 'pending' | 'sent' | 'uncertain';
+  primary: 'pending' | 'accepted' | 'uncertain';
+  layout?: LayoutName;
+  refused?: LayoutName[];
+  phase?: 'primary' | 'receipt' | 'overflow' | 'completion';
+};
+
+export const buildCommunityLayoutRecord = (
+  record: Record<string, unknown>,
+  trials: LayoutTrial[],
+  outcome: CommunityDeliveryOutcome,
+): Record<string, unknown> => ({
+  ...record,
+  plan: trials.length === 0 ? 'not_attempted' : trials.some((trial) => trial.usable) ? 'usable' : 'unusable',
+  trials,
+  outcome,
+});
+
+/**
+ * Execute the already claimed delivery and record its actual outcome, not just
+ * the primary Discord message. Shadow bookkeeping is best effort and cannot
+ * change the delivery verdict or cause a resend.
+ */
+export const deliverCommunityMessages = async <T>(
+  messages: CommunityMessage[],
+  deps: {
+    send: (payload: MessageCreateOptions) => Promise<T>;
+    record: (sent: T) => Promise<void>;
+    overflow: (sent: T, remaining: string) => Promise<void>;
+    complete: () => Promise<void>;
+    uncertain: (error: unknown) => Promise<void>;
+    persist?: (outcome: CommunityDeliveryOutcome) => Promise<void>;
+  },
+): Promise<T> => {
+  const persist = async (outcome: CommunityDeliveryOutcome) => {
+    try {
+      await deps.persist?.(outcome);
+    } catch {
+      console.warn('[youtube] failed to write layout outcome');
+    }
+  };
+  let outcome: CommunityDeliveryOutcome = { status: 'pending', primary: 'pending' };
+  await persist(outcome);
+  try {
+    outcome = { status: 'uncertain', primary: 'uncertain', phase: 'primary' };
+    const accepted = await sendFirstAccepted(deps.send, messages);
+    outcome = { status: 'uncertain', primary: 'accepted', layout: accepted.layout, refused: accepted.refused, phase: 'receipt' };
+    await deps.record(accepted.sent);
+    outcome = { ...outcome, phase: 'overflow' };
+    if (accepted.overflow) await deps.overflow(accepted.sent, accepted.overflow);
+    outcome = { ...outcome, phase: 'completion' };
+    await deps.complete();
+    await persist({ status: 'sent', primary: 'accepted', layout: accepted.layout, refused: accepted.refused });
+    return accepted.sent;
+  } catch (error) {
+    try {
+      await deps.uncertain(error);
+    } catch {
+      console.warn('[youtube] delivery needs reconciliation; checkpoint failed');
+    }
+    await persist(outcome);
+    throw error;
+  }
 };
