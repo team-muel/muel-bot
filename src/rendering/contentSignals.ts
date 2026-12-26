@@ -63,7 +63,6 @@ const POINT_RE = new RegExp(named(DATE + WEEKDAY + TIME, 'a'), 'gu');
 const DAY_ONLY_END_RE = new RegExp(String.raw`^\s*(?<D>\d{1,2})\s*[일日]` + WEEKDAY + TIME, 'u');
 // A clock-looking tail we could not parse must not become an invented end-of-day.
 const VAGUE_TIME = '오전|오후|午前|午後|새벽|아침|낮|저녁|밤|정오|자정|正午|深夜';
-const VAGUE_TIME_RE = new RegExp(String.raw`^\s*(?:${VAGUE_TIME})`, 'u');
 const UNPARSED_CLOCK_RE = new RegExp(String.raw`^\s*(?:${VAGUE_TIME}|\d|[:：시時분分초秒반半])`, 'u');
 
 const WEEKDAY_INDEX: Record<string, number> = {
@@ -103,6 +102,7 @@ const toMinutes = (period: string | undefined, hour: string | undefined, minute:
   if (hour === undefined) return null;
   let h = Number(hour);
   const m = Number(minute ?? 0);
+  if (h > 24 || m >= 60 || (h === 24 && m !== 0) || (period && (h < 1 || h > 12))) return null;
   if ((period === '오후' || period === '午後') && h < 12) h += 12;
   if ((period === '오전' || period === '午前') && h === 12) h = 0;
   return h <= 24 && m < 60 ? h * 60 + m : null;
@@ -127,7 +127,7 @@ const readPoints = (line: string, now: number): Point[] | null => {
     }
     const minutes = toMinutes(g.Pa, g.ha, g.ma ?? g.m2a);
     // The source gives a time we cannot read; end of day would misstate it.
-    if (minutes === null && (g.ha || VAGUE_TIME_RE.test(line.slice(match.index + match[0].length)))) return null;
+    if ((g.ha !== undefined && minutes === null) || UNPARSED_CLOCK_RE.test(line.slice(match.index + match[0].length))) return null;
     points.push({
       day,
       minutes,
@@ -186,9 +186,7 @@ const readSchedule = (rawLine: string, now: number): ScheduleSignal | null => {
       const end = { ...first.day, day: Number(g.D) };
       if (!validDay(end, g.W)) return null;
       const minutes = toMinutes(g.P, g.h, g.m ?? g.m2);
-      if (g.h !== undefined && (minutes === null || Number(g.h) > 24
-        || (g.P && (Number(g.h) < 1 || Number(g.h) > 12))
-        || (Number(g.h) === 24 && minutes !== 24 * 60))) return null;
+      if (g.h !== undefined && minutes === null) return null;
       const endIndex = first.end + range[0].length + dayEnd[0].length;
       const hours = HOURS_TAIL_RE.exec(line.slice(endIndex));
       if (UNPARSED_CLOCK_RE.test(line.slice(endIndex + (hours?.[0].length ?? 0)))) return null;

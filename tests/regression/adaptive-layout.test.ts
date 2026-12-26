@@ -331,3 +331,19 @@ test('adaptive formatting that expands a valid preview never silently cuts sourc
   const on = composeAll(source, { layoutMode: 'on' });
   assert.deepEqual(on.messages.map((message) => message.layout), ['fixed']);
 });
+
+
+test('full-date endpoints reject incomplete or invalid clocks rather than inventing a countdown', () => {
+  for (const line of [
+    '행사 기간: 12월 26일 ~ 12월 27일 오후 6시반',
+    '행사 기간: 12월 26일 ~ 12월 27일 18:70',
+    '행사 기간: 12월 26일 ~ 12월 27일 18:xx',
+    '행사 기간: 12월 26일 ~ 12월 27일 24:59',
+    '행사 기간: 12월 26일 ~ 12월 27일 오후 18시',
+    '행사 기간: 12월 26일 ~ 12월 27일 18:00:30',
+  ]) assert.deepEqual(extractSchedules(line, NOW), [], line);
+  for (const line of ['행사 기간: 12월 26일 ~ 12월 27일 18:00', '행사 기간: 12월 26일 ~ 12월 27일 오후 6시', '행사 기간: 12월 26일 ~ 27일 오후 6시']) {
+    assert.equal(extractSchedules(line, NOW)[0]?.endAt, kst('2026-12-27T18:00:00'), line);
+  }
+  assert.equal(extractSchedules('행사 기간: 12월 26일 ~ 12월 27일 24:00', NOW)[0]?.endAt, kst('2026-12-28T00:00:00'));
+});
