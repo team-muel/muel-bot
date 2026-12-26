@@ -177,7 +177,7 @@ If the bot must stay free:
 
 ## Scheduled announcement local-day guard
 
-The automatic announcement scheduler now claims by announcement id and local date, not the configured clock time. **Before merging to the auto-deployed branch**, apply `supabase/migrations/20261226232210_announcement_local_day_guard.sql` to the Muel project and verify that `muel_scheduled_runs_announcement_day_uidx` is a valid unique index on `(ref_id, left(occurrence_key, 10)) WHERE kind = 'announcement'`. This allows a legacy time-key worker and a new date-key worker to overlap without both claiming the same day. QOTD and its distinct explicit manual-confirmation keys are excluded. The existing exact-key constraint remains; 23505 followed by an absent exact-key lookup means a different worker already owns the day and no send is attempted.
+The automatic announcement scheduler now claims by announcement id and local date, not the configured clock time. **Before merging to the auto-deployed branch**, apply `supabase/migrations/20261226233129_announcement_local_day_guard.sql` to the Muel project and verify that `muel_scheduled_runs_announcement_day_uidx` is a valid unique index on `(ref_id, left(occurrence_key, 10)) WHERE kind = 'announcement'`. This allows a legacy time-key worker and a new date-key worker to overlap without both claiming the same day. QOTD and its distinct explicit manual-confirmation keys are excluded. The existing exact-key constraint remains; 23505 followed by an absent exact-key lookup means a different worker already owns the day and no send is attempted.
 
 Before applying, run a read-only duplicate check:
 
