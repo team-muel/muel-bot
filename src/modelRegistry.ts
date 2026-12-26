@@ -2,6 +2,8 @@ import { createGoogle } from '@ai-sdk/google';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { config } from './config.js';
 import { withTelemetry, withFallback } from './aiMiddleware.js';
+import { isPrivacyHoldActive } from './privacyHold.js';
+import { groqRequestBudget, makeGroqFetch, withGroqFallback } from './groqRouting.js';
 
 export type MuelModelTask = 'chat' | 'router' | 'extract' | 'summary' | 'heavy' | 'vision';
 export type MuelModelProvider = 'gemini' | 'nvidia' | 'mindlogic' | 'groq';
@@ -40,6 +42,7 @@ let googleProvider: ReturnType<typeof createGoogle> | null = null;
 let nvidiaProvider: ReturnType<typeof createOpenAICompatible> | null = null;
 let mindlogicProvider: ReturnType<typeof createOpenAICompatible> | null = null;
 let groqProvider: ReturnType<typeof createOpenAICompatible> | null = null;
+let groqCountOnlyProvider: ReturnType<typeof createOpenAICompatible> | null = null;
 
 export const normalizeGeminiModelName = (modelName: string): string =>
   modelName.replace(/^models\//, '').trim();
@@ -82,16 +85,20 @@ const getMindlogicProvider = () => {
   return mindlogicProvider;
 };
 
-const getGroqProvider = () => {
+const getGroqProvider = (countOnly = false) => {
   if (!config.groqApiKey) return null;
-  if (!groqProvider) {
-    groqProvider = createOpenAICompatible({
-      name: 'groq',
-      baseURL: 'https://api.groq.com/openai/v1',
-      apiKey: config.groqApiKey,
-    });
-  }
-  return groqProvider;
+  const cached = countOnly ? groqCountOnlyProvider : groqProvider;
+  if (cached) return cached;
+  const client = createOpenAICompatible({
+    name: 'groq',
+    baseURL: 'https://api.groq.com/openai/v1',
+    apiKey: config.groqApiKey,
+    fetch: makeGroqFetch(groqRequestBudget, () => config.groqDailyRequestLimit,
+      () => !countOnly && !isPrivacyHoldActive()),
+  });
+  if (countOnly) groqCountOnlyProvider = client;
+  else groqProvider = client;
+  return client;
 };
 
 export const getModelIdForTask = (task: MuelModelTask): string => {
@@ -199,20 +206,22 @@ export const getMindlogicTextModel = (modelId: string, task: MuelModelTask): Res
   };
 };
 
-// chat 레인 전용: Groq 주력 + Gemini 역방향 폴백 — mindlogic 패턴과 동일.
-// privacy hold 중에는 쓰이지 않는다(getPrivateChatModel 은 폴백이 없다).
+// Groq is a distinct chat lane: only quota/model-unavailability permits Gemini,
+// and only after the privacy hold. No generic payment circuit or second gateway.
 export const getGroqTextModel = (modelId: string, task: MuelModelTask): ResolvedMuelModel | null => {
   const groq = getGroqProvider();
   if (!groq) return null;
   const fullId = `groq:${modelId}`;
-  const primary = withTelemetry(groq(modelId) as any, { provider: 'groq', modelId: fullId, task });
+  const primary = groq(modelId);
   const google = getGoogleProvider();
   const geminiId = normalizeGeminiModelName(getModelIdForTask(task));
-  const reverseFallback = google
-    ? withTelemetry(google(geminiId) as any, { provider: 'gemini', modelId: geminiId, task })
-    : null;
+  // Direct Gemini (not getGeminiTextModel: that has another provider fallback).
+  const production = google ? google(geminiId) : null;
   return {
-    model: withFallback(primary, reverseFallback, { fromModelId: fullId, toModelId: geminiId, task, paymentCooldownMs: config.aiPrimaryPaymentCooldownMs }),
+    model: withGroqFallback(primary, production, {
+      fromModelId: fullId, toModelId: geminiId, task,
+      canFallback: () => !isPrivacyHoldActive() && config.groqFallbackEnabled,
+    }),
     provider: 'groq',
     modelId: fullId,
     task,
@@ -268,7 +277,7 @@ export const getBareTextModel = (provider: MuelModelProvider, modelId: string): 
       const groq = getGroqProvider();
       if (!groq) return null;
       const fullId = `groq:${modelId}`;
-      return { model: withTelemetry(groq(modelId) as any, { provider, modelId: fullId, task: 'healthcheck' }), provider, modelId: fullId };
+      return { model: groq(modelId), provider, modelId: fullId };
     }
   }
 };
@@ -294,7 +303,7 @@ export const getPrivateChatModel = (): ResolvedMuelModel | null => {
     return client ? { model: client(id), provider: 'mindlogic', modelId: 'mindlogic:' + id, task: 'chat' } : null;
   }
   if (config.chatProvider === 'groq') {
-    const client = getGroqProvider();
+    const client = getGroqProvider(true);
     const id = config.groqChatModel;
     return client ? { model: client(id), provider: 'groq', modelId: 'groq:' + id, task: 'chat' } : null;
   }
@@ -317,7 +326,7 @@ export const getLaneModel = (task: MuelModelTask): ResolvedMuelModel | null => {
     return getMindlogicTextModel(config.mindlogicChatModel, task) ?? getGeminiTextModel(task);
   }
   if (task === 'chat' && config.chatProvider === 'groq') {
-    return getGroqTextModel(config.groqChatModel, task) ?? getGeminiTextModel(task);
+    return getGroqTextModel(config.groqChatModel, task);
   }
   return getGeminiTextModel(task);
 };
