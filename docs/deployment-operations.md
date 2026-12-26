@@ -43,15 +43,15 @@ For production-grade operation, use an always-on Render instance type.
 - Readiness check: `/ready`
 - Auto deploy: commit-triggered deploys from the linked Git branch
 
-### Switching chat replies to Groq
+### Switching the chat provider
 
-`render.yaml` keeps `MUEL_CHAT_PROVIDER=mindlogic`, so merging code never changes who receives user text. The operator switches it in the Render dashboard, in this order:
+Chat replies have used Groq since 2026-12-26, and `render.yaml` matches. `MUEL_CHAT_PROVIDER` decides who receives user text, so the operator changes it in the Render dashboard first. The switch to Groq was done in this order:
 
 1. Set `GROQ_API_KEY` and deploy. In `muel_ai_events` (`source='healthcheck'`), check that `groq:<GROQ_CHAT_MODEL>` succeeded.
 2. In one change, set `MUEL_CHAT_PROVIDER=groq` and, while MindLogic is unusable, remove `MINDLOGIC_API_KEY`. Without that key the MindLogic probes stop and the other lanes no longer fall back to it before NVIDIA.
 3. Update `MUEL_CHAT_PROVIDER` in `render.yaml` to match, so a later Blueprint sync does not undo the switch.
 
-To undo it, set `MUEL_CHAT_PROVIDER` back to a provider that works.
+To change it again, pick a provider that works and update both places.
 
 Required environment variables:
 
