@@ -109,6 +109,9 @@ export const config = {
   // key alone sends no user text there; it only adds the boot healthcheck probe.
   groqApiKey: optionalEnv('GROQ_API_KEY'),
   groqChatModel: optionalEnv('GROQ_CHAT_MODEL') ?? 'qwen/qwen3.8-27b',
+  groqDailyRequestLimit: positiveIntegerEnv('GROQ_DAILY_REQUEST_LIMIT', 100),
+  // The fallback kill switch fails closed on an unrecognized nonempty value.
+  groqFallbackEnabled: !optionalEnv('GROQ_FALLBACK_ENABLED') || booleanEnv('GROQ_FALLBACK_ENABLED', false),
   // 부팅 시 프로바이더 도달성 프로브(muel_ai_events source='healthcheck'). 비용 무시 가능.
   enableProviderHealthcheck: booleanEnv('ENABLE_PROVIDER_HEALTHCHECK', true),
   // 후보 모델 실측용 추가 프로브: "provider:modelId" 콤마 목록 (예: "mindlogic:gpt-5.6-terra,nvidia:z-ai/glm-5.2").
