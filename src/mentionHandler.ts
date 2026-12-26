@@ -430,7 +430,7 @@ export const handleMuelMention = async (
         const hasPermission = message.member?.permissions.has(PermissionFlagsBits.ManageChannels) ?? false;
         if (!hasPermission) {
           const sent = await message.reply({
-            content: '그 작업은 채널 관리 권한이 있어야 해. 권한이 있는 사람이 `/허브 활성화` 또는 `/허브 비활성화`로 처리할 수 있어.',
+            content: '그 작업은 채널 관리 권한이 있어야 해. 권한이 있는 사람이 `/허브`에서 처리할 수 있어.',
             allowedMentions: { parse: [], repliedUser: false },
           });
           void logMuelAgentAction(supabase, {

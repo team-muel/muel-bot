@@ -1,4 +1,5 @@
 import type { Client } from 'discord.js';
+import { commandCard, commandCardJson } from './commandReply.js';
 import { ChannelType } from 'discord.js';
 import { getSupabaseClient } from './supabase.js';
 import { processMemoryJob } from './memoryWorker.js';
@@ -131,9 +132,7 @@ const patchOriginalInteractionResponse = async (
   }
 };
 
-const buildSubscribeResponse = (title: string, text: string) => ({
-  content: `**${title}**\n${text}`.slice(0, 1900),
-});
+const buildSubscribeResponse = (title: string, text: string) => commandCardJson(commandCard(title, text));
 
 const resolveWorkerChannelTarget = async (channelId: string | null | undefined) => {
   if (!channelId || !workerClient) return null;
@@ -171,7 +170,7 @@ const handleSubscribeInteraction = async (payload: SubscribeInteractionPayload) 
       );
       const suffix = rows.length > 20 ? `\n...(${rows.length - 20}개 더 있음)` : '';
       const text = rows.length === 0
-        ? '등록된 YouTube 구독이 없어.'
+        ? '아직 받아보는 소식이 없어.'
         : [...lines, suffix].filter(Boolean).join('\n');
       await patchOriginalInteractionResponse(payload.applicationId, payload.token, buildSubscribeResponse('구독 목록', text));
       return;
@@ -207,7 +206,7 @@ const handleSubscribeInteraction = async (payload: SubscribeInteractionPayload) 
         payload.applicationId,
         payload.token,
         buildSubscribeResponse(
-          '구독 등록',
+          '구독 추가',
           `${result.created ? '등록했어' : '이미 있어'}: [${toKindLabel(payload.kind)}] ${formatYouTubeTarget(result.row)} -> ${formatDiscordTarget({ id: channel.id, name: 'name' in channel && typeof channel.name === 'string' ? channel.name : null, type: channel.type })}`,
         )
       );
@@ -225,9 +224,9 @@ const handleSubscribeInteraction = async (payload: SubscribeInteractionPayload) 
       payload.applicationId,
       payload.token,
       buildSubscribeResponse(
-        '구독 제거',
+        '구독 삭제',
         result.deleted
-          ? `제거했어: [${toKindLabel(payload.kind)}] ${formatYouTubeTarget(result.channelId)} -> ${formatDiscordTarget({ id: channel.id, name: 'name' in channel && typeof channel.name === 'string' ? channel.name : null, type: channel.type })}`
+          ? `삭제했어: [${toKindLabel(payload.kind)}] ${formatYouTubeTarget(result.channelId)} -> ${formatDiscordTarget({ id: channel.id, name: 'name' in channel && typeof channel.name === 'string' ? channel.name : null, type: channel.type })}`
           : `지울 구독이 없어: [${toKindLabel(payload.kind)}] ${formatYouTubeTarget(result.channelId)} -> ${formatDiscordTarget({ id: channel.id, name: 'name' in channel && typeof channel.name === 'string' ? channel.name : null, type: channel.type })}`,
       )
     );

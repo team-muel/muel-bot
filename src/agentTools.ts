@@ -276,7 +276,7 @@ export const buildAgentTools = (ctx: AgentToolContext) => {
           }).catch(() => false);
           return active
             ? '현재 채널은 Muel Hub가 켜져 있어. 일반 메시지에도 조건이 맞으면 응답할 수 있어.'
-            : '현재 채널은 Muel Hub가 꺼져 있어. 켜려면 채널 관리 권한자가 확인 버튼 또는 /허브 활성화를 사용해야 해.';
+            : '현재 채널은 Muel Hub가 꺼져 있어. 켜려면 채널 관리 권한자가 확인 버튼 또는 /허브 동작:켜기를 사용해야 해.';
         }
 
         const channels = await listHubChannels(ctx.supabase, { guildId: ctx.currentGuildId }).catch(() => null);
