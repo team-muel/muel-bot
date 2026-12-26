@@ -62,7 +62,9 @@ const POINT_RE = new RegExp(named(DATE + WEEKDAY + TIME, 'a'), 'gu');
 // "11월 6일(금) ~ 8일(일)": the end day borrows the start month.
 const DAY_ONLY_END_RE = new RegExp(String.raw`^\s*(?<D>\d{1,2})\s*[일日]` + WEEKDAY + TIME, 'u');
 // A clock-looking tail we could not parse must not become an invented end-of-day.
-const UNPARSED_CLOCK_RE = /^\s*(?:오전|오후|午前|午後|\d|[:：시時분分초秒반半])/u;
+const VAGUE_TIME = '오전|오후|午前|午後|새벽|아침|낮|저녁|밤|정오|자정|正午|深夜';
+const VAGUE_TIME_RE = new RegExp(String.raw`^\s*(?:${VAGUE_TIME})`, 'u');
+const UNPARSED_CLOCK_RE = new RegExp(String.raw`^\s*(?:${VAGUE_TIME}|\d|[:：시時분分초秒반半])`, 'u');
 
 const WEEKDAY_INDEX: Record<string, number> = {
   일: 0, 월: 1, 화: 2, 수: 3, 목: 4, 금: 5, 토: 6,
@@ -123,9 +125,12 @@ const readPoints = (line: string, now: number): Point[] | null => {
       if (slashOnly && !g.Wa) continue;
       return null;
     }
+    const minutes = toMinutes(g.Pa, g.ha, g.ma ?? g.m2a);
+    // The source gives a time we cannot read; end of day would misstate it.
+    if (minutes === null && (g.ha || VAGUE_TIME_RE.test(line.slice(match.index + match[0].length)))) return null;
     points.push({
       day,
-      minutes: toMinutes(g.Pa, g.ha, g.ma ?? g.m2a),
+      minutes,
       index: match.index,
       end: match.index + match[0].length,
     });

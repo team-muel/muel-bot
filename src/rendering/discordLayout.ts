@@ -27,6 +27,13 @@ import { formatPublishedAtForFooter } from './discordRenderer.js';
 /** Discord allows 4,000 characters over all text in one message. */
 export const V2_MESSAGE_TEXT_LIMIT = 4_000;
 
+/** A block's text, or a throw when showing it would drop part of it. */
+const wholeText = (what: string, value: string, max?: number): ReturnType<typeof textDisplay> => {
+  const text = textDisplay(value, max);
+  if (value.trim() && text?.data.content !== value.trim()) throw new Error(`${what} would be cut`);
+  return text;
+};
+
 const addBlock = (container: ContainerBuilder, block: LayoutBlock, plan: LayoutPlan): void => {
   switch (block.kind) {
     case 'heading': {
@@ -36,20 +43,19 @@ const addBlock = (container: ContainerBuilder, block: LayoutBlock, plan: LayoutP
       return;
     }
     case 'schedule':
-      addText(container, textDisplay(block.lines.join('\n')));
+      addText(container, wholeText('Adaptive schedule', block.lines.join('\n')));
       return;
     case 'body': {
       // Formatting can expand a preview after the initial body split (e.g.
       // every hashtag line gets a prefix). Never count a truncated plan as
       // usable or lose its source text in adaptive mode.
-      const text = textDisplay(block.text, DISCORD_SAFE.communityBodyNoImage);
-      if (block.text.trim() && text?.data.content !== block.text.trim()) throw new Error('Adaptive body would be cut');
+      const text = wholeText('Adaptive body', block.text, DISCORD_SAFE.communityBodyNoImage);
       addSeparator(container);
       addText(container, text);
       return;
     }
     case 'highlights':
-      addText(container, textDisplay(`### 주요 내용\n${block.items.map((item) => `- ${item}`).join('\n')}`));
+      addText(container, wholeText('Adaptive highlights', `### 주요 내용\n${block.items.map((item) => `- ${item}`).join('\n')}`, V2_MESSAGE_TEXT_LIMIT));
       return;
     case 'images':
       if (block.lead) {

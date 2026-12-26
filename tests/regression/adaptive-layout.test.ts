@@ -60,6 +60,9 @@ test('opening hours after a range are not the end time', () => {
 
 test('drops dates it cannot trust', () => {
   for (const line of [
+    '행사 기간: 12월 26일 ~ 27일 저녁 6시', // a time we do not read
+    '행사 기간: 12/26 ~ 12/27 저녁 6시',
+    '사용 기한: 12/27 자정까지',
     '일정: 12/25(월) 19:00', // the 25th is a Friday
     '일정: 13/45 19:00',
     '일정: 12/25 7:00 PST',
