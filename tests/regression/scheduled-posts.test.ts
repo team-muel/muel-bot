@@ -616,6 +616,30 @@ test('a prior date-and-time ledger claim closes the local day for new workers', 
   assert.deepEqual(filters, [['kind', 'announcement'], ['ref_id', '5'], ['occurrence_key', '2026-12-21T%']]);
 });
 
+test('both daily and legacy workers safely skip a local-day unique-index collision', async () => {
+  // Simulate the other worker claiming after the new worker's legacy check.
+  // Postgres rejects the different occurrence key with 23505; the subsequent
+  // exact-key lookup finds no row. Never attempt reclaim or send.
+  for (const occurrenceKey of ['2026-12-21', '2026-12-21T16:00']) {
+    const inserts: unknown[] = [];
+    const lookups: unknown[] = [];
+    const query = {
+      insert: (row: unknown) => { inserts.push(row); return query; },
+      select: () => query,
+      eq: (name: string, value: string) => { lookups.push([name, value]); return query; },
+      like: () => query,
+      limit: async () => ({ data: [], error: null }),
+      single: async () => ({ error: { code: '23505' }, data: null }),
+      maybeSingle: async () => ({ data: null, error: null }),
+      update: () => { throw new Error('no exact released claim to reclaim'); },
+    };
+    const store = createSupabaseScheduledPostStore({ from: () => query } as any);
+    assert.equal(await store.claimRun({ kind: 'announcement', refId: '5', occurrenceKey, guildId: GUILD, channelId: CHANNEL, questionId: null }), null);
+    assert.equal(inserts.length, 1);
+    assert.deepEqual(lookups.at(-1), ['occurrence_key', occurrenceKey]);
+  }
+});
+
 test('an announcement made after its time waits for the next one', async () => {
   const now = at('2026-12-21T07:10:00Z');
   const made = async (created_at: string) => {

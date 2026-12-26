@@ -173,3 +173,20 @@ If the bot must stay free:
   Functions.
 - Keep Gateway-only features, such as message listeners and long-lived monitors,
   on an always-on host.
+
+
+## Scheduled announcement local-day guard
+
+The automatic announcement scheduler now claims by announcement id and local date, not the configured clock time. **Before merging to the auto-deployed branch**, apply `supabase/migrations/20261226232210_announcement_local_day_guard.sql` to the Muel project and verify that `muel_scheduled_runs_announcement_day_uidx` is a valid unique index on `(ref_id, left(occurrence_key, 10)) WHERE kind = 'announcement'`. This allows a legacy time-key worker and a new date-key worker to overlap without both claiming the same day. QOTD and its distinct explicit manual-confirmation keys are excluded. The existing exact-key constraint remains; 23505 followed by an absent exact-key lookup means a different worker already owns the day and no send is attempted.
+
+Before applying, run a read-only duplicate check:
+
+```sql
+select count(*) from (
+  select ref_id, left(occurrence_key, 10)
+  from public.muel_scheduled_runs where kind = 'announcement'
+  group by 1, 2 having count(*) > 1
+) duplicates;
+```
+
+Stop if the count is nonzero or the index already exists with a different definition. The migration uses a bounded lock wait and creates no rows; on duplicates/lock failure, stop without deployment and never rewrite/delete historical ledger rows. Verify after applying by reading `pg_index.indisvalid`, `pg_index.indisunique` and `pg_get_indexdef` for this exact index. A legacy released/pending/failed time-key row conservatively closes that local day to new workers. No new permissions or data are required. Retain the index if rolling back the app: the old scheduler's exact-key lookup also skips a different-key uniqueness collision. Only remove the index through a separately reviewed rollback migration after confirming all date-key writers are inactive; removing it restores the same-day duplicate risk. Do not run live Discord test deliveries as a schema check.
