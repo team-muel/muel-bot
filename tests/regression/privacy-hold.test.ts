@@ -92,11 +92,12 @@ test('limited prompts do not reach a second provider or a database, even on erro
   const { config } = await import('../../src/config.js');
   const { generateMuelReply } = await import('../../src/muelAgent.js');
   const { privateChatConfigured } = await import('../../src/modelRegistry.js');
-  const saved = { chatProvider: config.chatProvider, googleGenerativeAiApiKey: config.googleGenerativeAiApiKey, mindlogicApiKey: config.mindlogicApiKey, groqApiKey: config.groqApiKey };
+  const saved = { chatProvider: config.chatProvider, googleGenerativeAiApiKey: config.googleGenerativeAiApiKey, mindlogicApiKey: config.mindlogicApiKey, groqApiKey: config.groqApiKey, groqDailyRequestLimit: config.groqDailyRequestLimit, groqFallbackEnabled: config.groqFallbackEnabled };
   t.after(() => { Object.assign(config, saved); });
   t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
   let success = false;
+  let failureStatus = 503;
   const calls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
     calls.push(new URL(input instanceof Request ? input.url : String(input)).hostname);
@@ -105,7 +106,7 @@ test('limited prompts do not reach a second provider or a database, even on erro
       choices: [{ index: 0, message: { role: 'assistant', content: '반가워요.' }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 },
     });
-    return Response.json({ error: { message: 'synthetic failure', code: 503, status: 'UNAVAILABLE' } }, { status: 503 });
+    return Response.json({ error: { message: 'synthetic failure', code: failureStatus, status: 'UNAVAILABLE' } }, { status: failureStatus });
   });
   Object.assign(config, { googleGenerativeAiApiKey: 'fixture', mindlogicApiKey: 'fixture', groqApiKey: 'fixture' });
   const run = () => generateMuelReply({ mode: 'text-only', userText: '간단한 봄맞이 인사말을 짧은 문장 세 개로 제안해 줘.' });
@@ -117,6 +118,15 @@ test('limited prompts do not reach a second provider or a database, even on erro
     await assert.rejects(run, /LLM All Failed/);
     assert.deepEqual(calls, [hosts[provider]]);
   }
+  // Both an actual 429 and the local budget threshold keep the privacy route
+  // single-provider; the hold is count-only, so no local bypass to Gemini.
+  Object.assign(config, { chatProvider: 'groq', groqDailyRequestLimit: 1, groqFallbackEnabled: true });
+  failureStatus = 429;
+  calls.length = 0;
+  await assert.rejects(run, /LLM All Failed/);
+  await assert.rejects(run, /LLM All Failed/);
+  assert.deepEqual(calls, ['api.groq.com', 'api.groq.com']);
+  failureStatus = 503;
   calls.length = 0;
   Object.assign(config, { chatProvider: 'mindlogic', mindlogicApiKey: null });
   assert.equal(privateChatConfigured(), false);
