@@ -42,7 +42,7 @@ services:
       - key: MINDLOGIC_API_KEY
         sync: false
       - key: MUEL_CHAT_PROVIDER
-        value: mindlogic
+        value: groq
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_CHAT_MODEL
