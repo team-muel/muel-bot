@@ -25,6 +25,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { config } from './config.js';
 import { getBareTextModel, getGenerationProviderOptions, type MuelModelProvider } from './modelRegistry.js';
 import { classifyAiError, logMuelBackgroundAiEvent } from './muelAiEvents.js';
+import { describeGroqFailure, groqFallbackReason } from './groqRouting.js';
 import { isSupabaseDataApiRestricted } from './serviceRestriction.js';
 
 type Probe = { provider: MuelModelProvider; modelId: string; note: string };
@@ -108,7 +109,10 @@ export const runProviderHealthcheck = async (supabase: SupabaseClient | null): P
         });
       }
     } catch (err) {
-      const { errorClass, errorMessage } = classifyAiError(err);
+      // Groq provider error bodies are not recorded or echoed.
+      const { errorClass, errorMessage } = probe.provider === 'groq'
+        ? { errorClass: groqFallbackReason(err) ?? 'provider-error', errorMessage: describeGroqFailure(err) }
+        : classifyAiError(err);
       console.warn('[provider-healthcheck] FAILED', { provider: probe.provider, model: bare.modelId, errorClass, errorMessage });
       if (supabase) {
         await logMuelBackgroundAiEvent(supabase, {

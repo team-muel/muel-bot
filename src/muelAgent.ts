@@ -1,5 +1,6 @@
 import { generateText, isStepCount } from 'ai';
 import { config } from './config.js';
+import { describeGroqFailure } from './groqRouting.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { UserHistorySummary, UIMessage } from './muelConversationStore.js';
 import { saveAssistantMessage } from './muelConversationStore.js';
@@ -335,9 +336,9 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     // heavy/vision 턴이 안 보여 경로 검증이 불가능하다.
     lane: MuelModelTask = CHAT_MODEL_TASK,
   ): Promise<MuelAgentResult> => {
-    const { text, usage } = await generateText({
+    const { text, usage, providerMetadata } = await generateText({
       model: aiModel,
-      maxRetries: privacyLimited ? 0 : 1,
+      maxRetries: privacyLimited || provider === 'groq' ? 0 : 1,
       instructions: system,
       messages,
       tools: modelTools,
@@ -376,13 +377,17 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     // final step here), so persisted telemetry now reflects the whole turn.
     const tokens = normalizeUsage(usage as GenerateTextUsage | undefined);
 
+    const groqFallbackModel = provider === 'groq' && providerMetadata?.muel?.fallback_used === true
+      && typeof providerMetadata.muel.fallback_to === 'string' ? providerMetadata.muel.fallback_to : null;
+    const actualProvider = groqFallbackModel ? 'gemini' : provider;
+    const actualModel = groqFallbackModel ?? modelName;
     if (databaseAvailable && supabase) {
-      await saveGeneratedReply(supabase, chatId, finalText, provider, modelName);
+      await saveGeneratedReply(supabase, chatId, finalText, actualProvider, actualModel);
     }
     return {
       text: finalText,
-      model: modelName,
-      provider,
+      model: actualModel,
+      provider: actualProvider,
       metadata: {
         taskType: 'chat',
         modelLane: lane,
@@ -403,6 +408,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     : lightweightTurn
       ? CHAT_MODEL_TASK
       : 'heavy';
+  const groqChatLane = chatLane === 'chat' && config.chatProvider === 'groq';
   const primary = privacyLimited ? getPrivateChatModel() : getLaneModel(chatLane);
   if (primary) {
     try {
@@ -422,7 +428,8 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
         chatLane,
       );
     } catch (error) {
-      const reason = privacyLimited ? 'provider request failed' : describeError(error);
+      const reason = privacyLimited ? 'provider request failed'
+        : groqChatLane ? describeGroqFailure(error) : describeError(error);
       providerFailures.push(`${primary.provider}:${primary.modelId}:${reason}`);
       console.warn(
         '[muel-agent] primary lane failed:',
@@ -436,7 +443,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
   }
 
   // 2. Cross-provider fallback: MindLogic gateway first, then NVIDIA NIM.
-  if (!privacyLimited && (config.mindlogicApiKey || config.nvidiaApiKey)) {
+  if (!privacyLimited && !groqChatLane && (config.mindlogicApiKey || config.nvidiaApiKey)) {
     const fallback = getFallbackTextModel(CHAT_MODEL_TASK);
     if (fallback) {
       try {
@@ -453,7 +460,8 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
       }
     }
   } else {
-    providerFailures.push(privacyLimited ? 'fallback:privacy-disabled' : 'fallback:not-configured');
+    providerFailures.push(privacyLimited ? 'fallback:privacy-disabled'
+      : groqChatLane ? 'fallback:groq-policy' : 'fallback:not-configured');
   }
 
   console.error('[muel-agent] all providers failed', {
@@ -462,7 +470,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     providers: providerFailures,
   });
 
-  if (localFallback) {
+  if (localFallback && (privacyLimited || !groqChatLane)) {
     return {
       text: localFallback,
       model: 'local-fallback',
