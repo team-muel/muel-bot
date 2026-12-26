@@ -1,3 +1,4 @@
+import { commandCard, respondCard } from './commandReply.js';
 import { Client, Events, GatewayIntentBits, MessageFlags } from 'discord.js';
 import { config } from './config.js';
 import { registerTrackedGomdoriCommands } from './gomdoriCommandRegistry.js';
@@ -48,7 +49,7 @@ export const registerGomdoriClientRuntime = (
       if (!interaction.isChatInputCommand()) return;
 
       if (interaction.commandName === 'ping') {
-        await interaction.reply({ content: 'pong 🐻', flags: [MessageFlags.Ephemeral] });
+        await respondCard(interaction, commandCard('연결 확인', '응, 여기 있어.'));
         return;
       }
       if (interaction.commandName === CODEX_COMMAND_NAME) {
