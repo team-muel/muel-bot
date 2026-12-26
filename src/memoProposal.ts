@@ -21,6 +21,7 @@ import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getPrimaryTextModel } from './modelRegistry.js';
 import { logMuelBackgroundAiEvent } from './muelAiEvents.js';
+import { commandCard, doneCard, failCard, respondCard } from './commandReply.js';
 import { getSupabaseClient } from './supabase.js';
 import { insertWeaveNode } from './weaveNodes.js';
 import { looksLikeDurableMemoryCandidate } from './capabilities.js';
@@ -149,14 +150,14 @@ export const buildMemoProposalCard = (proposalContent: string) => {
  */
 export const handleMemoProposalButton = async (interaction: ButtonInteraction): Promise<void> => {
   if (isPrivacyHoldActive()) {
-    await interaction.reply({ content: '이전 자동 메모 카드는 개인정보 보호 검토로 만료됐어. 본인의 메모는 /메모에서 직접 작성해.', flags: MessageFlags.Ephemeral });
+    await respondCard(interaction, failCard('메모', '이전 자동 메모 카드는 개인정보 보호 검토로 만료됐어. 본인의 메모는 /메모에서 직접 작성해.'));
     return;
   }
   const me = interaction.user.id;
   const cid = interaction.customId;
 
   if (cid === BTN_DENY) {
-    await interaction.update({ content: '응, 잊을게.', embeds: [], components: [] });
+    await interaction.update(commandCard('저장하지 않았어', '응, 잊을게.'));
     return;
   }
   if (cid !== BTN_TEACH) return;
@@ -165,7 +166,7 @@ export const handleMemoProposalButton = async (interaction: ButtonInteraction): 
   const match = desc.match(/^\*"([\s\S]+)"\*$/);
   const content = match?.[1]?.trim() ?? null;
   if (!content) {
-    await interaction.update({ content: '내용을 못 찾았어. 다시 해줘.', embeds: [], components: [] });
+    await interaction.update(failCard('메모', '내용을 못 찾았어. 다시 해 줘.'));
     return;
   }
 
@@ -177,11 +178,7 @@ export const handleMemoProposalButton = async (interaction: ButtonInteraction): 
     .single();
   if (error) {
     console.warn('[propose-memo] insert failed', error);
-    await interaction.update({
-      content: `못 기억했어: ${error.message}. 잠깐 뒤 다시 해줘.`,
-      embeds: [],
-      components: [],
-    });
+    await interaction.update(failCard('메모를 추가하지 못했어', `${error.message}. 잠깐 뒤 다시 해 줘.`));
     return;
   }
   // ADR-002: 직접 메모 weave 노드 (PR #75 의 enrichMemoMetadata 는 /메모 add 경로에만 — 후속 PR 에서 공통화).
@@ -191,9 +188,5 @@ export const handleMemoProposalButton = async (interaction: ButtonInteraction): 
     body: content,
     sourceRef: { muel_user_memos_id: inserted?.id ?? null, source: 'propose_memo' },
   });
-  await interaction.update({
-    content: `기억해뒀어: *"${content}"*`,
-    embeds: [],
-    components: [],
-  });
+  await interaction.update(doneCard('메모를 추가했어', content));
 };

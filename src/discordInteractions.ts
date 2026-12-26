@@ -1,5 +1,6 @@
 import { commandHelp } from './commandHelp.js';
-import { privacyNotice } from './privacyHold.js';
+import { privacyCard } from './privacyCard.js';
+import { commandCard, commandCardJson, failCard, type CommandCardPayload } from './commandReply.js';
 import { createPublicKey, verify } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from './config.js';
@@ -59,6 +60,8 @@ const getStringOption = (interaction: any, optionName: string): string | null =>
   return typeof match?.value === 'string' ? match.value.trim() : null;
 };
 
+const httpCard = (card: CommandCardPayload) => ({ ...commandCardJson(card), flags: EPHEMERAL_FLAG });
+
 export const handleDiscordInteractions = async (request: IncomingMessage, response: ServerResponse) => {
   if (!config.enableHttpInteractions) {
     json(response, 404, { error: 'http_interactions_disabled' });
@@ -93,25 +96,25 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
   if (interaction.type !== INTERACTION_APPLICATION_COMMAND) {
     json(response, 200, {
       type: 4,
-      data: { content: '아직 처리하지 않는 interaction 타입이야.', flags: EPHEMERAL_FLAG },
+      data: httpCard(failCard('아직 못 쓰는 기능이야', '`/도움말`을 확인해 줘.')),
     });
     return;
   }
 
   const commandName = interaction.data?.name;
   if (commandName === 'ping') {
-    json(response, 200, { type: 4, data: { content: 'pong', flags: EPHEMERAL_FLAG } });
+    json(response, 200, { type: 4, data: httpCard(commandCard('연결 확인', '응, 여기 있어.')) });
     return;
   }
 
   if (commandName === '개인정보') {
     const owned = Boolean(config.ownedGuildId && config.ownedGuildId === interaction.guild_id);
-    json(response, 200, { type: 4, data: { content: privacyNotice(owned), flags: EPHEMERAL_FLAG } });
+    json(response, 200, { type: 4, data: httpCard(privacyCard(owned)) });
     return;
   }
 
   if (commandName === '도움말') {
-    json(response, 200, { type: 4, data: { content: commandHelp(config.hubUrl, true), flags: EPHEMERAL_FLAG } });
+    json(response, 200, { type: 4, data: httpCard(commandCard('Muel 사용법', commandHelp(config.hubUrl, true))) });
     return;
   }
 
@@ -130,7 +133,7 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
     // 예외 상황을 위한 fallback 만 남겨둔다.
     json(response, 200, {
       type: 4,
-      data: { content: `🐻 Gomdori — 마피아 게임\n\n${config.hubUrl}/game`, flags: EPHEMERAL_FLAG },
+      data: httpCard(commandCard('Gomdori 마피아 게임', `${config.hubUrl}/game`)),
     });
     return;
   }
@@ -141,7 +144,7 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
     // 않으며, entry point 등록 실패·구버전 클라이언트용 fallback 만 남긴다.
     json(response, 200, {
       type: 4,
-      data: { content: `Muel 활동\n\n${config.hubUrl}`, flags: EPHEMERAL_FLAG },
+      data: httpCard(commandCard('Muel', config.hubUrl)),
     });
     return;
   }
@@ -176,19 +179,19 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
     return;
   }
 
-  if (['메모', '허브', '오늘의질문', '질문제안', '반복공지'].includes(commandName)) {
+  if (['메모', '허브', '롤링페이퍼', '환영', '오늘의질문', '반복공지'].includes(commandName)) {
     // 메모/허브는 게이트웨이(InteractionCreate)에서 처리한다. HTTP 상호작용
     // 모드(enableHttpInteractions=true)에서는 아직 미구현이므로, 혼동을 주는
     // 일반 fallback 대신 명시적으로 안내한다.
     json(response, 200, {
       type: 4,
-      data: { content: `\`/${commandName}\` 는 게이트웨이 모드에서 동작해. (HTTP 상호작용 모드는 아직 미지원)`, flags: EPHEMERAL_FLAG },
+      data: httpCard(failCard(`/${commandName}`, '지금 연결 방식에서는 쓸 수 없어. (HTTP 상호작용 모드 미지원)')),
     });
     return;
   }
 
   json(response, 200, {
     type: 4,
-    data: { content: '지금 사용할 수 있는 명령어는 /도움말, /개인정보, /구독, /ping 이야.', flags: EPHEMERAL_FLAG },
+    data: httpCard(failCard('지금은 없는 명령어야', '`/도움말`, `/개인정보`, `/구독`, `/ping`을 쓸 수 있어.')),
   });
 };

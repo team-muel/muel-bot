@@ -11,7 +11,7 @@
  *      awaited router before LLM, per-channel confidence threshold lookup,
  *      audit row with aiEventId.
  *   5. conciergeHandler.handleHubSlashInteraction: ManageChannels permission
- *      check before activate/deactivate; /허브 목록 subcommand wired.
+ *      check before activate/deactivate; /허브 보기 lists the active channels.
  *   6. The slash command name registered is HUB_COMMAND_NAME (not /물어봐).
  *
  * Run: npx tsx tests/regression/mention-llm-callsite.test.ts
@@ -138,8 +138,8 @@ assert(
     concierge.indexOf('PermissionFlagsBits.ManageChannels') < concierge.indexOf('activateHubChannel('),
 );
 assert(
-  'conciergeHandler has /허브 목록 subcommand wired',
-  /HUB_SUB_LIST/.test(concierge) && /listHubChannels\(/.test(concierge),
+  '/허브 보기 lists the active hub channels',
+  /HUB_SUB_STATUS/.test(concierge) && /listHubChannels\(/.test(concierge),
 );
 
 const index = readFileSync(join(SRC, 'index.ts'), 'utf8');

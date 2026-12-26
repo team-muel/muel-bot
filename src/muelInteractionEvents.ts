@@ -1,6 +1,7 @@
 import { commandHelp } from './commandHelp.js';
-import { privacyNotice } from './privacyHold.js';
+import { privacyCard } from './privacyCard.js';
 import { Client, Events, MessageFlags } from 'discord.js';
+import { commandCard, failCard, respondCard } from './commandReply.js';
 import { getSupabaseClient } from './supabase.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
 import {
@@ -36,17 +37,17 @@ import { handleMemoProposalButton, isMemoProposalButton } from './memoProposal.j
 import { WELCOME_COMMAND_NAME, handleWelcomeCommand } from './welcomeHandler.js';
 import {
   QOTD_COMMAND_NAME,
-  QOTD_SUGGEST_COMMAND_NAME,
   handleQotdButton,
   handleQotdCommand,
-  handleQotdSuggestCommand,
-  isQotdButton,
+  handleQotdForm,
+  isQotdControl,
 } from './qotdHandler.js';
 import {
   ANNOUNCEMENT_COMMAND_NAME,
   handleAnnouncementCommand,
-  handleAnnouncementModal,
-  isAnnouncementModal,
+  handleAnnouncementControl,
+  handleAnnouncementForm,
+  isAnnouncementControl,
 } from './announcementHandler.js';
 import {
   ARCHIVE_POLICY_COMMAND_NAME,
@@ -78,15 +79,26 @@ export const registerMuelInteractionEvents = (client: Client): void => {
         await handleRollingButton(interaction);
       } else if (isMemoProposalButton(interaction.customId)) {
         await handleMemoProposalButton(interaction);
-      } else if (isQotdButton(interaction.customId)) {
+      } else if (isQotdControl(interaction.customId)) {
         await handleQotdButton(interaction);
+      } else if (isAnnouncementControl(interaction.customId)) {
+        await handleAnnouncementControl(interaction);
       }
       return;
     }
 
     if (interaction.isModalSubmit()) {
-      if (isAnnouncementModal(interaction.customId)) {
-        await handleAnnouncementModal(interaction);
+      if (isAnnouncementControl(interaction.customId)) {
+        await handleAnnouncementForm(interaction);
+      } else if (isQotdControl(interaction.customId)) {
+        await handleQotdForm(interaction);
+      }
+      return;
+    }
+
+    if (interaction.isRoleSelectMenu()) {
+      if (isAnnouncementControl(interaction.customId)) {
+        await handleAnnouncementControl(interaction);
       }
       return;
     }
@@ -96,6 +108,8 @@ export const registerMuelInteractionEvents = (client: Client): void => {
         await handleMemoSelectMenu(interaction);
       } else if (isRollingSelect(interaction.customId)) {
         await handleRollingSelect(interaction);
+      } else if (isAnnouncementControl(interaction.customId)) {
+        await handleAnnouncementControl(interaction);
       }
       return;
     }
@@ -103,12 +117,12 @@ export const registerMuelInteractionEvents = (client: Client): void => {
     if (!interaction.isChatInputCommand()) return;
 
     if (interaction.commandName === '개인정보') {
-      await interaction.reply({ content: privacyNotice(!!config.ownedGuildId && interaction.guildId === config.ownedGuildId), flags: MessageFlags.Ephemeral });
+      await respondCard(interaction, privacyCard(!!config.ownedGuildId && interaction.guildId === config.ownedGuildId));
       return;
     }
 
     if (interaction.commandName === 'ping') {
-      await interaction.reply({ content: '응, 여기 있어.', flags: [MessageFlags.Ephemeral] });
+      await respondCard(interaction, commandCard('연결 확인', '응, 여기 있어.'));
       return;
     }
 
@@ -127,7 +141,7 @@ export const registerMuelInteractionEvents = (client: Client): void => {
           channelId: interaction.channelId,
           error,
         });
-        const fallback = { content: '구독 명령을 처리하지 못했어요. 잠시 뒤 다시 시도해주세요.' };
+        const fallback = failCard('구독', '처리하지 못했어. 잠시 뒤 다시 해 줘.');
         try {
           if (interaction.deferred || interaction.replied) {
             await interaction.editReply(fallback);
@@ -166,10 +180,6 @@ export const registerMuelInteractionEvents = (client: Client): void => {
       await handleQotdCommand(interaction);
       return;
     }
-    if (interaction.commandName === QOTD_SUGGEST_COMMAND_NAME) {
-      await handleQotdSuggestCommand(interaction);
-      return;
-    }
     if (interaction.commandName === ANNOUNCEMENT_COMMAND_NAME) {
       await handleAnnouncementCommand(interaction);
       return;
@@ -179,14 +189,6 @@ export const registerMuelInteractionEvents = (client: Client): void => {
       return;
     }
 
-    await interaction.reply({
-      ...renderDiscordMessage([{
-        type: 'info-card',
-        tone: 'warning',
-        title: '알 수 없는 명령어',
-        body: '/도움말 에서 사용 가능한 명령을 확인해 줘.',
-      }]),
-      flags: [MessageFlags.Ephemeral],
-    });
+    await respondCard(interaction, failCard('지금은 없는 명령어야', '`/도움말`에서 쓸 수 있는 명령어를 확인해 줘.'));
   });
 };

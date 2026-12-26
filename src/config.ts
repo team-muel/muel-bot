@@ -46,6 +46,17 @@ const discordComponentsV2ModeEnv = (
   return fallback;
 };
 
+export type DiscordAdaptiveLayoutMode = 'off' | 'shadow' | 'on';
+
+const discordAdaptiveLayoutModeEnv = (
+  key: string,
+  fallback: DiscordAdaptiveLayoutMode,
+): DiscordAdaptiveLayoutMode => {
+  const value = process.env[key]?.trim().toLowerCase();
+  if (value === 'off' || value === 'shadow' || value === 'on') return value;
+  return fallback;
+};
+
 const youtubeWebSubCallbackUrl = (): string | null => {
   const explicit = optionalEnv('YOUTUBE_WEBSUB_CALLBACK_URL');
   if (explicit) return explicit;
@@ -109,6 +120,9 @@ export const config = {
   // key alone sends no user text there; it only adds the boot healthcheck probe.
   groqApiKey: optionalEnv('GROQ_API_KEY'),
   groqChatModel: optionalEnv('GROQ_CHAT_MODEL') ?? 'qwen/qwen3.8-27b',
+  groqDailyRequestLimit: positiveIntegerEnv('GROQ_DAILY_REQUEST_LIMIT', 100),
+  // The fallback kill switch fails closed on an unrecognized nonempty value.
+  groqFallbackEnabled: !optionalEnv('GROQ_FALLBACK_ENABLED') || booleanEnv('GROQ_FALLBACK_ENABLED', false),
   // 부팅 시 프로바이더 도달성 프로브(muel_ai_events source='healthcheck'). 비용 무시 가능.
   enableProviderHealthcheck: booleanEnv('ENABLE_PROVIDER_HEALTHCHECK', true),
   // 후보 모델 실측용 추가 프로브: "provider:modelId" 콤마 목록 (예: "mindlogic:gpt-5.6-terra,nvidia:z-ai/glm-5.2").
@@ -154,6 +168,14 @@ export const config = {
   // - cards: community cards plus durable rich-card DMs (for example research results)
   // Interaction state machines remain legacy because the V2 message flag is irreversible.
   discordComponentsV2Mode: discordComponentsV2ModeEnv('DISCORD_COMPONENTS_V2', 'cards'),
+  // Content-aware community cards (docs/adaptive-layout.md):
+  // - off: fixed card only
+  // - shadow: send the fixed card, record what the adaptive layout would be
+  // - on: send the adaptive card; the fixed card stays as the fallback
+  discordAdaptiveLayoutMode: discordAdaptiveLayoutModeEnv('DISCORD_ADAPTIVE_LAYOUT', 'shadow'),
+  // Collapsible (component type 24) is new. Keep it off until a real channel
+  // has accepted one; without it long posts continue in a thread as before.
+  discordCollapsibleEnabled: booleanEnv('DISCORD_COLLAPSIBLE', false),
   spamBlockEnabled: booleanEnv('MUEL_SPAM_BLOCK_ENABLED', true),
   spamBlockMinConfidence: Number(process.env.MUEL_SPAM_BLOCK_MIN_CONFIDENCE ?? 0.75),
   // 명시적 호출(mention/DM/reply/!muel) 경로 전용 상향 임계. 사용자가 일부러 부른

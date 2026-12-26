@@ -9,6 +9,7 @@ import { flushPendingResearchDms } from './researchDeliver.js';
 import { getGeminiTextModel, getGoogleSearchTool } from './modelRegistry.js';
 import { sanitizeModelOutput } from './responseSanitizer.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
+import { commandCard, doneCard, failCard, respondCard } from './commandReply.js';
 import { DISCORD_SAFE, truncateForDiscord } from './rendering/discordLimits.js';
 import { isPostgresConstraintError, postgresErrorClass, postgresErrorMessage } from './supabaseErrors.js';
 import { flavorError } from './errorFlavor.js';
@@ -163,7 +164,7 @@ export const handleResearchEnrichButton = async (
 
   const parsed = parseOrigin(interaction.customId);
   if (!parsed) {
-    await interaction.reply({ content: '버튼 데이터가 손상됐어요. 게시물을 다시 받아 시도해주세요.', flags: [MessageFlags.Ephemeral] }).catch(() => {});
+    await respondCard(interaction, failCard('리서치', '버튼 데이터가 손상됐어. 게시물의 버튼을 다시 눌러 줘.')).catch(() => {});
     return;
   }
 
@@ -173,7 +174,7 @@ export const handleResearchEnrichButton = async (
   const originMessageJumpUrl = (interaction.message as Message).url;
   const { topic, topicSource } = await resolveResearchTopic(interaction.message as Message, parsed.originTable, parsed.originId);
   if (!topic) {
-    await interaction.editReply({ content: '이 게시물에서 조사 주제를 뽑지 못했어요.' }).catch(() => {});
+    await interaction.editReply(failCard('리서치', '이 게시물에서 조사 주제를 뽑지 못했어.')).catch(() => {});
     return;
   }
 
@@ -270,7 +271,7 @@ export const handleResearchEnrichButton = async (
     const content = deepAvailable
       ? '지금 빠른 요약을 만들지 못했어. 더 깊게 조사해볼까?'
       : '지금 빠른 요약을 만들지 못했어. 잠시 뒤 다시 시도해줘.';
-    await interaction.editReply({ content, components }).catch(() => {});
+    await interaction.editReply(failCard('리서치', content, { components })).catch(() => {});
   }
 };
 
@@ -284,14 +285,14 @@ export const handleResearchDeepButton = async (
 
   const rowId = interaction.customId.slice(DEEP_PREFIX.length).trim();
   if (!rowId) {
-    await interaction.reply({ content: '버튼 데이터가 손상됐어요.', flags: [MessageFlags.Ephemeral] }).catch(() => {});
+    await respondCard(interaction, failCard('리서치', '버튼 데이터가 손상됐어.')).catch(() => {});
     return;
   }
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => {});
 
   if (!config.aiqEnabled || !config.aiqServerUrl) {
-    await interaction.editReply({ content: '딥리서치 백엔드가 지금은 꺼져 있어. 위 요약으로 갈음해줘.' }).catch(() => {});
+    await interaction.editReply(failCard('딥리서치', '딥리서치 백엔드가 지금은 꺼져 있어. 위 요약으로 갈음해줘.')).catch(() => {});
     return;
   }
 
@@ -303,16 +304,16 @@ export const handleResearchDeepButton = async (
     .maybeSingle();
 
   if (rowErr || !row) {
-    await interaction.editReply({ content: '이 조사 항목을 찾지 못했어. 게시물에서 다시 시도해줘.' }).catch(() => {});
+    await interaction.editReply(failCard('딥리서치', '이 조사 항목을 찾지 못했어. 게시물에서 다시 시도해줘.')).catch(() => {});
     return;
   }
 
   if (row.status === 'submitted' || row.status === 'running') {
-    await interaction.editReply({ content: '이미 딥리서치가 진행 중이야. 완료되면 DM으로, 실패하면 안내로 알려줄게.' }).catch(() => {});
+    await interaction.editReply(commandCard('딥리서치', '이미 딥리서치가 진행 중이야. 완료되면 DM으로, 실패하면 안내로 알려줄게.')).catch(() => {});
     return;
   }
   if (row.status === 'success') {
-    await interaction.editReply({ content: '이 항목은 이미 딥리서치를 마쳤어. DM을 확인해줘 (차단돼 있었다면 다음에 자동 재전송돼).' }).catch(() => {});
+    await interaction.editReply(commandCard('딥리서치', '이 항목은 이미 딥리서치를 마쳤어. DM을 확인해줘 (차단돼 있었다면 다음에 자동 재전송돼).')).catch(() => {});
     return;
   }
 
@@ -338,10 +339,10 @@ export const handleResearchDeepButton = async (
         errorClass: postgresErrorClass(updErr),
         errorMessage: postgresErrorMessage(updErr),
       });
-      await interaction.editReply({ content: '딥리서치 시작이 DB 제약조건에 막혔어. 운영자가 스키마 상태를 확인해야 해.' }).catch(() => {});
+      await interaction.editReply(failCard('딥리서치', '딥리서치 시작이 DB 제약조건에 막혔어. 운영자가 스키마 상태를 확인해야 해.')).catch(() => {});
     } else {
       console.error('[research-deep] status update failed', updErr);
-      await interaction.editReply({ content: flavorError(updErr) }).catch(() => {});
+      await interaction.editReply(failCard('딥리서치', flavorError(updErr))).catch(() => {});
     }
     return;
   }
@@ -380,13 +381,11 @@ export const handleResearchDeepButton = async (
         completed_at: new Date().toISOString(),
       })
       .eq('id', rowId);
-    await interaction.editReply({
-      content: isConstraint
+    await interaction.editReply(failCard('딥리서치', isConstraint
         ? '딥리서치 작업 큐 등록이 DB 제약조건에 막혔어. 운영자가 스키마 상태를 확인해야 해.'
-        : '딥리서치 작업 큐 등록에 실패했어. 운영자에게 알려줘.',
-    }).catch(() => {});
+        : '딥리서치 작업 큐 등록에 실패했어. 운영자에게 알려줘.')).catch(() => {});
     return;
   }
 
-  await interaction.editReply({ content: '딥리서치 시작했어. 다출처 조사라 시간이 걸리고, 검색 쿼터나 백엔드 상태에 따라 실패할 수 있어. 완료되면 DM으로, 실패하면 안내로 알려줄게.' }).catch(() => {});
+  await interaction.editReply(doneCard('딥리서치를 시작했어', '다출처 조사라 시간이 걸리고, 검색 쿼터나 백엔드 상태에 따라 실패할 수 있어. 완료되면 DM으로, 실패하면 안내로 알려줄게.')).catch(() => {});
 };
