@@ -11,7 +11,8 @@ import { fetchWithTimeout } from './utils/network.js';
 import { isPrivacyHoldActive } from './privacyHold.js';
 import { cachePost } from './youtubePostCache.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
-import { renderDiscordComponentsV2WithFallback } from './rendering/discordComponentsV2.js';
+import type { CommunityPostCard } from './rendering/adaptiveLayout.js';
+import { composeCommunityMessages, readCommunityPost, sendFirstAccepted } from './youtubeCommunityCard.js';
 import { insertWeaveNode } from './weaveNodes.js';
 import type { MuelRenderablePart, RenderTone } from './rendering/types.js';
 import { enqueueJob } from './muelJobs.js';
@@ -21,7 +22,7 @@ import {
   fetchYouTubeVideoMetadata,
   type YouTubeVideoMetadata,
 } from './youtubeMetadataClient.js';
-import { buildVideoItemInput, claimYouTubeDelivery, createYouTubeDeliveryRecorder, peekYouTubeDeliveryState, upsertYouTubeItem } from './youtubeItemStore.js';
+import { buildVideoItemInput, claimYouTubeDelivery, createYouTubeDeliveryRecorder, peekYouTubeDeliveryState, updateYouTubeItemMetadata, upsertYouTubeItem } from './youtubeItemStore.js';
 import { postOverflowInline, postOverflowToThread } from './rendering/discordDelivery.js';
 import { shortTitle, DISCORD_SAFE } from './rendering/discordLimits.js';
 import { editCommunityPost, originalPostCard, splitCommunityBody } from './youtubeCommunityEditor.js';
@@ -612,6 +613,16 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
   const channel = await resolveDeliveryDestination(client, row);
   const privateRow = isPrivateRow(row);
 
+  const layoutMode = config.discordComponentsV2Mode === 'off' ? 'off' : config.discordAdaptiveLayoutMode;
+  const { signals, record: layoutRecord } = readCommunityPost({
+    content: latest.content, imageCount: latest.images?.length ?? 0, sourceUrl: displayLink(latest),
+  }, layoutMode);
+  const itemMetadata = (layout: Record<string, unknown> | null) => ({
+    source: 'youtube_community_experimental',
+    images: latest.images ?? [],
+    ...(layout ? { layout } : {}),
+  });
+
   await upsertYouTubeItem(getSupabaseClient(), {
     sourceId: row.id,
     kind: 'community_post',
@@ -623,17 +634,14 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     url: displayLink(latest),
     publishedAt: latest.published || null,
     isShorts: false,
-    raw: {
-      source: 'youtube_community_experimental',
-      images: latest.images ?? [],
-    },
+    raw: itemMetadata(layoutRecord),
   });
 
   const { preview, overflow } = splitCommunityBody(
     latest.content, latest.images?.length ? DISCORD_SAFE.communityBodyWithImage : 1950,
   );
 
-  let intentBase: MuelRenderablePart = {
+  let intentBase: CommunityPostCard = {
     type: 'youtube-community-post-card',
     id: latest.id,
     tone: 'neutral',
@@ -688,11 +696,15 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
       },
     ];
   }
-  const intent: MuelRenderablePart[] = [intentBase];
-
-  const communityMessage = config.discordComponentsV2Mode === 'off'
-    ? renderDiscordMessage(intent)
-    : renderDiscordComponentsV2WithFallback(intent);
+  const { messages, trials } = composeCommunityMessages(
+    intentBase,
+    { signals, original: latest.content, overflow },
+    {
+      v2Mode: config.discordComponentsV2Mode,
+      layoutMode,
+      collapsible: config.discordCollapsibleEnabled,
+    },
+  );
   // Reserve immediately before external delivery. Only a verified complete
   // delivery may advance this cursor; pending/uncertain claims fail closed.
   const claimed = await claimYouTubeDelivery(getSupabaseClient(), {
@@ -708,27 +720,42 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
   }
 
   const delivery = createYouTubeDeliveryRecorder(getSupabaseClient(), { sourceId: row.id, youtubeId: latest.id });
+  // What was possible and what Discord took, so shadow mode answers both.
+  const recordLayoutOutcome = async (outcome: Record<string, unknown>) => {
+    if (!layoutRecord) return;
+    await updateYouTubeItemMetadata(getSupabaseClient(), {
+      kind: 'community_post',
+      youtubeId: latest.id,
+      metadata: itemMetadata({ ...layoutRecord, trials, outcome }),
+    });
+  };
+  let layoutOutcome: Record<string, unknown> = { status: 'uncertain' };
   let sentMessage: Awaited<ReturnType<typeof channel.send>> & { id?: string };
   try {
-    sentMessage = await channel.send(communityMessage);
+    const accepted = await sendFirstAccepted((payload) => channel.send(payload), messages);
+    sentMessage = accepted.sent;
+    const remaining = accepted.overflow;
+    layoutOutcome = { status: 'sent', layout: accepted.layout, refused: accepted.refused };
     await delivery.record(sentMessage);
 
-    if (overflow) {
+    if (remaining) {
       // DMs have no threads; deliver the rest inline so nothing is lost. The
       // thread path also falls back inline if Discord refuses the thread.
       const threaded = channel.type === ChannelType.DM
         ? false
-        : await postOverflowToThread(sentMessage, threadTitle('이어서 보기', latest), overflow, {
+        : await postOverflowToThread(sentMessage, threadTitle('이어서 보기', latest), remaining, {
             footer: displayLink(latest), onSent: delivery.record,
           });
       if (!threaded) {
-        await postOverflowInline(channel, overflow, { footer: displayLink(latest), onSent: delivery.record });
+        await postOverflowInline(channel, remaining, { footer: displayLink(latest), onSent: delivery.record });
       }
     }
     await delivery.complete();
     onDelivered();
+    await recordLayoutOutcome(layoutOutcome);
   } catch (error) {
     await delivery.uncertain(error).catch((checkpointError) => console.warn('[youtube] delivery needs reconciliation; checkpoint failed', checkpointError));
+    await recordLayoutOutcome(layoutOutcome);
     throw error;
   }
 
