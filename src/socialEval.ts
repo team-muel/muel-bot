@@ -21,7 +21,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { config } from './config.js';
 import { buildMuelContextWindow } from './muelContextWindow.js';
 import { getComposedBaseSystemPrompt } from './muelAgent.js';
-import { getLaneModel } from './modelRegistry.js';
+import { getGenerationProviderOptions, getLaneModel } from './modelRegistry.js';
 import { logMuelBackgroundAiEvent } from './muelAiEvents.js';
 import type { UIMessage } from './muelConversationStore.js';
 
@@ -144,6 +144,7 @@ export const runSocialEval = async (supabase: SupabaseClient): Promise<void> => 
         temperature: 0.7,
         maxOutputTokens: 512,
         maxRetries: 1,
+        providerOptions: getGenerationProviderOptions(lane.provider, lane.modelId),
       });
       const verdict = judgeReply(text, row.judge ?? {}, tokens);
       if (verdict.pass) passCount += 1;

@@ -9,6 +9,7 @@ import { splitForDiscord } from './rendering/discordText.js';
 import { DISCORD_LIMITS } from './rendering/discordLimits.js';
 import {
   getFallbackTextModel,
+  anyTextProviderConfigured,
   getGenerationProviderOptions,
   getGeminiTextModel,
   getGoogleSearchTool,
@@ -28,7 +29,7 @@ import { runSocialRead, formatSocialReadSection } from './socialRead.js';
 export type MuelAgentResult = {
   text: string;
   model: string;
-  provider: 'gemini' | 'nvidia' | 'mindlogic' | 'none';
+  provider: 'gemini' | 'nvidia' | 'mindlogic' | 'groq' | 'none';
   metadata?: Record<string, unknown>;
 };
 
@@ -249,7 +250,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     };
   }
 
-  if (!config.googleGenerativeAiApiKey && !config.mindlogicApiKey && !config.nvidiaApiKey) {
+  if (!anyTextProviderConfigured()) {
     return {
       text: localFallback ?? '지금은 대답할 준비가 안 돼 있어. 조금 뒤에 다시 불러줘.',
       model: localFallback ? 'local-fallback' : 'not-configured',
@@ -327,7 +328,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
 
   const tryGenerate = async (
     aiModel: any,
-    provider: 'gemini' | 'nvidia' | 'mindlogic',
+    provider: 'gemini' | 'nvidia' | 'mindlogic' | 'groq',
     modelName: string,
     modelTools: Record<string, any>,
     // 실제 라우팅된 레인 — telemetry 의 model_lane 이 'chat' 으로 고정되면

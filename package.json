@@ -32,7 +32,7 @@
     "test:regression:runtime-structure": "node --import tsx tests/regression/runtime-structure.test.ts && node --import tsx tests/regression/discord-health.test.ts",
     "test:regression:invocation-budget": "node --import tsx tests/regression/gomdori-invocation-budget.test.ts",
     "test:registry": "node --import tsx tests/registry/registry.smoke.test.ts",
-    "test:provider-contract": "node --import tsx tests/registry/provider-request-contract.test.ts",
+    "test:provider-contract": "node --import tsx tests/registry/provider-request-contract.test.ts && node --import tsx --test tests/registry/groq-chat-lane.test.ts",
     "test:router": "node --import tsx tests/router/router.smoke.test.ts",
     "test:gomdori": "node --import tsx tests/gomdori/phase1-simulation.test.ts && node --import tsx tests/gomdori/w4-runtime-contract.test.ts && node --import tsx tests/gomdori/w6-pasua.test.ts && node --import tsx tests/gomdori/w6-roster.test.ts && node --import tsx tests/gomdori/codex.test.ts && node --import tsx tests/gomdori/v2-abilities.test.ts && node --import tsx tests/gomdori/canon-engine-fidelity.test.ts && node --import tsx tests/gomdori/counter-tag-registry.test.ts && node --import tsx tests/gomdori/player-surface-canon.test.ts && node --import tsx tests/gomdori/fullgame-sim.test.ts",
     "sim:balance": "tsx scripts/gomdori-balance-sim.ts",

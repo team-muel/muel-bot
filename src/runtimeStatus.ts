@@ -1,5 +1,5 @@
 import { getArchivistStatus } from './archivist/index.js';
-import { privateChatConfigured } from './modelRegistry.js';
+import { anyTextProviderConfigured, privateChatConfigured } from './modelRegistry.js';
 import { isPrivacyHoldActive } from './privacyHold.js';
 import { config } from './config.js';
 import { getCommandRegistrationStatus } from './discordCommandRegistry.js';
@@ -31,7 +31,7 @@ export const collectRuntimeStatus = (inputs: RuntimeStatusInputs): RuntimeStatus
   ...inputs,
   enableYoutubeMonitor: config.enableYoutubeMonitor,
   llmConfigured: isPrivacyHoldActive() ? privateChatConfigured()
-    : Boolean(config.googleGenerativeAiApiKey || config.nvidiaApiKey || config.mindlogicApiKey),
+    : anyTextProviderConfigured(),
   youtubeMonitor: getYouTubeMonitorStatus(),
   jobWorker: getJobWorkerStatus(),
   commands: getCommandRegistrationStatus(),
