@@ -43,6 +43,7 @@ Optional:
 - `MUEL_VISION_MODEL` — optional image-bearing reply lane; defaults to `gemini-3.6-flash`
 - `MINDLOGIC_API_KEY` — optional FactChat gateway key
 - `MUEL_CHAT_PROVIDER=mindlogic` and `MINDLOGIC_CHAT_MODEL` — route the chat lane through MindLogic; production model `gpt-5.6-sol`
+- `MUEL_CHAT_PROVIDER=groq`, `GROQ_API_KEY` and `GROQ_CHAT_MODEL` — route the chat lane through Groq; defaults to `qwen/qwen3.8-27b`. A key alone sends no user text to Groq
 - `MINDLOGIC_MODEL` — cross-provider gateway fallback; defaults to `gemini-3.6-flash`
 - `MUEL_HEAVY_PROVIDER=nvidia` and `NVIDIA_HEAVY_MODEL` — route substantive turns through NVIDIA; production model `deepseek-ai/deepseek-v4-flash`
 - `YOUTUBE_DATA_API_KEY` — optional. When set, Muel enriches detected videos with YouTube Data API metadata for better curation context and research prompts. Detection still uses `videos.xml`.

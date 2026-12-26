@@ -43,6 +43,16 @@ For production-grade operation, use an always-on Render instance type.
 - Readiness check: `/ready`
 - Auto deploy: commit-triggered deploys from the linked Git branch
 
+### Switching chat replies to Groq
+
+`render.yaml` keeps `MUEL_CHAT_PROVIDER=mindlogic`, so merging code never changes who receives user text. The operator switches it in the Render dashboard, in this order:
+
+1. Set `GROQ_API_KEY` and deploy. In `muel_ai_events` (`source='healthcheck'`), check that `groq:<GROQ_CHAT_MODEL>` succeeded.
+2. In one change, set `MUEL_CHAT_PROVIDER=groq` and, while MindLogic is unusable, remove `MINDLOGIC_API_KEY`. Without that key the MindLogic probes stop and the other lanes no longer fall back to it before NVIDIA.
+3. Update `MUEL_CHAT_PROVIDER` in `render.yaml` to match, so a later Blueprint sync does not undo the switch.
+
+To undo it, set `MUEL_CHAT_PROVIDER` back to a provider that works.
+
 Required environment variables:
 
 - `DISCORD_BOT_TOKEN`
@@ -59,6 +69,7 @@ Optional tuning variables:
 - `MUEL_AI_MODEL`
 - `MUEL_CHAT_PROVIDER`
 - `MINDLOGIC_CHAT_MODEL`
+- `GROQ_API_KEY` and `GROQ_CHAT_MODEL` (chat replies use them only when `MUEL_CHAT_PROVIDER=groq`; the boot healthcheck probes them whenever the key is set)
 - `MINDLOGIC_MODEL`
 - `MUEL_HEAVY_PROVIDER`
 - `NVIDIA_ENABLED` (default `false`; NVIDIA NIM is skipped everywhere unless `true`, even with a key stored)

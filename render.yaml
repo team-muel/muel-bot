@@ -43,6 +43,10 @@ services:
         sync: false
       - key: MUEL_CHAT_PROVIDER
         value: mindlogic
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_CHAT_MODEL
+        value: qwen/qwen3.8-27b
       - key: MINDLOGIC_CHAT_MODEL
         value: gpt-5.6-sol
       - key: MINDLOGIC_MODEL
