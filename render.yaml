@@ -47,6 +47,10 @@ services:
         sync: false
       - key: GROQ_CHAT_MODEL
         value: qwen/qwen3.8-27b
+      - key: GROQ_DAILY_REQUEST_LIMIT
+        value: "100"
+      - key: GROQ_FALLBACK_ENABLED
+        value: "true"
       - key: MINDLOGIC_CHAT_MODEL
         value: gpt-5.6-sol
       - key: MINDLOGIC_MODEL
