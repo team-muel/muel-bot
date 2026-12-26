@@ -63,9 +63,10 @@ const toClaimed = (row: { id: string; claimed_at: string; attempts: number }): C
 });
 
 /**
- * Close an announcement occurrence without posting it. Write this before the
- * schedule change that would make it due, so the scheduler can never see the
- * new time without the closed row. An occurrence that already ran is left as is.
+ * Close an announcement's local day without posting it. Write this before the
+ * schedule change that would make it newly overdue. Preserve posted/pending
+ * claims; a released claim may be closed so a previous retry cannot send at
+ * the newly overdue time.
  */
 export const skipAnnouncementOccurrence = async (
   supabase: SupabaseClient,
@@ -82,7 +83,15 @@ export const skipAnnouncementOccurrence = async (
     attempts: 1,
     last_error: 'skipped: the schedule was changed after this time had passed',
   });
-  if (error?.code !== '23505') throwIfError(error, 'skip occurrence failed');
+  if (error?.code !== '23505') {
+    throwIfError(error, 'skip occurrence failed');
+    return;
+  }
+  const { error: closeError } = await supabase.from('muel_scheduled_runs')
+    .update({ status: 'failed', last_error: 'skipped: the schedule was changed after this time had passed' })
+    .eq('kind', 'announcement').eq('ref_id', String(row.id)).eq('occurrence_key', occurrenceKey)
+    .eq('status', 'released');
+  throwIfError(closeError, 'close released occurrence failed');
 };
 
 export const createSupabaseScheduledPostStore = (supabase: SupabaseClient): ScheduledPostStore => ({
@@ -124,6 +133,17 @@ export const createSupabaseScheduledPostStore = (supabase: SupabaseClient): Sche
     throwIfError(error, 'mark question used failed');
   },
   async claimRun(input) {
+    // Old deployments used YYYY-MM-DDTHH:MM for announcements. Treat any
+    // existing legacy claim on this local day as closed for the new key,
+    // including uncertain/released rows; never create a second delivery from
+    // old history. This check is not needed for ordinary QOTD or manual posts.
+    if (input.kind === 'announcement' && /^\d{4}-\d{2}-\d{2}$/.test(input.occurrenceKey)) {
+      const { data: legacy, error: legacyError } = await supabase.from('muel_scheduled_runs')
+        .select('id').eq('kind', input.kind).eq('ref_id', input.refId)
+        .like('occurrence_key', `${input.occurrenceKey}T%`).limit(1);
+      throwIfError(legacyError, 'legacy announcement claim lookup failed');
+      if (legacy?.length) return null;
+    }
     const row = {
       kind: input.kind,
       ref_id: input.refId,

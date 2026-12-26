@@ -275,11 +275,10 @@ export const postAnnouncement = async (deps: EngineDeps, row: AnnouncementRow, o
   );
 
 /**
- * The occurrence that changing `before` into `after` would make due right now,
- * or null. Announcement occurrences are keyed by date and time, so moving 16:00
- * to 16:05 at 16:10 would look like a new, slightly late one and post again.
- * A `before` that is still due under the same key stays untouched: editing only
- * the text must not cancel a post that is about to go out.
+ * The local day that changing `before` into `after` would make due right now,
+ * or null. The wall-clock key detects a newly overdue slot, but the ledger
+ * claim is one local date per announcement. Editing only the text must not
+ * cancel a post that is about to go out.
  */
 export const occurrenceToSkip = (
   before: AnnouncementRow & { enabled: boolean },
@@ -290,7 +289,7 @@ export const occurrenceToSkip = (
   const due = dueOccurrence(announcementRule(after), now, ANNOUNCEMENT_CATCH_UP_MS);
   if (!due) return null;
   const current = before.enabled ? dueOccurrence(announcementRule(before), now, ANNOUNCEMENT_CATCH_UP_MS) : null;
-  return current?.key === due.key ? null : due.key;
+  return current?.key === due.key ? null : due.dateKey;
 };
 
 /** One scheduler pass. Each item is isolated: one failure never blocks the rest. */
@@ -317,7 +316,9 @@ export const runScheduledPostsTick = async (deps: EngineDeps, now = Date.now()):
       if (!occ) continue;
       // A time that had already passed when the announcement was made is not a missed one.
       if (row.created_at && occ.atMs < Date.parse(row.created_at)) continue;
-      record((await postAnnouncement(deps, row, occ.key)).outcome);
+      // Local date, not wall-clock time: moving today's schedule cannot create
+      // another automatic delivery key, even across workers or a restart.
+      record((await postAnnouncement(deps, row, occ.dateKey)).outcome);
     } catch (error) {
       record('unknown');
       console.warn('[scheduled-posts] announcement failed', { id: row.id, error: errorText(error) });

@@ -107,7 +107,7 @@ const describeRule = (row: Pick<AnnouncementRow, 'days_mask' | 'post_hour' | 'po
 const describeNext = (row: StoredAnnouncement, now: number): string => {
   if (!row.enabled) return '멈춤';
   const next = nextOccurrence(announcementRule(row), now);
-  return next ? describeInstant(next.atMs, row.timezone || DEFAULT_TIME_ZONE) : '예정 없음';
+  return next ? `${describeInstant(next.atMs, row.timezone || DEFAULT_TIME_ZONE)} (당일 게시·종료 시 생략)` : '예정 없음';
 };
 
 const errorText = (error: unknown): string =>

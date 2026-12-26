@@ -1,5 +1,5 @@
 /**
- * Verifies the exact OpenAI-compatible JSON sent to MindLogic and NVIDIA.
+ * Verifies the exact OpenAI-compatible JSON sent to MindLogic, NVIDIA and Groq.
  * No network request is made: a fake fetch captures the request body and
  * returns a minimal Chat Completions response.
  */
@@ -97,6 +97,26 @@ assert(
   )?.thinking === false,
   nvidiaCapture.getBody(),
 );
+
+for (const [model, effort] of [['qwen/qwen3.8-27b', 'none'], ['openai/gpt-oss-120b', 'low']] as const) {
+  const groqCapture = captureRequest();
+  const groq = createOpenAICompatible({
+    name: 'groq',
+    baseURL: 'https://example.invalid/openai/v1',
+    apiKey: 'test',
+    fetch: groqCapture.fetch,
+  });
+  await generateText({
+    model: groq(model),
+    prompt: 'ping',
+    providerOptions: getGenerationProviderOptions('groq', `groq:${model}`),
+  });
+  assert(
+    `Groq ${model} emits reasoning_effort=${effort}`,
+    groqCapture.getBody()?.reasoning_effort === effort,
+    groqCapture.getBody(),
+  );
+}
 
 const repairedProvider = createOpenAICompatible({
   name: 'repair-test',

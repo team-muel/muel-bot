@@ -23,7 +23,7 @@
 import { generateText } from 'ai';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { config } from './config.js';
-import { getBareTextModel, type MuelModelProvider } from './modelRegistry.js';
+import { getBareTextModel, getGenerationProviderOptions, type MuelModelProvider } from './modelRegistry.js';
 import { classifyAiError, logMuelBackgroundAiEvent } from './muelAiEvents.js';
 import { isSupabaseDataApiRestricted } from './serviceRestriction.js';
 
@@ -40,6 +40,9 @@ const buildProbes = (): Probe[] => {
     if (config.mindlogicModel !== config.mindlogicChatModel) {
       probes.push({ provider: 'mindlogic', modelId: config.mindlogicModel, note: 'gateway-fallback' });
     }
+  }
+  if (config.groqApiKey) {
+    probes.push({ provider: 'groq', modelId: config.groqChatModel, note: 'chat-lane' });
   }
   if (config.nvidiaApiKey) {
     probes.push({ provider: 'nvidia', modelId: config.nvidiaHeavyModel, note: 'heavy-lane' });
@@ -59,7 +62,7 @@ const buildProbes = (): Probe[] => {
     }
     const provider = entry.slice(0, sep) as MuelModelProvider;
     const modelId = entry.slice(sep + 1);
-    if (provider !== 'gemini' && provider !== 'mindlogic' && provider !== 'nvidia') {
+    if (provider !== 'gemini' && provider !== 'mindlogic' && provider !== 'nvidia' && provider !== 'groq') {
       console.warn('[provider-healthcheck] unknown provider in PROBE_EXTRA_MODELS, skipping:', entry);
       continue;
     }
@@ -90,6 +93,7 @@ export const runProviderHealthcheck = async (supabase: SupabaseClient | null): P
         maxOutputTokens: 64,
         maxRetries: 0,
         temperature: 0,
+        providerOptions: getGenerationProviderOptions(probe.provider, bare.modelId),
       });
       console.log('[provider-healthcheck] ok', { provider: probe.provider, model: bare.modelId, finishReason });
       if (supabase) {

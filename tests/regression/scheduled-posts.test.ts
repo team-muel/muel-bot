@@ -43,7 +43,7 @@ import {
   type ScheduledPostSender,
   type ScheduledPostStore,
 } from '../../src/scheduledPosts/engine.js';
-import { isMissingRelationError, skipAnnouncementOccurrence, snowflakeFromMs } from '../../src/scheduledPosts/runtime.js';
+import { createSupabaseScheduledPostStore, isMissingRelationError, skipAnnouncementOccurrence, snowflakeFromMs } from '../../src/scheduledPosts/runtime.js';
 import {
   buildQotdPanel,
   buildQotdSetupForm,
@@ -556,24 +556,64 @@ test('no interaction anywhere is answered with plain text', () => {
 });
 
 test('changing the time never posts the same announcement again', async () => {
-  // Posted at 16:00, moved to 16:05 at 16:10: inside the 30-minute catch-up window.
-  const row = { ...announcement, enabled: true };
+  // The original was actually posted, then rescheduled into the catch-up
+  // window and again into a future time the same local day.
+  const row = { ...announcement, days_mask: ALL_DAYS, enabled: true };
+  const options = { announcements: [row] };
+  const { store, runs } = memoryStore(options);
+  const { sender, sent } = recordingSender();
+  const now = at('2026-12-21T07:10:00Z');
+  const moved = { ...row, post_minute: 5 };
+  assert.equal((await runScheduledPostsTick({ store, sender }, at('2026-12-21T07:00:10Z'))).posted, 1);
+  const key = occurrenceToSkip(row, moved, now);
+  assert.equal(key, '2026-12-21');
+  assert.equal(await store.claimRun({ kind: 'announcement', refId: '5', occurrenceKey: key!, guildId: GUILD, channelId: CHANNEL, questionId: null }), null);
+  options.announcements = [moved];
+  assert.equal((await runScheduledPostsTick({ store, sender }, now)).posted, 0);
+  const future = { ...moved, post_hour: 17 };
+  assert.equal(occurrenceToSkip(moved, future, now), null);
+  options.announcements = [future];
+  // Fresh deps, so the persistence key and not the instance cache protects delivery.
+  assert.equal((await runScheduledPostsTick({ store, sender }, at('2026-12-21T08:05:10Z'))).posted, 0);
+  assert.equal(sent.length, 1);
+  assert.equal((await runScheduledPostsTick({ store, sender }, at('2026-12-22T08:05:10Z'))).posted, 1);
+  assert.equal((await runScheduledPostsTick({ store, sender }, at('2026-12-22T08:06:10Z'))).posted, 0);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(runs.map((r) => r.occurrenceKey), ['2026-12-21', '2026-12-22']);
+
+  assert.equal(occurrenceToSkip(row, { ...row, body: '고친 내용' }, now), null, 'a text edit keeps the due post');
+  assert.equal(occurrenceToSkip({ ...row, enabled: false }, row, now), '2026-12-21', 'resuming does not catch up');
+  assert.equal(occurrenceToSkip(row, { ...row, enabled: false }, now), null);
+});
+
+test('newly overdue reschedule closes today without posting and permits the next eligible day', async () => {
+  const row = { ...announcement, days_mask: ALL_DAYS, enabled: true };
   const moved = { ...row, post_minute: 5 };
   const now = at('2026-12-21T07:10:00Z');
   const { store, runs } = memoryStore({ announcements: [moved] });
   const { sender, sent } = recordingSender();
   const key = occurrenceToSkip(row, moved, now);
-  assert.equal(key, '2026-12-21T16:05');
   const run = await store.claimRun({ kind: 'announcement', refId: '5', occurrenceKey: key!, guildId: GUILD, channelId: CHANNEL, questionId: null });
   await store.releaseRun(run!, 'skipped', true);
-  await runScheduledPostsTick({ store, sender }, now);
-  assert.equal(sent.length, 0);
-  assert.equal(runs.length, 1);
+  assert.equal((await runScheduledPostsTick({ store, sender }, now)).posted, 0);
+  assert.equal((await runScheduledPostsTick({ store, sender }, at('2026-12-22T07:05:10Z'))).posted, 1);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(runs.map((r) => r.occurrenceKey), ['2026-12-21', '2026-12-22']);
+});
 
-  assert.equal(occurrenceToSkip(row, { ...row, body: '고친 내용' }, now), null, 'a text edit keeps the due post');
-  assert.equal(occurrenceToSkip(row, { ...row, post_hour: 17 }, now), null, 'a later time today is still to come');
-  assert.equal(occurrenceToSkip({ ...row, enabled: false }, row, now), '2026-12-21T16:00', 'resuming does not catch up');
-  assert.equal(occurrenceToSkip(row, { ...row, enabled: false }, now), null);
+test('a prior date-and-time ledger claim closes the local day for new workers', async () => {
+  const filters: unknown[] = [];
+  const query = {
+    select: () => query,
+    eq: (name: string, value: string) => { filters.push([name, value]); return query; },
+    like: (name: string, value: string) => { filters.push([name, value]); return query; },
+    limit: async () => ({ data: [{ id: 'old' }], error: null }),
+    insert: () => { throw new Error('must not insert a new claim'); },
+  };
+  const client = { from: () => query } as any;
+  const store = createSupabaseScheduledPostStore(client);
+  assert.equal(await store.claimRun({ kind: 'announcement', refId: '5', occurrenceKey: '2026-12-21', guildId: GUILD, channelId: CHANNEL, questionId: null }), null);
+  assert.deepEqual(filters, [['kind', 'announcement'], ['ref_id', '5'], ['occurrence_key', '2026-12-21T%']]);
 });
 
 test('an announcement made after its time waits for the next one', async () => {
@@ -590,10 +630,25 @@ test('an announcement made after its time waits for the next one', async () => {
 
 test('closing an occurrence tolerates one that already ran, and nothing else', async () => {
   const inserted: any[] = [];
-  const client = (error: unknown) => ({ from: () => ({ insert: async (row: unknown) => { inserted.push(row); return { error }; } }) }) as any;
+  const closed: unknown[] = [];
+  const filters: unknown[] = [];
+  const client = (error: unknown) => {
+    const query = {
+      insert: async (row: unknown) => { inserted.push(row); return { error }; },
+      update: (patch: unknown) => { closed.push(patch); return query; },
+      eq: (name: string, value: string) => {
+        filters.push([name, value]);
+        return name === 'status' ? Promise.resolve({ error: null }) : query;
+      },
+    };
+    return { from: () => query } as any;
+  };
   const target = { id: 5, guild_id: GUILD, channel_id: CHANNEL };
-  await skipAnnouncementOccurrence(client(null), target, '2026-12-21T16:05');
+  await skipAnnouncementOccurrence(client(null), target, '2026-12-21');
   assert.equal(inserted[0].status, 'failed', 'a closed row is never re-claimed');
-  await skipAnnouncementOccurrence(client({ code: '23505', message: 'duplicate' }), target, 'x');
-  await assert.rejects(skipAnnouncementOccurrence(client({ code: '08006', message: 'down' }), target, 'x'));
+  assert.equal(closed.length, 0);
+  await skipAnnouncementOccurrence(client({ code: '23505', message: 'duplicate' }), target, '2026-12-21');
+  assert.equal((closed[0] as any).status, 'failed');
+  assert.deepEqual(filters, [['kind', 'announcement'], ['ref_id', '5'], ['occurrence_key', '2026-12-21'], ['status', 'released']]);
+  await assert.rejects(skipAnnouncementOccurrence(client({ code: '08006', message: 'down' }), target, '2026-12-21'));
 });

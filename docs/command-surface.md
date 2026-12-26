@@ -21,7 +21,7 @@ How Muel's slash commands look and answer. Code: `src/commandReply.ts` and the h
 
 `지금 올리기` asks first. The confirm button carries the id of the click that opened it, and that id is the ledger key, so pressing it twice posts once.
 
-Changing when an announcement posts never triggers a late post. If the new time has just passed, that occurrence is closed in the ledger before the change is saved. Editing only the text leaves a post that is about to go out alone.
+Changing when an announcement posts never triggers a late post. If the new time has just passed, that local day is closed in the ledger before the change is saved. Automatic announcements use one claim per announcement and local date: changing the time to a future slot on the same day cannot post again after a send. Editing only the text leaves a post that is about to go out alone. The panel shows the next scheduled slot, which is skipped if that day already has a closed claim. Legacy date-and-time claims conservatively close their date for the new scheduler; no existing ledger history is rewritten. During deployment, do not run a legacy worker concurrently with the new scheduler.
 
 A form cannot be reopened with its input. When it is refused, the answer hands the typed text back.
 
