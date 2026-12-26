@@ -55,15 +55,17 @@ const EAST_ASIAN_RE = /[가-힣ぁ-ヿ]|\b(?:KST|JST)\b/;
 
 const DATE = String.raw`(?:(?:(?<Y>20\d{2})\s*[년年./-]\s*)?(?<M>\d{1,2})\s*(?<S>[월月/.-])\s*(?<D>\d{1,2})(?:\s*[일日])?)`;
 const WEEKDAY = String.raw`(?:\s*\(\s*(?<W>[월화수목금토일月火水木金土日]|Mon|Tue|Wed|Thu|Fri|Sat|Sun)[.a-z]*\s*\))?`;
-const TIME = String.raw`(?:\s*(?<P>오전|오후|午前|午後)?\s*(?<h>\d{1,2})(?::(?<m>\d{2})|\s*[시時](?:\s*(?<m2>\d{1,2})\s*[분分])?))?`;
+const TIME = String.raw`(?:\s*(?<P>오전|오후|午前|午後)?\s*(?<h>\d{1,2})(?::(?<m>\d{2})|\s*[시時](?![간間])(?:\s*(?<m2>\d{1,2})\s*[분分])?))?`;
 
 const named = (source: string, suffix: string): string => source.replace(/\(\?<([A-Za-z]\d?)>/g, `(?<$1${suffix}>`);
 const POINT_RE = new RegExp(named(DATE + WEEKDAY + TIME, 'a'), 'gu');
 // "11월 6일(금) ~ 8일(일)": the end day borrows the start month.
 const DAY_ONLY_END_RE = new RegExp(String.raw`^\s*(?<D>\d{1,2})\s*[일日]` + WEEKDAY + TIME, 'u');
-// A clock-looking tail we could not parse must not become an invented end-of-day.
-const VAGUE_TIME = '오전|오후|午前|午後|새벽|아침|낮|저녁|밤|정오|자정|正午|深夜';
-const UNPARSED_CLOCK_RE = new RegExp(String.raw`^\s*(?:${VAGUE_TIME}|\d|[:：시時분分초秒반半])`, 'u');
+// Text right after a date that still states a time, such as "저녁 6시", "18:xx"
+// or "자정": reading the date alone would invent an end of day.
+const UNREAD_TIME_RE = /^\s*(?:오전|오후|午前|午後|새벽|아침|낮|저녁|밤|정오|자정|正午|深夜|\d{1,2}\s*(?:[:：]|[시時](?![간間])))/u;
+// Text right after a clock time that would change it, such as "6시반" or "18:00:30".
+const UNREAD_CLOCK_TAIL_RE = /^(?:[:：\d분초分秒]|\s*[반半](?:까지|부터|まで|から|(?![\p{L}\p{N}])))/u;
 
 const WEEKDAY_INDEX: Record<string, number> = {
   일: 0, 월: 1, 화: 2, 수: 3, 목: 4, 금: 5, 토: 6,
@@ -102,10 +104,19 @@ const toMinutes = (period: string | undefined, hour: string | undefined, minute:
   if (hour === undefined) return null;
   let h = Number(hour);
   const m = Number(minute ?? 0);
-  if (h > 24 || m >= 60 || (h === 24 && m !== 0) || (period && (h < 1 || h > 12))) return null;
   if ((period === '오후' || period === '午後') && h < 12) h += 12;
   if ((period === '오전' || period === '午前') && h === 12) h = 0;
   return h <= 24 && m < 60 ? h * 60 + m : null;
+};
+
+/** Minutes of the day, null for a date alone, undefined when a stated time cannot be trusted. */
+const readClock = (
+  period: string | undefined, hour: string | undefined, minute: string | undefined, rest: string,
+): number | null | undefined => {
+  if (hour === undefined) return UNREAD_TIME_RE.test(rest) ? undefined : null;
+  if (period && Number(hour) > 12) return undefined;
+  const minutes = toMinutes(period, hour, minute);
+  return minutes === null || minutes > 24 * 60 || UNREAD_CLOCK_TAIL_RE.test(rest) ? undefined : minutes;
 };
 
 /** Every date on the line, or null when one of them cannot be trusted. */
@@ -125,9 +136,8 @@ const readPoints = (line: string, now: number): Point[] | null => {
       if (slashOnly && !g.Wa) continue;
       return null;
     }
-    const minutes = toMinutes(g.Pa, g.ha, g.ma ?? g.m2a);
-    // The source gives a time we cannot read; end of day would misstate it.
-    if ((g.ha !== undefined && minutes === null) || UNPARSED_CLOCK_RE.test(line.slice(match.index + match[0].length))) return null;
+    const minutes = readClock(g.Pa, g.ha, g.ma ?? g.m2a, line.slice(match.index + match[0].length));
+    if (minutes === undefined) return null;
     points.push({
       day,
       minutes,
@@ -185,11 +195,10 @@ const readSchedule = (rawLine: string, now: number): ScheduleSignal | null => {
       const g = dayEnd.groups!;
       const end = { ...first.day, day: Number(g.D) };
       if (!validDay(end, g.W)) return null;
-      const minutes = toMinutes(g.P, g.h, g.m ?? g.m2);
-      if (g.h !== undefined && minutes === null) return null;
       const endIndex = first.end + range[0].length + dayEnd[0].length;
+      const minutes = readClock(g.P, g.h, g.m ?? g.m2, line.slice(endIndex));
+      if (minutes === undefined) return null;
       const hours = HOURS_TAIL_RE.exec(line.slice(endIndex));
-      if (UNPARSED_CLOCK_RE.test(line.slice(endIndex + (hours?.[0].length ?? 0)))) return null;
       kind = 'range';
       startAt = at(first, 'start');
       endAt = dayStart(end) + (hours || minutes === null ? DAY - 1 : minutes * 60);

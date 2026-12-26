@@ -320,6 +320,20 @@ test('abbreviated range end preserves an explicit clock and declines unparsed cl
   }
 });
 
+test('full dates follow the same clock rules as abbreviated ends', () => {
+  for (const line of [
+    '행사 기간: 12월 26일 ~ 12월 27일 오후 6시반', '행사 기간: 12월 26일 ~ 12월 27일 오후 6시 반까지',
+    '행사 기간: 12월 26일 ~ 12월 27일 18:70', '행사 기간: 12월 26일 ~ 12월 27일 18:xx',
+    '행사 기간: 12월 26일 ~ 12월 27일 오후 18시', '행사 기간: 12월 26일 ~ 12월 27일 24:30',
+    '사용 기한: 12/27 18:00:30까지', '시작: 12월 26일 오후 6시반',
+  ]) assert.deepEqual(extractSchedules(line, NOW), [], line);
+  assert.equal(extractSchedules('행사 기간: 12월 26일 ~ 12월 27일 오후 6시 30분', NOW)[0]?.endAt, kst('2026-12-27T18:30:00'));
+  assert.equal(extractSchedules('행사 기간: 12월 26일 ~ 12월 27일 24:00', NOW)[0]?.endAt, kst('2026-12-28T00:00:00'));
+  assert.equal(extractSchedules('12/26(토) 19:00 반포한강공원에서 만나요', NOW)[0]?.startAt, kst('2026-12-26T19:00:00'));
+  assert.equal(extractSchedules('12월 26일 오전 0시 공개', NOW)[0]?.startAt, kst('2026-12-26T00:00:00'));
+  assert.deepEqual(extractSchedules('12월 26일 3시간 연속 방송', NOW), [], 'a duration is not a clock time');
+});
+
 test('adaptive formatting that expands a valid preview never silently cuts source body', (t) => {
   t.mock.method(console, 'warn', () => {});
   const source = ['짧은 제목', ...Array(350).fill('#태그')].join('\n');
