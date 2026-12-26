@@ -100,7 +100,9 @@ check('rollout applies V2 only to fresh community messages and durable research 
   const delivery = readFileSync(join(SRC, 'researchDeliver.ts'), 'utf8');
   const enrich = readFileSync(join(SRC, 'researchEnrich.ts'), 'utf8');
   const memo = readFileSync(join(SRC, 'memoHandler.ts'), 'utf8');
-  assert.match(youtube, /renderDiscordComponentsV2WithFallback\(intent\)/);
+  const communityCard = readFileSync(join(SRC, 'youtubeCommunityCard.ts'), 'utf8');
+  assert.match(youtube, /composeCommunityMessages\(/);
+  assert.match(communityCard, /renderDiscordComponentsV2WithFallback\(\[card\]\)/);
   assert.match(delivery, /discordComponentsV2Mode === 'cards'/);
   assert.match(delivery, /renderDiscordComponentsV2WithFallback/);
   assert.doesNotMatch(enrich, /renderDiscordComponentsV2/);

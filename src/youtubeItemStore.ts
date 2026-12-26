@@ -108,6 +108,26 @@ export async function upsertYouTubeItem(
   }
 }
 
+/** Replace an item's latest layout observation. Bookkeeping only: never throws. */
+export async function updateYouTubeItemMetadata(
+  supabase: SupabaseClient,
+  input: { kind: string; youtubeId: string; metadata: Record<string, unknown> },
+): Promise<void> {
+  try {
+    const { data, error } = await supabase
+      .from('muel_youtube_items')
+      .update({ metadata: input.metadata })
+      .eq('kind', input.kind)
+      .eq('youtube_id', input.youtubeId)
+      .select('youtube_id');
+    if (error || !Array.isArray(data) || data.length !== 1) {
+      console.warn('[youtube] failed to update item metadata');
+    }
+  } catch {
+    console.warn('[youtube] failed to update item metadata');
+  }
+}
+
 /**
  * Atomically claim a YouTube/community item for delivery, keyed per source.
  *
