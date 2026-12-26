@@ -60,7 +60,9 @@ const TIME = String.raw`(?:\s*(?<P>오전|오후|午前|午後)?\s*(?<h>\d{1,2})
 const named = (source: string, suffix: string): string => source.replace(/\(\?<([A-Za-z]\d?)>/g, `(?<$1${suffix}>`);
 const POINT_RE = new RegExp(named(DATE + WEEKDAY + TIME, 'a'), 'gu');
 // "11월 6일(금) ~ 8일(일)": the end day borrows the start month.
-const DAY_ONLY_END_RE = /^\s*(\d{1,2})\s*[일日](?:\s*\(\s*([월화수목금토일月火水木金土日])\s*\))?/u;
+const DAY_ONLY_END_RE = new RegExp(String.raw`^\s*(?<D>\d{1,2})\s*[일日]` + WEEKDAY + TIME, 'u');
+// A clock-looking tail we could not parse must not become an invented end-of-day.
+const UNPARSED_CLOCK_RE = /^\s*(?:오전|오후|午前|午後|\d|[:：시時분分초秒반半])/u;
 
 const WEEKDAY_INDEX: Record<string, number> = {
   일: 0, 월: 1, 화: 2, 수: 3, 목: 4, 금: 5, 토: 6,
@@ -175,12 +177,20 @@ const readSchedule = (rawLine: string, now: number): ScheduleSignal | null => {
     const range = RANGE_RE.exec(after);
     const dayEnd = range ? DAY_ONLY_END_RE.exec(after.slice(range[0].length)) : null;
     if (range && dayEnd) {
-      const end = { ...first.day, day: Number(dayEnd[1]) };
-      if (!validDay(end, dayEnd[2])) return null;
+      const g = dayEnd.groups!;
+      const end = { ...first.day, day: Number(g.D) };
+      if (!validDay(end, g.W)) return null;
+      const minutes = toMinutes(g.P, g.h, g.m ?? g.m2);
+      if (g.h !== undefined && (minutes === null || Number(g.h) > 24
+        || (g.P && (Number(g.h) < 1 || Number(g.h) > 12))
+        || (Number(g.h) === 24 && minutes !== 24 * 60))) return null;
+      const endIndex = first.end + range[0].length + dayEnd[0].length;
+      const hours = HOURS_TAIL_RE.exec(line.slice(endIndex));
+      if (UNPARSED_CLOCK_RE.test(line.slice(endIndex + (hours?.[0].length ?? 0)))) return null;
       kind = 'range';
       startAt = at(first, 'start');
-      endAt = dayStart(end) + DAY - 1;
-      tailFrom = first.end + range[0].length + dayEnd[0].length;
+      endAt = dayStart(end) + (hours || minutes === null ? DAY - 1 : minutes * 60);
+      tailFrom = endIndex + (hours?.[0].length ?? 0);
     } else if (LEADING_TILDE_RE.test(line.slice(0, first.index)) || UNTIL_RE.test(after)) {
       kind = 'deadline';
       endAt = at(first, 'end');

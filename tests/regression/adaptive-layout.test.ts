@@ -303,3 +303,28 @@ test('layout record explicitly distinguishes unusable plans and failed analysis'
   assert.deepEqual(buildCommunityLayoutRecord({ analysis: 'failed', error: 'boom' }, [], outcome),
     { analysis: 'failed', error: 'boom', plan: 'not_attempted', trials: [], outcome });
 });
+
+
+test('abbreviated range end preserves an explicit clock and declines unparsed clock suffixes', () => {
+  for (const line of ['행사 기간: 12월 26일 ~ 27일 18:00', '행사 기간: 12월 26일 ~ 27일 오후 6시', '행사 기간: 12월 26일(토) ~ 27일(일) 오후 6시 0분']) {
+    const [range] = extractSchedules(line, NOW);
+    assert.equal(range?.endAt, kst('2026-12-27T18:00:00'), line);
+    assert.match(range!.text, /18:00|오후 6시/);
+  }
+  assert.equal(extractSchedules('행사 기간: 12월 26일 ~ 27일 10:00~19:00', NOW)[0]?.endAt, kst('2026-12-27T23:59:59'));
+  for (const line of ['행사 기간: 12월 26일 ~ 27일 18:xx', '행사 기간: 12월 26일 ~ 27일 오후 18시', '행사 기간: 12월 26일 ~ 27일 18:70', '행사 기간: 12월 26일 ~ 27일 오후 6시반']) {
+    assert.deepEqual(extractSchedules(line, NOW), [], line);
+  }
+});
+
+test('adaptive formatting that expands a valid preview never silently cuts source body', (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const source = ['짧은 제목', ...Array(350).fill('#태그')].join('\n');
+  assert.ok(source.length < 1_950);
+  const { messages, trials } = composeAll(source, { layoutMode: 'shadow' });
+  assert.deepEqual(messages.map((message) => message.layout), ['fixed']);
+  assert.equal(trials[0]?.usable, false);
+  assert.match(trials[0]?.reason ?? '', /would be cut/);
+  const on = composeAll(source, { layoutMode: 'on' });
+  assert.deepEqual(on.messages.map((message) => message.layout), ['fixed']);
+});

@@ -38,10 +38,16 @@ const addBlock = (container: ContainerBuilder, block: LayoutBlock, plan: LayoutP
     case 'schedule':
       addText(container, textDisplay(block.lines.join('\n')));
       return;
-    case 'body':
+    case 'body': {
+      // Formatting can expand a preview after the initial body split (e.g.
+      // every hashtag line gets a prefix). Never count a truncated plan as
+      // usable or lose its source text in adaptive mode.
+      const text = textDisplay(block.text, DISCORD_SAFE.communityBodyNoImage);
+      if (block.text.trim() && text?.data.content !== block.text.trim()) throw new Error('Adaptive body would be cut');
       addSeparator(container);
-      addText(container, textDisplay(block.text, DISCORD_SAFE.communityBodyNoImage));
+      addText(container, text);
       return;
+    }
     case 'highlights':
       addText(container, textDisplay(`### 주요 내용\n${block.items.map((item) => `- ${item}`).join('\n')}`));
       return;
