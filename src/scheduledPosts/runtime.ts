@@ -64,9 +64,8 @@ const toClaimed = (row: { id: string; claimed_at: string; attempts: number }): C
 
 /**
  * Close an announcement's local day without posting it. Write this before the
- * schedule change that would make it newly overdue. Preserve posted/pending
- * claims; a released claim may be closed so a previous retry cannot send at
- * the newly overdue time.
+ * schedule change that would make it newly overdue. A posted claim is left as
+ * is; a pending or released one can no longer be retried at the new time.
  */
 export const skipAnnouncementOccurrence = async (
   supabase: SupabaseClient,
@@ -87,11 +86,15 @@ export const skipAnnouncementOccurrence = async (
     throwIfError(error, 'skip occurrence failed');
     return;
   }
+  // Another claim owns this day, possibly under a legacy date-and-time key. Use
+  // up its attempts in one statement: a send in flight may still finish, but
+  // neither its failure nor an already released claim can be retried later.
   const { error: closeError } = await supabase.from('muel_scheduled_runs')
-    .update({ status: 'failed', last_error: 'skipped: the schedule was changed after this time had passed' })
-    .eq('kind', 'announcement').eq('ref_id', String(row.id)).eq('occurrence_key', occurrenceKey)
-    .eq('status', 'released');
-  throwIfError(closeError, 'close released occurrence failed');
+    .update({ attempts: MAX_RUN_ATTEMPTS, last_error: 'skipped: the schedule was changed after this time had passed' })
+    .eq('kind', 'announcement').eq('ref_id', String(row.id))
+    .like('occurrence_key', `${occurrenceKey}%`)
+    .in('status', ['pending', 'released']);
+  throwIfError(closeError, 'close claimed occurrence failed');
 };
 
 export const createSupabaseScheduledPostStore = (supabase: SupabaseClient): ScheduledPostStore => ({
