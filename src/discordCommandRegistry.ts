@@ -361,7 +361,7 @@ export const registerMuelWikiCommand = async (
     registrationStatus.lastRegisteredAt=new Date().toISOString();
     registrationStatus.registered=[...new Set([...registrationStatus.registered,manifest.name])];
     registrationStatus.lastError=null;
-    console.info('[discord] wiki command registered', {name:manifest.name,contexts:[0,1,2],integrationTypes:[0,1],searchDefault:'wikipedia',disclosureVerified:true});
+    console.info('[discord] wiki command registered', {name:manifest.name,contexts:[0,1,2],integrationTypes:[0,1],searchDefault:'wikipedia-confirmation',disclosureVerified:true});
   }catch{
     registrationStatus.lastError='wiki command registration failed or unverified';
     throw new Error(registrationStatus.lastError);

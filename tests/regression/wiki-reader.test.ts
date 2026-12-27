@@ -235,13 +235,13 @@ test('obvious private identifiers never fetch, enter a source link, or appear in
  const bad=['person@example.com','010-1234-5678','+82 10 1234 5678','123456789012345678','sk-proj-abcdefghijklmnopqrstuvwxyz1234567890','api key: ABCXYZsecret','Bearer abcdefghiJKL','ghp_abcdefghijklmnopqrstuvwxyz','비밀번호: example'];
  for(const query of bad){
   assert.equal(normalizeWikiQuery(query),null,query);
-  await assert.rejects(searchWiki(query,0,async()=>{assert.fail('unexpected fetch');}));
-  let replied=false;
+  let calls=0;await assert.rejects(searchWiki(query,0,async()=>{calls++;throw new Error('unexpected fetch');}));assert.equal(calls,0);
+  let replied=false,deferred=0;
   await handleWikiCommand({user:{id:'owner'},options:{getString:(n:string)=>n==='문서'?query:'wikipedia'},reply:async(o:any)=>{
     assert.ok(o.flags.includes(MessageFlags.Ephemeral));const text=JSON.stringify(o.components.map((x:any)=>x.toJSON()));
     assert.ok(!text.includes(query));assert.ok(!text.includes('https://'));replied=true;
-  },deferReply:async()=>assert.fail('invalid query must not defer then fetch')} as any);
-  assert.ok(replied);
+  },deferReply:async()=>{deferred++;throw new Error('invalid query must not defer');}} as any);
+  assert.ok(replied);assert.equal(deferred,0);
  }
  for(const q of ['C++','2026년','Unity 6000.3.19f1','스텔라리스 2.5.1','김성범 교수'])assert.equal(normalizeWikiQuery(q),q);
 });
