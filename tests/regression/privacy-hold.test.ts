@@ -169,3 +169,46 @@ test('limited prompts do not reach a second provider or a database, even on erro
   assert.match(system, /minimum non-sensitive detail/);
   assert.match(system, /not the entire transcript/);
 });
+
+test('legacy social eval is blocked before any DB read on active privacy hold even if enabled', async t => {
+  const { config } = await import('../../src/config.js');
+  const { runSocialEval } = await import('../../src/socialEval.js');
+  const old = config.enableSocialEval;
+  t.after(() => { config.enableSocialEval = old; });
+  config.enableSocialEval = true;
+  let reads = 0;
+  const db = new Proxy({}, { get() { reads++; throw new Error('unexpected DB access'); } });
+  const net = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected provider call'); });
+  await runSocialEval(db as any);
+  assert.equal(reads, 0);
+  assert.equal(net.mock.callCount(), 0);
+});
+
+test('synthetic social evaluator uses only static prompt and committed fake fixtures; mock labels do not imply model validation', async t => {
+  const net = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected provider call'); });
+  const { syntheticEvalPrompts, runSyntheticSocialEval, SYNTHETIC_GEMINI_CANDIDATE } = await import('../../src/socialEvalSynthetic.js');
+  const prompts = syntheticEvalPrompts();
+  assert.equal(prompts.length, 5);
+  for (const prompt of prompts) {
+    assert.deepEqual(Object.keys(prompt).sort(), ['id', 'messages', 'system']);
+    assert.equal(prompt.messages.length, 1);
+    assert.equal(prompt.messages[0]?.role, 'user');
+    assert.match(prompt.system, /Use only the current request/);
+  }
+  const candidate = runSyntheticSocialEval();
+  assert.equal(candidate.candidateModel, SYNTHETIC_GEMINI_CANDIDATE);
+  assert.equal(candidate.passed, 5);
+  assert.equal(runSyntheticSocialEval('synthetic-reference-mock').passed, 5);
+  assert.equal(runSyntheticSocialEval('gemini-candidate-mock', 'negative').passed, 0);
+  assert.equal(candidate.modelQualityVerified, false);
+  assert.equal(candidate.productionGroqValidated, false);
+  assert.equal(candidate.providerCalls, 0);
+  assert.equal(candidate.databaseCalls, 0);
+  assert.throws(() => runSyntheticSocialEval('gemini-candidate-mock', 'expected', 'unreviewed-model'));
+  assert.throws(() => runSyntheticSocialEval('unreviewed-label' as any));
+  assert.throws(() => runSyntheticSocialEval('gemini-candidate-mock', 'live-input' as any));
+  assert.equal(net.mock.callCount(), 0);
+  // Prevent a future transitive production adapter being imported into this offline mode.
+  const source = readFileSync(new URL('../../src/socialEvalSynthetic.ts', import.meta.url), 'utf8');
+  assert.deepEqual([...source.matchAll(/^import .*? from ['"]([^'"]+)['"]/gm)].map(x => x[1]), ['./privacyHold.js']);
+});
