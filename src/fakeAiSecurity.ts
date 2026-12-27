@@ -93,3 +93,8 @@ export function bindDisplayedGameRound(state:GameControlSnapshot, shown:{round:s
     report_round:shown.kind==='timeout'?null:shown.round,
   };
 }
+
+/** Never render a body after its exact live round/consent validation failed. */
+export function guardedFakeAiText(text:string,allowed:boolean):string {
+  return allowed?text:'이전 거래가 끝났거나 동의 상태가 바뀌어 내용을 표시하지 않았어. 새 상태를 확인해 줘.';
+}

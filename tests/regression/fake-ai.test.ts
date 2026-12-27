@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { encryptFakeAi,decryptFakeAi,validateFakeAiText,isFakeAiCard,requestFakeAiGroq,bindFakeAiControl,readFakeAiControl,probeFakeAiCleanup,fakeAiCohort,explicitGameBotDm,bindDisplayedGameRound } from '../../src/fakeAiSecurity.js';
+import { encryptFakeAi,decryptFakeAi,validateFakeAiText,isFakeAiCard,requestFakeAiGroq,bindFakeAiControl,readFakeAiControl,probeFakeAiCleanup,fakeAiCohort,explicitGameBotDm,bindDisplayedGameRound,guardedFakeAiText } from '../../src/fakeAiSecurity.js';
 const key=Buffer.alloc(32,1), id='00000000-0000-4000-8000-000000000001';
 test('text-only: reject obvious personal identifiers, mentions and URLs',()=>{
   for(const raw of ['<@123456789012345678>','call me 010-1234-5678','x@example.com','https://example.com','www.example.com','[link](abc)','foo\u200bbar','a'.repeat(801)]) assert.equal(validateFakeAiText(raw),null,raw);
@@ -90,4 +90,13 @@ test('displayed Q1 card never rebinds answer/cancel/report to new Q2 from a stat
   assert.equal(readFakeAiControl(key,actor,bindFakeAiControl(key,actor,'cancel',epoch,shown.cancel_round!))?.round,id);
   assert.equal(bindDisplayedGameRound(state,{round:id,kind:'result'}).cancel_round,null);
   assert.equal(bindDisplayedGameRound(state,{round:id,kind:'timeout'}).report_round,null);
+});
+
+test('Q1 body read must be suppressed after final authorization fails',()=>{
+  const body='private synthetic Q1';
+  assert.equal(guardedFakeAiText(body,true),body);
+  assert.doesNotMatch(guardedFakeAiText(body,false),/private synthetic Q1/);
+  const adapter=readFileSync('src/fakeAiGame.ts','utf8');
+  assert.match(adapter,/shown\.kind==='question'\?'confirm_question':'confirm_result'/);
+  assert.ok(adapter.indexOf('text=guardedFakeAiText(text,allowed)')<adapter.indexOf('await respondCard(interaction,commandCard(FAKE_AI_CARD_PREFIX'));
 });

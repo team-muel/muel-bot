@@ -39,12 +39,14 @@ begin
   assert pg_temp.act(c,'claim','c4',q,a)->>'code'='unavailable';
   assert (select extract(epoch from answer_until-updated_at)=240 from public.fake_ai_rounds where id=q);
   assert pg_temp.act(b,'question','b5',q,a)->>'cipher'=cipher;
+  assert pg_temp.act(b,'confirm_question','b5-confirm',q)->>'code'='content_allowed';
   assert pg_temp.act(c,'answer','c5',q,a,cipher)->>'code'='unavailable';
   assert pg_temp.act(b,'answer','b6',q,a,cipher)->>'code'='answered';
   assert pg_temp.act(b,'answer','b6',q,a,cipher)->>'code'='answered';
   assert pg_temp.act(b,'answer','b7',q,a,cipher)->>'code'='unavailable';
   assert (select credits from public.fake_ai_accounts where user_id=b)=2;
   assert pg_temp.act(a,'result','a3')->>'cipher'=cipher;
+  assert pg_temp.act(a,'confirm_result','a3-confirm',q)->>'code'='content_allowed';
   assert pg_temp.act(c,'result','c6')->>'code'='empty';
   assert (select question_cipher is null from public.fake_ai_rounds where id=q);
   assert pg_temp.act(b,'off','100000000000000103')->>'code'='off';
@@ -87,10 +89,13 @@ begin
   perform pg_temp.act(c,'shift','c12');
   assert pg_temp.act(b,'ask','b14',q5,null,cipher)->>'code'='queued';
   assert pg_temp.act(c,'claim','c13',q5,b)->>'code'='claimed';
+  assert pg_temp.act(c,'question','read-q5',q5,b)->>'cipher'=cipher;
+  assert pg_temp.act(c,'confirm_question','q5-before-report',q5)->>'code'='content_allowed';
   r:=pg_temp.act(c,'report','c14',q5); assert r->>'code'='report' and r->>'receipt' is not null;
   assert pg_temp.act(c,'report','c14',q5)->>'code'='report';
   assert (select count(*) from public.fake_ai_reports where round_id=q5 and reporter_id=c)=1;
   assert (select state='reported' and question_cipher is null and answer_cipher is null from public.fake_ai_rounds where id=q5);
+  assert pg_temp.act(c,'confirm_question','q5-after-report',q5)->>'code'='unavailable';
   assert (select credits from public.fake_ai_accounts where user_id=b)=2;
   assert pg_temp.act(b,'ask','b15',q6,null,cipher)->>'code'='queued';
   assert pg_temp.act(b,'cancel','b16',q6)->>'code'='cancel';
@@ -98,6 +103,7 @@ begin
   assert (select credits from public.fake_ai_accounts where user_id=b)=2;
   update public.fake_ai_rounds set result_until=clock_timestamp()-interval '1 second' where id=q;
   perform public.fake_ai_cleanup();
+  assert pg_temp.act(a,'confirm_result','q1-after-expiry',q)->>'code'='unavailable';
   assert pg_temp.act(a,'result','a4')->>'code'='result_expired';
   assert (select count(*) from public.fake_ai_rounds where question_cipher is not null or answer_cipher is not null)=0;
   raise notice 'PASS fake AI: consent, two actors, expiry, replay, refund, scope, retention';

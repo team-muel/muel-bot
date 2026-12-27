@@ -166,6 +166,18 @@ begin
     select * into r from public.fake_ai_rounds where id=p_round and worker_id=p_actor and state='claimed' and answer_until>t and asker_id=p_partner;
     if not found then res := jsonb_build_object('code','unavailable');
     else res := jsonb_build_object('code','question','round',r.id,'cipher',r.question_cipher); end if;
+  elsif p_action='confirm_question' then
+    -- Final metadata-only authorization check just before a private render.
+    select * into r from public.fake_ai_rounds where id=p_round and worker_id=p_actor
+      and state='claimed' and answer_until>t and question_cipher is not null;
+    if found and exists(select 1 from public.fake_ai_accounts where user_id=r.asker_id and opted_in) then
+      res := jsonb_build_object('code','content_allowed');
+    else res := jsonb_build_object('code','unavailable'); end if;
+  elsif p_action='confirm_result' then
+    select * into r from public.fake_ai_rounds where id=p_round and asker_id=p_actor
+      and state='answered' and result_until>t and answer_cipher is not null;
+    if found then res := jsonb_build_object('code','content_allowed');
+    else res := jsonb_build_object('code','unavailable'); end if;
   elsif p_action='answer' then
     select * into r from public.fake_ai_rounds where id=p_round and worker_id=p_actor and asker_id=p_partner;
     if not found or r.state<>'claimed' or r.answer_until<=t or p_cipher is null or length(p_cipher)<32 or length(p_cipher)>6000 then

@@ -11,7 +11,7 @@ import {
 import { config } from './config.js';
 import { commandCard, respondCard } from './commandReply.js';
 import { getSupabaseClient } from './supabase.js';
-import { FAKE_AI_CARD_PREFIX, fakeAiKey, validateFakeAiText, encryptFakeAi, decryptFakeAi, requestFakeAiGroq, bindFakeAiControl, readFakeAiControl, probeFakeAiCleanup, fakeAiCohort, explicitGameBotDm, bindDisplayedGameRound } from './fakeAiSecurity.js';
+import { FAKE_AI_CARD_PREFIX, fakeAiKey, validateFakeAiText, encryptFakeAi, decryptFakeAi, requestFakeAiGroq, bindFakeAiControl, readFakeAiControl, probeFakeAiCleanup, fakeAiCohort, explicitGameBotDm, bindDisplayedGameRound, guardedFakeAiText } from './fakeAiSecurity.js';
 
 export const FAKE_AI_COMMAND_NAME = '가짜ai';
 const PREFIX = 'fake-ai:';
@@ -84,6 +84,14 @@ async function card(interaction:GameInteraction,text:string,_active=false,allow=
       if(r.code==='fallback_available'&&(!shown||shown.round===r.round))state.round=r.round;
       else state.round=undefined;
     }
+  }
+  // For a body-read card, recheck the same live round immediately before
+  // rendering. Do not send stale decrypted text if the asker withdrew or the
+  // result retention/report state changed during the earlier RPC.
+  if(shown&&(shown.kind==='question'||shown.kind==='result')){
+    const allowed=!!(allow&&state?.opted_in&&state.epoch===expectedEpoch&&expectedEpoch&&
+      (await rpc(interaction.user.id,shown.kind==='question'?'confirm_question':'confirm_result',interaction.id,{round:shown.round,epoch:expectedEpoch})).code==='content_allowed');
+    text=guardedFakeAiText(text,allowed);
   }
   await respondCard(interaction,commandCard(FAKE_AI_CARD_PREFIX+'비공개 놀이',text,{
     footer:text.startsWith('AI fallback (Groq)')?'가짜AI · Groq AI 응답 / 텍스트 전용 · private-game/v1':'가짜AI · 인간 참여 놀이 / 가상 크레딧 / 텍스트 전용 · private-game/v1',
