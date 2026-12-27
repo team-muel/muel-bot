@@ -162,7 +162,7 @@ const handlePrivacyLimitedMention = async (client: Client<true>, message: Messag
   }
   try {
     const explanation = await operatorDeliveryAlertResponse({
-      owner: message.attachments.size === 0 && Boolean(mailboxOwner(gatewayMailboxScope(config.opsOperatorDiscordUserId,
+      owner: Boolean(mailboxOwner(gatewayMailboxScope(config.opsOperatorDiscordUserId,
         message.author.id, message.guildId, message.channel))),
       channelId: message.channelId,
       referenceChannelId: message.reference?.channelId,
