@@ -15,6 +15,8 @@ test('Discord mention identifiers are minimized', () => {
   assert.equal(minimizeDiscordPrompt('hello <@123> <@!456> <@&789> <#123>'), 'hello [사용자] [사용자] [역할] [채널]');
   assert.match(privacyNotice(true), /\/정책/);
   assert.match(privacyNotice(false), /아카이브 대상이 아니야/);
+  assert.match(privacyNotice(false), /바로 앞 알림도 자동으로 읽지 않아/);
+  assert.match(privacyNotice(true), /아카이브가 있어도 지금 AI 답변에 연결되는 것은 아니야/);
 });
 test('message ingress, worker reads, feedback, and direct reply have privacy gates', () => {
   const src = (p: string) => readFileSync(new URL('../../src/' + p, import.meta.url), 'utf8');
@@ -99,8 +101,10 @@ test('limited prompts do not reach a second provider or a database, even on erro
   let success = false;
   let failureStatus = 503;
   const calls: string[] = [];
-  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+  const payloads: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     calls.push(new URL(input instanceof Request ? input.url : String(input)).hostname);
+    payloads.push(input instanceof Request ? await input.clone().text() : typeof init?.body === 'string' ? init.body : '');
     if (success) return Response.json({
       id: 'fixture', object: 'chat.completion', created: 1, model: 'fixture',
       choices: [{ index: 0, message: { role: 'assistant', content: '반가워요.' }, finish_reason: 'stop' }],
@@ -144,8 +148,29 @@ test('limited prompts do not reach a second provider or a database, even on erro
   assert.deepEqual(calls, ['factchat-cloud.mindlogic.ai']);
   calls.length = 0;
   Object.assign(config, { chatProvider: 'groq', groqApiKey: 'fixture' });
-  const groqReply = await run();
+  const currentQuestion = '이 알림이 왜 생긴 거야?';
+  // Even if a caller accidentally supplies archive data to the text-only
+  // request at runtime, it must never reach a provider or a database.
+  const groqReply = await generateMuelReply({
+    mode: 'text-only', userText: currentQuestion,
+    history: [{ id: 'old', role: 'assistant', parts: [{ type: 'text', text: 'SYNTHETIC_PRIVATE_OLD_ALERT' }] }],
+    authorName: 'SYNTHETIC_PRIVATE_AUTHOR',
+    supabase: new Proxy({}, { get() { throw Error('unexpected database access'); } }),
+  } as unknown as Parameters<typeof generateMuelReply>[0]);
   assert.equal(groqReply.text, '반가워요.');
   assert.equal(groqReply.provider, 'groq');
   assert.deepEqual(calls, ['api.groq.com']);
+  const body = payloads.at(-1)!;
+  assert.ok(body.length > 0);
+  assert.doesNotMatch(body, /SYNTHETIC_PRIVATE_/);
+  const messages = (JSON.parse(body) as { messages: Array<{ role: string; content: unknown }> }).messages;
+  const system = messages.filter(message => message.role === 'system').map(message => JSON.stringify(message.content)).join('\n');
+  const user = messages.filter(message => message.role === 'user');
+  assert.equal(user.length, 1);
+  assert.match(JSON.stringify(user[0]!.content), /이 알림이 왜 생긴 거야/);
+  assert.equal(messages.some(message => message.role === 'assistant' || message.role === 'tool'), false);
+  assert.match(system, /natural casual 반말/);
+  assert.match(system, /does not make that conversation accessible to the AI/);
+  assert.match(system, /minimum non-sensitive detail/);
+  assert.match(system, /not the entire transcript/);
 });
