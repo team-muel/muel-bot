@@ -1,20 +1,50 @@
-name: Mailbox migration filename
+name: Mailbox migration SQL verification
 on:
   push:
     branches: [hr286/prep-mailbox-migration-name]
 permissions:
   contents: read
 jobs:
-  generate:
+  check:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: mailbox_test
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: fixture
+      PGUSER: postgres
+      PGHOST: localhost
+      PGDATABASE: mailbox_test
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - run: npm ci
-      - run: |
-          npx --no-install supabase migration new --help
-          npx --no-install supabase migration new ops_mailbox_mode
-          ls supabase/migrations/*_ops_mailbox_mode.sql
+      - name: Apply exact additive migration and verify roles and stale revision handling
+        run: |
+          sha256sum supabase/migrations/20261227003120_ops_mailbox_mode.sql
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          create role anon nologin;
+          create role authenticated nologin;
+          create role service_role nologin bypassrls;
+          alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+          alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
+          SQL
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227003120_ops_mailbox_mode.sql
+          psql -v ON_ERROR_STOP=1 -f tests/mailbox-mode-isolated.sql
+          psql -v ON_ERROR_STOP=1 -Atc "set role service_role; select pg_sleep(1); select public.set_ops_mailbox_mode('100000000000000002', true,'100000000000000010')" > /tmp/older-mailbox-result &
+          older=$!
+          sleep 0.2
+          psql -v ON_ERROR_STOP=1 -Atc "set role service_role; select public.set_ops_mailbox_mode('100000000000000002', false,'100000000000000011')" | grep -x t
+          wait "$older"
+          grep -x f /tmp/older-mailbox-result
+          result="$(psql -Atc "set role service_role; select enabled||':'||revision from public.ops_mailbox_mode where operator_id='100000000000000002'")"
+          echo "$result"
+          grep -x 'false:100000000000000011' <<< "$result"
