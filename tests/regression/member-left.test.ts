@@ -132,3 +132,15 @@ test('Home-equivalent synthetic bridge: fresh actor guard, fixed channel, read/s
     authorize:async s=>++authorizations<3?deps.authorize(s):null})).state,'denied');
   assert.equal(sends,1);assert.equal(settled,'failed');
 });
+
+test('excluded departure-only history page advances raw cursor without claiming repairs',async()=>{
+ const {reconcileForwardSlice}=await import('../../src/archivist/channelHistoryReconcile.js');
+ let repaired=0;const checkpoints:Array<{cursor:string;caughtUp:boolean}>=[];
+ const row={id:'101',author:{id:actor},client:{user:{id:actor}},embeds:rendered(renderMemberLeft(snapshot,{...defaultMemberLeftSettings(GODAK_LEFT_CHANNEL)}))};
+ const result=await reconcileForwardSlice({cursor:'100',fetchPage:async after=>after==='100'?[row]:[],
+   persist:async rows=>{repaired+=rows.filter(r=>!isOwnMemberLeftLog(r)).length;},
+   checkpoint:async(cursor,caughtUp)=>{checkpoints.push({cursor,caughtUp});}});
+ assert.equal(repaired,0);assert.equal(result.cursor,'101');assert.equal(result.checked,1);assert.equal(result.caughtUp,true);
+ assert.deepEqual(checkpoints,[{cursor:'101',caughtUp:false},{cursor:'101',caughtUp:true}]);
+ assert.match(readFileSync('src/archivist/channelHistoryReconcile.ts','utf8'),/eligibleRows = rows\.filter[\s\S]*const missing = eligibleRows\.filter[\s\S]*const incomplete = eligibleRows\.filter/);
+});

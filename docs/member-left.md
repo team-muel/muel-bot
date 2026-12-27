@@ -19,3 +19,5 @@ Tree may authenticate a user via server-side Discord identity, then insert a pen
 - Isolated Home-equivalent workflow: genuine PostgreSQL schema/ACL/claim/receipt and actual processor/renderer, synthetic Discord sink, no network to Discord. This is not actual Home or live member leave validation. Real Home send is a separately verified step.
 
 - DB admission is atomic across replicas: max 20 global pending/claimed, 8 per guild, 60 global requests/minute, 12/guild/minute, 6/actor/minute, 4/actor/guild/minute, one test request/actor/guild/minute. Admission rows only keep actor/guild/operation for ~60 seconds, cleaned by running worker/admission; test claims independently cap one actual dispatch/guild/minute even if previous outcome uncertain. Rate-limited insert P0001 maps to bounded generic UI error, never retry automatically.
+
+- Exact claimed request ID, actor/guild, submitted payload and unexpired TTL are checked within the save/test-claim SQL transactions themselves, not just in Node before a potentially delayed HTTP request.

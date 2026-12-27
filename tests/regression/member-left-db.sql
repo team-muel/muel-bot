@@ -78,9 +78,12 @@ begin
   end;
   assert (select count(*) from public.muel_member_left_admin_requests where guild_id=g)=4;
   delete from public.muel_member_left_admin_requests where guild_id=g;
-  assert public.muel_member_left_claim_test(g,repeat('a',64)) is not null;
-  assert public.muel_member_left_claim_test(g,repeat('b',64)) is null;
+  r:=gen_random_uuid();
+  insert into public.muel_member_left_admin_requests(id,guild_id,actor_id,operation,payload,expires_at) values(r,g,'100000000000000093','test',jsonb_build_object('channel_id','100000000000000094','test_confirmed',true),now()+interval '40 seconds');
+  perform public.muel_member_left_claim_request();
+  assert public.muel_member_left_claim_test(r,g,'100000000000000093','100000000000000094',repeat('a',64)) is not null;
+  assert public.muel_member_left_claim_test(r,g,'100000000000000093','100000000000000094',repeat('b',64)) is null;
   assert not has_table_privilege('anon','public.muel_member_left_admin_admissions','SELECT');
-  assert not has_function_privilege('authenticated','public.muel_member_left_claim_test(text,text)','EXECUTE');
+  assert not has_function_privilege('authenticated','public.muel_member_left_claim_test(uuid,text,text,text,text)','EXECUTE');
 end $$;
 reset role;

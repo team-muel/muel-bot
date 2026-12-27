@@ -27,13 +27,12 @@ const deps={
     return data?JSON.parse(data):null;
   },
   recent:async()=>JSON.parse(sql("select coalesce(json_agg(x),'[]') from (select kind,status,created_at,sent_at from public.muel_member_left_deliveries where guild_id="+lit(home)+" order by created_at desc limit 20)x")),
-  save:async(g:string,settings:MemberLeftSettings,expected:string|null)=>{
-    if(expected!==null)return false; // Fixture creates once; CAS separately verified in SQL.
-    return sql("insert into public.muel_member_left_configs select (jsonb_populate_record(null::public.muel_member_left_configs,"+toJson({...settings,guild_id:g,updated_at:new Date().toISOString()})+")).* returning guild_id")===g;
+  save:async(g:string,settings:MemberLeftSettings,expected:string|null,reqId:string,actorId:string)=>{
+    return sql('select public.muel_member_left_save_config('+[lit(reqId)+'::uuid',lit(g),lit(actorId),toJson(settings),expected===null?'null':lit(expected)].join(',')+')')==='t';
   },
-  claimTest:async(g:string,id:string)=>{
+  claimTest:async(g:string,id:string,actorId:string,channelId:string)=>{
     const digest=createHmac('sha256','synthetic-key').update('synthetic fixtured request:'+id).digest('hex');
-    return sql('select public.muel_member_left_claim_test('+lit(g)+','+lit(digest)+')')||null;
+    return sql('select public.muel_member_left_claim_test('+[lit(id)+'::uuid',lit(g),lit(actorId),lit(channelId),lit(digest)].join(',')+')')||null;
   },
   settle:async(g:string,id:string,status:string,messageId?:string)=>{
     assert.equal(status,'sent');

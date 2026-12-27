@@ -27,8 +27,8 @@ type AdminDeps={
   authorize(scope:MemberLeftScope,actorId:string):Promise<AllowedChannel|null>;
   load(guildId:string):Promise<MemberLeftConfig|null>;
   recent(guildId:string):Promise<Recent[]>;
-  save(guildId:string,settings:MemberLeftSettings,expected:string|null):Promise<boolean>;
-  claimTest(guildId:string,requestId:string):Promise<string|null>;
+  save(guildId:string,settings:MemberLeftSettings,expected:string|null,requestId:string,actorId:string):Promise<boolean>;
+  claimTest(guildId:string,requestId:string,actorId:string,channelId:string):Promise<string|null>;
   settle(guildId:string,claimId:string,state:DeliveryStatus,messageId?:string):Promise<boolean>;
   runtimeEnabled:boolean;
   now():number;
@@ -81,7 +81,7 @@ export const processMemberLeftAdminRequest=async(raw:unknown,deps:AdminDeps):Pro
       const {expected_updated_at,...settings}=save.data;
       if(!allowedSettings(scope,settings)||settings.enabled&&!deps.runtimeEnabled)return denied();
       if(!await authorize())return denied();
-      return await deps.save(scope.guildId,settings,expected_updated_at)?done({ok:true}):failed();
+      return await deps.save(scope.guildId,settings,expected_updated_at,r.id,r.actor_id)?done({ok:true}):failed();
     }
     const test=memberLeftTestSchema.safeParse(r.payload);
     if(!test.success || scope.name!=='home' || test.data.channel_id!==scope.channelId)return denied();
@@ -96,7 +96,7 @@ export const processMemberLeftAdminRequest=async(raw:unknown,deps:AdminDeps):Pro
     },settings);
     const fresh=await authorize();
     if(!fresh)return denied();
-    const claim=await deps.claimTest(scope.guildId,r.id);
+    const claim=await deps.claimTest(scope.guildId,r.id,r.actor_id,scope.channelId);
     if(!claim)return failed();
     try {
       const rechecked=await authorize();
@@ -141,22 +141,21 @@ const dependencies=(client:Client<true>,db:SupabaseClient):AdminDeps=>({
     if(error)throw new Error('recent unavailable');
     return recentSchema.parse(data);
   },
-  save:async(guildId,settings,expected)=>{
-    // Channel/guild and all fields are already validated. DB trigger advances
-    // revision even within the same clock tick; CAS rejects old browser edits.
-    if(expected===null) {
-      const {data,error}=await db.from('muel_member_left_configs').insert({guild_id:guildId,...settings}).select('guild_id').maybeSingle();
-      return !error&&data?.guild_id===guildId;
-    }
-    const {data,error}=await db.from('muel_member_left_configs').update(settings)
-      .eq('guild_id',guildId).eq('updated_at',expected).select('guild_id').maybeSingle();
-    return !error&&data?.guild_id===guildId;
+  save:async(guildId,settings,expected,requestId,actorId)=>{
+    // The exact unexpired claimed request is checked inside the DB transaction,
+    // in addition to Node's fresh authorization and CAS revision.
+    const {data,error}=await db.rpc('muel_member_left_save_config',{
+      p_request_id:requestId,p_guild_id:guildId,p_actor_id:actorId,p_settings:settings,p_expected_updated_at:expected,
+    });
+    return !error&&data===true;
   },
-  claimTest:async(guildId,requestId)=>{
+  claimTest:async(guildId,requestId,actorId,channelId)=>{
     const secret=memberLeftSecret();
     if(!secret)return null;
     const key=createHmac('sha256',secret).update('muel-member-left-test-v1\0'+guildId+'\0'+requestId).digest('hex');
-    const {data,error}=await db.rpc('muel_member_left_claim_test',{p_guild_id:guildId,p_key:key});
+    const {data,error}=await db.rpc('muel_member_left_claim_test',{
+      p_request_id:requestId,p_guild_id:guildId,p_actor_id:actorId,p_channel_id:channelId,p_key:key,
+    });
     return !error&&typeof data==='string'&&/^\d+$/.test(data)?data:null;
   },
   settle:(guildId,id,state,messageId)=>settleMemberLeftDelivery(db,guildId,id,state,messageId),

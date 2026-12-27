@@ -46,7 +46,7 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227063000_muel_member_left.sql
       - name: Verify ACLs, dedupe, separate memberships and request replay
         run: psql -v ON_ERROR_STOP=1 -f tests/regression/member-left-db.sql
-      - name: Concurrency: two workers attempt one departure
+      - name: 'Concurrency: two workers attempt one departure'
         run: |
           set -eu
           psql -v ON_ERROR_STOP=1 -qAtc "update public.muel_member_left_configs set enabled=true where guild_id='100000000000000001';"

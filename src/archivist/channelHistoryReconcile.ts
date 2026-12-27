@@ -1,5 +1,6 @@
 import type { Client, Message } from 'discord.js';
 import type { ArchiveStore } from './store.js';
+import { isOwnMemberLeftLog } from '../memberLeft.js';
 
 type CursorRow = { id: string };
 type SliceOptions<T extends CursorRow> = {
@@ -157,8 +158,12 @@ export const startChannelHistoryReconcileWorker = (client: Client<true>, store: 
             if (rows.some((row) => row.channelId !== channelId || row.guildId !== store.guildId)) {
               throw new Error('history page crossed configured scope');
             }
+            // Keep raw page cursor advancement intact, but exclude privacy-sensitive
+            // own departure cards from archive lookup and repair accounting.
+            const eligibleRows = rows.filter(row => !isOwnMemberLeftLog(row));
+            if (eligibleRows.length === 0) return;
             setHistoryPhase('compare_archived_payload', channelId);
-            const messageIds = rows.map((row) => row.id);
+            const messageIds = eligibleRows.map((row) => row.id);
             const [existing, richText, embeds, components] = await Promise.all([
               db.from('messages').select('message_id,tombstoned').in('message_id', messageIds),
               db.from('message_rich_text').select('message_id').in('message_id', messageIds),
@@ -180,8 +185,8 @@ export const startChannelHistoryReconcileWorker = (client: Client<true>, store: 
             };
             const embedCounts = countById(embeds.data);
             const componentCounts = countById(components.data);
-            const missing = rows.filter((row) => !known.has(row.id));
-            const incomplete = rows.filter((row) => known.has(row.id) && !known.get(row.id) && (
+            const missing = eligibleRows.filter((row) => !known.has(row.id));
+            const incomplete = eligibleRows.filter((row) => known.has(row.id) && !known.get(row.id) && (
               !projected.has(row.id)
               || (embedCounts.get(row.id) ?? 0) < row.embeds.length
               || (componentCounts.get(row.id) ?? 0) < row.components.length
