@@ -7,6 +7,7 @@ import { getSupabaseClient } from './supabase.js';
 import { startFeedbackObserver } from './feedbackObserver.js';
 import { startOpsOutbox } from './opsOutbox.js';
 import { startOpsDmLog } from './opsDmLog.js';
+import { startMemberLeftAdminBridge } from './memberLeftAdmin.js';
 import { startFakeAiMaintenance } from './fakeAiGame.js';
 import { runProviderHealthcheck } from './providerHealthcheck.js';
 import { initPromptOverlays } from './promptOverlays.js';
@@ -41,6 +42,7 @@ export const startRuntimeServices = async (client: Client<true>): Promise<void> 
   startOpsOutbox(client, supabase);
   startOpsDmLog(client, supabase);
   startFakeAiMaintenance();
+  startMemberLeftAdminBridge(client, supabase);
 
   if (!isSupabaseDataApiRestricted()) {
     void runSocialEval(supabase).catch((error) => {

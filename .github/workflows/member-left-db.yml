@@ -1,0 +1,78 @@
+name: Member left isolated Home-equivalent
+on:
+  pull_request:
+    paths:
+      - 'src/memberLeft*.ts'
+      - 'src/muelMessageEvents.ts'
+      - 'src/archivist/store.ts'
+      - 'supabase/migrations/20261227063000_muel_member_left.sql'
+      - 'tests/regression/member-left*.ts'
+      - 'tests/regression/member-left-db.sql'
+      - '.github/workflows/member-left-db.yml'
+permissions:
+  contents: read
+jobs:
+  db:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: member_left_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: synthetic
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGDATABASE: member_left_test
+      DISCORD_BOT_TOKEN: smoke-test-dummy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Synthetic role setup with permissive defaults to verify explicit revocations
+        run: psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create role service_role bypassrls; alter default privileges grant execute on functions to anon,authenticated,service_role; alter default privileges grant select,insert,update,delete on tables to anon,authenticated,service_role; alter default privileges grant usage,select,update on sequences to anon,authenticated,service_role;"
+      - name: Apply only member-left schema, isolated
+        run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227063000_muel_member_left.sql
+      - name: Verify ACLs, dedupe, separate memberships and request replay
+        run: psql -v ON_ERROR_STOP=1 -f tests/regression/member-left-db.sql
+      - name: 'Concurrency: two workers attempt one departure'
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -qAtc "update public.muel_member_left_configs set enabled=true where guild_id='100000000000000001';"
+          psql -v ON_ERROR_STOP=1 -qAtc "set role service_role; select public.muel_member_left_claim_departure(guild_id,repeat('e',64),repeat('f',64),updated_at) from public.muel_member_left_configs where guild_id='100000000000000001';" >/tmp/member-left-a &
+          a=$!
+          psql -v ON_ERROR_STOP=1 -qAtc "set role service_role; select public.muel_member_left_claim_departure(guild_id,repeat('e',64),repeat('f',64),updated_at) from public.muel_member_left_configs where guild_id='100000000000000001';" >/tmp/member-left-b &
+          b=$!
+          wait "$a"; wait "$b"
+          test "$(cat /tmp/member-left-a /tmp/member-left-b | grep -Ec '^[0-9]+$')" = 1
+      - name: Delayed save cannot outlive claimed request expiry
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -qAtc "begin; select guild_id from public.muel_member_left_configs where guild_id='100000000000000001' for update; select pg_sleep(3); commit;" >/tmp/member-left-lock &
+          lockpid=$!
+          sleep .3
+          psql -v ON_ERROR_STOP=1 -qAtc "insert into public.muel_member_left_admin_requests(id,guild_id,actor_id,operation,payload,state,expires_at) select '00000000-0000-4000-8000-000000000090',guild_id,'100000000000000090','save',(to_jsonb(c)-'guild_id'-'updated_at')||jsonb_build_object('message_template','Late write','expected_updated_at',updated_at::text),'claimed',clock_timestamp()+interval '1 second' from public.muel_member_left_configs c where c.guild_id='100000000000000001';"
+          if psql -v ON_ERROR_STOP=1 -qAtc "set role service_role; select public.muel_member_left_save_config(id,guild_id,actor_id,payload-'expected_updated_at',payload->>'expected_updated_at') from public.muel_member_left_admin_requests where id='00000000-0000-4000-8000-000000000090';" >/tmp/member-left-late 2>&1; then
+            grep -Fx f /tmp/member-left-late
+          else
+            grep -F 'lock timeout' /tmp/member-left-late
+          fi
+          wait "$lockpid"
+          psql -v ON_ERROR_STOP=1 -qAtc "select message_template='Late write' from public.muel_member_left_configs where guild_id='100000000000000001';" | grep -Fx f
+      - name: Offline Home-only REST runner dry-run (never send)
+        run: |
+          node --import tsx scripts/member-left-home-test.ts --dry-run >/tmp/member-left-dry.json
+          node -e "const p=require('/tmp/member-left-dry.json'); if(p.homeGuild!=='1514081748114210836'||p.homeChannel!=='1515011851287662672'||p.body.embeds.length!==1||!p.synthetic||p.body.allowed_mentions.parse.length)process.exitCode=1;"
+      - name: Home-equivalent workflow with actual PostgreSQL and synthetic Discord
+        run: node --import tsx --test tests/regression/member-left-home-fixture.test.ts

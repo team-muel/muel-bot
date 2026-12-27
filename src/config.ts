@@ -201,6 +201,12 @@ export const config = {
   // it is unset, every archivist handler is a no-op and existing deployments
   // keep their current behaviour.
   ownedGuildId: optionalEnv('OWNED_GUILD_ID'),
+  // Member-left is never activated merely by a config row or a deployed release.
+  memberLeftEnabled: optionalEnv('MUEL_MEMBER_LEFT_ENABLED') === 'true',
+  memberLeftGodakGuildId: optionalEnv('MUEL_MEMBER_LEFT_GODAK_GUILD_ID'),
+  memberLeftAdminBridgeEnabled: optionalEnv('MUEL_MEMBER_LEFT_ADMIN_BRIDGE_ENABLED') === 'true',
+  memberLeftHomeGuildId: optionalEnv('MUEL_MEMBER_LEFT_HOME_GUILD_ID'),
+  memberLeftHomeChannelId: optionalEnv('MUEL_MEMBER_LEFT_HOME_CHANNEL_ID'),
   // Operator DM outbox (ops_outbox). The single allowlisted recipient; unset
   // disables the poller. Row content never chooses the recipient.
   // Mention replies may search community digests only when this is on. The

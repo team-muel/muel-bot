@@ -18,6 +18,7 @@ import {
   archiveMessageDelete,
   archiveMessageUpdate,
 } from './archivist/index.js';
+import { postMemberLeftIfConfigured } from './memberLeftRuntime.js';
 import { postWelcomeIfConfigured } from './welcomeHandler.js';
 import { onSafeDiscordEvent } from './discordEventSafety.js';
 
@@ -156,10 +157,13 @@ export const registerMuelMessageEvents = (client: Client): void => {
   });
 
   onSafeDiscordEvent(client, Events.GuildMemberRemove, async (member) => {
+    // No new join or other log events; leave delivery does not wait on archival masking.
+    const departure = postMemberLeftIfConfigured(member, client).catch(()=>console.warn('[member-left] handler unavailable'));
     try {
       await archiveMemberRemove(member);
     } catch (error) {
       console.warn('[archivist] guildMemberRemove mask failed', { userId: member.id, error });
     }
+    await departure;
   });
 };

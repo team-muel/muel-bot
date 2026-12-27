@@ -16,7 +16,7 @@ import {
   ThumbnailBuilder,
   type MessageCreateOptions,
 } from 'discord.js';
-import { MUEL_BRAND_COLOR, MUEL_SUCCESS_COLOR, MUEL_WARN_COLOR } from '../uiColors.js';
+import { MUEL_BRAND_COLOR, MUEL_SUCCESS_COLOR, MUEL_WARN_COLOR, MUEL_MEMBER_LEFT_COLOR } from '../uiColors.js';
 import { DISCORD_LIMITS, DISCORD_SAFE, truncateDiscordText } from './discordLimits.js';
 import {
   extractYouTubeVideoId,
@@ -42,6 +42,7 @@ const toneColor = (tone?: RenderTone): number | null => {
   if (tone === 'muel') return MUEL_BRAND_COLOR;
   if (tone === 'warning') return MUEL_WARN_COLOR;
   if (tone === 'success') return MUEL_SUCCESS_COLOR;
+  if (tone === 'member-left') return MUEL_MEMBER_LEFT_COLOR;
   return null;
 };
 
