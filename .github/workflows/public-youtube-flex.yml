@@ -1,0 +1,65 @@
+name: Public YouTube Flex mock contract
+on:
+  pull_request:
+    paths: ['src/publicYoutubeFlex.ts', 'src/publicYoutubeFlexResolver.ts', 'tests/regression/public-youtube-flex.test.ts', 'tests/regression/public-youtube-flex-schema.sql', 'tests/regression/public-youtube-flex-db.sql', '.github/workflows/public-youtube-flex.yml']
+  push:
+    branches: [master, main]
+    paths: ['src/publicYoutubeFlex.ts', 'src/publicYoutubeFlexResolver.ts', 'tests/regression/public-youtube-flex.test.ts', 'tests/regression/public-youtube-flex-schema.sql', 'tests/regression/public-youtube-flex-db.sql', '.github/workflows/public-youtube-flex.yml']
+permissions:
+  contents: read
+jobs:
+  offline-flex:
+    uses: team-muel/.github/.github/workflows/reusable-node-quality.yml@d53f1ff28f7934e7afc7844ccd7dd08dd78ca254
+    with:
+      node-version: '24'
+      package-manager: npm
+      install-command: npm ci
+      test-command: node --import tsx --test tests/regression/public-youtube-flex.test.ts
+      build-command: ''
+  isolated-db:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: flex_contract_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: synthetic
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGDATABASE: flex_contract_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply isolated prototype and synthetic proof tests
+        run: |
+          psql -v ON_ERROR_STOP=1 -f tests/regression/public-youtube-flex-schema.sql
+          psql -v ON_ERROR_STOP=1 -f tests/regression/public-youtube-flex-db.sql
+      - name: Concurrent durable claim, budget and replay
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -Atc "set role flex_worker; select flex_private.claim_verified('11111111-1111-4111-8111-111111111113')->>'status';" >/tmp/flex-claim-a &
+          a=$!
+          psql -v ON_ERROR_STOP=1 -Atc "set role flex_worker; select flex_private.claim_verified('11111111-1111-4111-8111-111111111114')->>'status';" >/tmp/flex-claim-b &
+          b=$!
+          wait "$a"; wait "$b"
+          test "$(cat /tmp/flex-claim-a /tmp/flex-claim-b | grep -c '^reserved$')" = 1
+          test "$(cat /tmp/flex-claim-a /tmp/flex-claim-b | grep -c '^busy$')" = 1
+          psql -v ON_ERROR_STOP=1 -Atc "select count(*) from flex_private.attempt" | grep -Fx 2
+          psql -v ON_ERROR_STOP=1 -c "set role flex_reviewer; update flex_private.review set revoked=true where id=(select review_id from flex_private.attempt where status='reserved');" 2>/dev/null && exit 1 || true
+          psql -v ON_ERROR_STOP=1 -c "update flex_private.review set revoked=true where id=(select review_id from flex_private.attempt where status='reserved');"
+          psql -v ON_ERROR_STOP=1 -Atc "select flex_private.recheck_attempt(id) from flex_private.attempt where status='reserved'" | grep -Fx f
+          psql -v ON_ERROR_STOP=1 -Atc "select flex_private.finalize_attempt(id,'review_required') from flex_private.attempt where status='reserved'" | grep -Fx f
+          if grep -q '^busy$' /tmp/flex-claim-a; then other=11111111-1111-4111-8111-111111111113; else other=11111111-1111-4111-8111-111111111114; fi
+          psql -v ON_ERROR_STOP=1 -Atc "set role flex_worker; select flex_private.claim_verified('$other')->>'status';" | grep -Fx budget
+          psql -v ON_ERROR_STOP=1 -c "set role flex_reviewer; update flex_private.policy set daily_jobs=3;"
+          psql -v ON_ERROR_STOP=1 -Atc "set role flex_worker; select flex_private.claim_verified('$other')->>'status';" | grep -Fx reserved
+          psql -v ON_ERROR_STOP=1 -Atc "select flex_private.finalize_attempt(id,'ambiguous') from flex_private.attempt where status='reserved'" | grep -Fx t
+          psql -v ON_ERROR_STOP=1 -Atc "set role flex_worker; select flex_private.claim_verified('$other')->>'status';" | grep -Fx duplicate
+          psql -v ON_ERROR_STOP=1 -Atc "select count(*) from flex_private.attempt where status='ambiguous'" | grep -Fx 1
