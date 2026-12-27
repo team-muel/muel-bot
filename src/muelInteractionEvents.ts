@@ -1,3 +1,5 @@
+import { handleWikiCommand, handleWikiControl, isWikiControl } from './wikiHandler.js';
+import { WIKI_COMMAND } from './wikiReader.js';
 import { commandHelp } from './commandHelp.js';
 import { privacyCard } from './privacyCard.js';
 import { Client, Events, MessageFlags, type Interaction } from 'discord.js';
@@ -100,7 +102,9 @@ export const registerMuelInteractionEvents = (client: Client): void => {
     if (await handleMailboxGatewayInteraction(interaction)) return;
     if (interaction.isButton()) {
       if (isFakeAiControl(interaction.customId)) { await handleFakeAiInteraction(client, interaction); return; }
-      if (isResearchEnrichButton(interaction.customId)) {
+      if (isWikiControl(interaction.customId)) {
+        await handleWikiControl(interaction);
+      } else if (isResearchEnrichButton(interaction.customId)) {
         await handleResearchEnrichButton(client as Client<true>, interaction);
       } else if (isResearchDeepButton(interaction.customId)) {
         await handleResearchDeepButton(client as Client<true>, interaction);
@@ -136,7 +140,9 @@ export const registerMuelInteractionEvents = (client: Client): void => {
     }
 
     if (interaction.isStringSelectMenu()) {
-      if (isMemoSelectMenu(interaction.customId)) {
+      if (isWikiControl(interaction.customId)) {
+        await handleWikiControl(interaction);
+      } else if (isMemoSelectMenu(interaction.customId)) {
         await handleMemoSelectMenu(interaction);
       } else if (isRollingSelect(interaction.customId)) {
         await handleRollingSelect(interaction);
@@ -148,6 +154,11 @@ export const registerMuelInteractionEvents = (client: Client): void => {
 
     if (!interaction.isChatInputCommand()) return;
     if (interaction.commandName === FAKE_AI_COMMAND_NAME) { await handleFakeAiInteraction(client, interaction); return; }
+
+    if (interaction.commandName === WIKI_COMMAND) {
+      await handleWikiCommand(interaction);
+      return;
+    }
 
     if (interaction.commandName === '개인정보') {
       await respondCard(interaction, privacyCard(!!config.ownedGuildId && interaction.guildId === config.ownedGuildId));

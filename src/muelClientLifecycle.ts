@@ -1,6 +1,6 @@
 import { Client, Events } from 'discord.js';
 import { config } from './config.js';
-import { registerMuelCommands, registerMuelMailboxCommand, mailboxRegistrationRequested } from './discordCommandRegistry.js';
+import { registerMuelCommands, registerMuelMailboxCommand, mailboxRegistrationRequested, registerMuelWikiCommand, wikiRegistrationRequested } from './discordCommandRegistry.js';
 import { startRuntimeServices } from './runtimeServices.js';
 import { onceSafeDiscordEvent } from './discordEventSafety.js';
 import type { DiscordConnectionState } from './discordRuntimeState.js';
@@ -21,6 +21,9 @@ export const registerMuelClientLifecycle = (
       } catch (error) {
         console.error('[discord] command registration failed', error);
       }
+    } else if (!config.enableHttpInteractions && wikiRegistrationRequested(process.env.REGISTER_MUEL_WIKI_COMMAND_ON_READY)) {
+      try { await registerMuelWikiCommand(readyClient.application.id); }
+      catch { console.error('[discord] wiki command registration failed or unverified'); }
     } else if (mailboxRegistrationRequested(process.env.REGISTER_MUEL_MAILBOX_COMMAND_ON_READY)) {
       try {
         await registerMuelMailboxCommand(readyClient.application.id);
