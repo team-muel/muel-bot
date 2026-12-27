@@ -1,0 +1,20 @@
+name: Mailbox migration filename
+on:
+  push:
+    branches: [hr286/prep-mailbox-migration-name]
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: |
+          npx --no-install supabase migration new --help
+          npx --no-install supabase migration new ops_mailbox_mode
+          ls supabase/migrations/*_ops_mailbox_mode.sql
