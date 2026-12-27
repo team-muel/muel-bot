@@ -73,6 +73,7 @@ let lifecycleRunning = false;
 let insightsTimer: NodeJS.Timeout | null = null;
 let insightsRunning = false;
 let running = false;
+const orphanScanCursor = { offset: 0 };
 let lastTickStartedAt: string | null = null;
 let lastTickFinishedAt: string | null = null;
 let lastTickStatus: 'idle' | 'success' | 'error' | 'restricted' = 'idle';
@@ -471,6 +472,14 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
 
   let sent = 0;
   for (const candidate of candidates) {
+    // An earlier tick may still own a send after its deadline. Check the
+    // ledger before another watch request or enrichment, preserving the
+    // cursor until the existing claim has a verified terminal disposition.
+    const ledgerState = await peekYouTubeDeliveryState(getSupabaseClient(), { sourceId: row.id, youtubeId: candidate.id });
+    if (ledgerState === 'delivered') {
+      await updateRow(row, candidate);
+      continue;
+    }
     // Shorts remain a discovery by-product. Probe only a genuinely new upload,
     // then advance the source cursor without caching or delivering it.
     const isShorts = await detectShortsVideo(candidate.id);
@@ -887,7 +896,7 @@ export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
     // Settle claims a restart left unfinished before this tick claims anything.
     try {
       const orphans = await withDeadline(
-        reconcileOrphanedYouTubeDeliveries(getSupabaseClient(), findDeliveredYouTubeMessages(client)),
+        reconcileOrphanedYouTubeDeliveries(getSupabaseClient(), findDeliveredYouTubeMessages(client), { scanCursor: orphanScanCursor }),
         ORPHAN_RECONCILE_TIMEOUT_MS,
         'youtube orphan reconcile',
       );

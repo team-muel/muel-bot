@@ -26,11 +26,11 @@ function store(initial: Row[]) {
           eq: (field: string, value: unknown) => { filter[`eq:${field}`] = value; return chain; },
           lt: (field: string, value: unknown) => { filter[`lt:${field}`] = value; return chain; },
           order: () => chain,
-          limit: async (n: number) => {
+          range: async (from: number, to: number) => {
             queries.push(filter);
             const data = rows
               .filter((row) => row.status === filter['eq:status'] && row.claimed_at < String(filter['lt:claimed_at']))
-              .slice(0, n)
+              .slice(from, to + 1)
               .map((row) => ({ ...row }));
             return { data, error: null };
           },
@@ -144,4 +144,23 @@ test('message matching needs the item id itself', () => {
   assert.equal(serializedMessageMentions('{"url":"https://www.youtube.com/post/UgkxAbc123"}', 'UgkxAbc123'), true);
   assert.equal(serializedMessageMentions('{"url":"https://www.youtube.com/post/UgkxOther"}', 'UgkxAbc123'), false);
   assert.equal(serializedMessageMentions('anything', 'ab'), false, 'too-short ids never match');
+});
+
+
+test('bounded rotation reaches a later source even when the oldest rows have receipts or inconclusive reads', async () => {
+  const first = Array.from({ length: ORPHAN_PER_TICK * 2 }, (_, i) =>
+    orphan({ youtube_id: `old${i}`, message_receipts: i < ORPHAN_PER_TICK ? [{ message_id: '1' }] : [] }));
+  const later = orphan({ source_id: 4, youtube_id: 'source4', claimed_at: '2026-12-12T00:00:00Z' });
+  const db = store([...first, later]);
+  const scanCursor = { offset: 0 };
+  const seen: string[] = [];
+  const finder = async (row: OrphanRow) => { seen.push(row.youtube_id); if (row.source_id !== 4) throw new Error('inconclusive'); return [{ message_id: 'proof', channel_id: '9' }]; };
+  assert.deepEqual(await reconcileOrphanedYouTubeDeliveries(db.client, finder, { now: NOW, startedAtMs: START, scanCursor }), { delivered: 0, released: 0, untouched: 0 });
+  assert.equal(scanCursor.offset, ORPHAN_PER_TICK);
+  assert.equal((await reconcileOrphanedYouTubeDeliveries(db.client, finder, { now: NOW, startedAtMs: START, scanCursor })).untouched, ORPHAN_PER_TICK);
+  assert.equal((await reconcileOrphanedYouTubeDeliveries(db.client, finder, { now: NOW, startedAtMs: START, scanCursor })).delivered, 1);
+  assert.equal(scanCursor.offset, 0);
+  assert.equal(db.rows.at(-1)?.status, 'delivered');
+  assert.ok(db.rows.slice(0, -1).every(row => row.status === 'pending'));
+  assert.equal(seen.filter(id => id === 'source4').length, 1);
 });

@@ -170,8 +170,10 @@ where source_id = <id> and youtube_id = '<youtube id>' and status <> 'delivered'
 A Discord send can wait inside discord.js for a rate limit for hours; the row
 deadline does not cancel it. If the process restarts first, the claim stays
 `pending` with no receipt. Once a new process has run for 5 minutes, each tick
-checks up to 5 such claims (pending, no receipts, claimed before this process
-started) by reading the real delivery channel for the bot's own message that
+scans a rotating page of up to 5 pending claims made before this process
+started, excluding rows with receipts from recovery. A process-local offset
+wraps to the start so oldest inconclusive/partial claims do not permanently
+hide later ones. It checks each eligible claim by reading the real delivery channel for the bot's own message that
 carries the item, from one minute before the claim, up to 500 messages:
 
 - found: `delivered` with those receipts and a `last_error` note; not resent;
@@ -182,6 +184,14 @@ carries the item, from one minute before the claim, up to 500 messages:
 Every change queues one operator DM (`youtube_orphan_recovered` or
 `youtube_orphan_released`). Claims with saved receipts and `uncertain` claims
 are never touched automatically.
+
+A stale-delivery notice uses only the ledger's actual kind, destination and
+claim timestamp. Pending/uncertain notices require the configured age threshold;
+a stale source error alone cannot create a synthetic "unknown" or "3 hours"
+notice. A blocked legacy claim is looked up separately and must still be old and
+unresolved. Video candidates now check the ledger before repeated watch requests
+or metadata enrichment; confirmed deliveries advance the cursor and subsequent
+items resume normally, while ambiguous claims still fail closed.
 
 Ledger read/write failure blocks a new send. Each actual returned Discord
 message ID and channel ID is checkpointed before completion. A failed overflow

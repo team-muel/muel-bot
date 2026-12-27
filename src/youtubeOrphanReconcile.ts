@@ -63,25 +63,33 @@ export const RECOVERED_NOTE = 'auto-reconciled: claim orphaned by a restart; the
 export const reconcileOrphanedYouTubeDeliveries = async (
   supabase: SupabaseClient,
   findDeliveredMessages: FindDeliveredMessages,
-  options: { now?: number; startedAtMs?: number } = {},
+  options: { now?: number; startedAtMs?: number; scanCursor?: { offset: number } } = {},
 ): Promise<ReconcileOutcome> => {
   const now = options.now ?? Date.now();
   const startedAtMs = options.startedAtMs ?? processStartedAtMs(now);
   const outcome: ReconcileOutcome = { delivered: 0, released: 0, untouched: 0 };
   if (now - startedAtMs < ORPHAN_MIN_UPTIME_MS) return outcome;
 
+  const offset = options.scanCursor?.offset ?? 0;
   const { data, error } = await supabase
     .from('muel_youtube_deliveries')
     .select('source_id,youtube_id,kind,claimed_at,message_receipts')
     .eq('status', 'pending')
     .lt('claimed_at', new Date(startedAtMs).toISOString())
     .order('claimed_at', { ascending: true })
-    .limit(ORPHAN_PER_TICK * 4);
+    .order('source_id', { ascending: true })
+    .order('youtube_id', { ascending: true })
+    .range(offset, offset + ORPHAN_PER_TICK - 1);
   if (error) {
     console.warn('[youtube] orphan claim scan failed', error.message);
     return outcome;
   }
-  const rows = ((data ?? []) as OrphanRow[]).filter((row) => !hasReceipts(row.message_receipts)).slice(0, ORPHAN_PER_TICK);
+  const page = (data ?? []) as OrphanRow[];
+  // Do not scan the same oldest inconclusive/partial claims forever. The
+  // cursor is process-local and wraps; no claim is skipped permanently.
+  // Increment before external reads, even if the caller's deadline fires.
+  if (options.scanCursor) options.scanCursor.offset = page.length === ORPHAN_PER_TICK ? offset + page.length : 0;
+  const rows = page.filter((row) => !hasReceipts(row.message_receipts));
 
   for (const row of rows) {
     let found: FoundReceipt[];
