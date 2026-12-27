@@ -165,6 +165,13 @@ set status = 'skipped', last_error = 'operator skip: <reason>'
 where source_id = <id> and youtube_id = '<youtube id>' and status <> 'delivered';
 ```
 
+A video payload is constructed before reserving its delivery; local render failures
+therefore leave no pending claim, and the next scheduled tick may try again. The
+community path already composes its messages before claiming. Once a Discord send
+has been invoked, a rejected promise, timeout or empty receipt is not sufficient
+proof of a definitive refusal (the REST client may have made earlier attempts).
+Those claims remain uncertain and cannot be automatically replayed.
+
 ### Claims orphaned by a restart
 
 A Discord send can remain in flight long after the row deadline. Process age is
