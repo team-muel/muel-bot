@@ -1,5 +1,6 @@
+import { renderWikiTable, wikiTableAlt } from './wikiTable.js';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, MessageFlags,
-  SlashCommandBuilder, StringSelectMenuBuilder, TextDisplayBuilder,
+  SlashCommandBuilder, StringSelectMenuBuilder, TextDisplayBuilder, AttachmentBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder,
   type ButtonInteraction, type ChatInputCommandInteraction, type StringSelectMenuInteraction, type InteractionReplyOptions,
 } from 'discord.js';
 import { addSeparator, setContainerTone, countComponents } from './rendering/discordComponentsV2.js';
@@ -25,6 +26,7 @@ const link=(label:string,url:string)=>new ButtonBuilder().setLabel(label).setSty
 const display=(content:string)=>new TextDisplayBuilder().setContent(content);
 const row=(...buttons:ButtonBuilder[])=>new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
 export function renderWiki(s:WikiSession,status?:string){
+  const files:AttachmentBuilder[]=[];
   const card=setContainerTone(new ContainerBuilder(),'muel');
   card.addTextDisplayComponents(display('## '+wikiText(s.page?.title??s.title,100)));
   if(s.page&&s.page.title!==s.title)card.addTextDisplayComponents(display('-# 요청 제목: '+wikiText(s.title,100)));
@@ -40,12 +42,32 @@ export function renderWiki(s:WikiSession,status?:string){
     addSeparator(card);
     card.addTextDisplayComponents(display('### '+section.label+'  ('+(s.selected+1)+'/'+page.sections.length+')'));
     card.addTextDisplayComponents(display(s.excerpt?.available?'**짧은 발췌 (생략됨)**\n'+s.excerpt.text:'본문 일부를 안전하게 표시할 수 없어 원문 링크로 안내합니다.'));
-    if(s.excerpt?.table) card.addTextDisplayComponents(display('-# 표가 포함되어 있습니다. 원문 표는 복제하지 않으므로 아래 섹션 링크에서 확인하세요.'));
+    if(s.excerpt?.table){
+      const preview=s.excerpt.tablePreview;
+      let png:Buffer|null=null;
+      try{if(preview)png=renderWikiTable(preview,page.revision);}catch{/* text remains available */}
+      if(preview){
+        const alt=wikiTableAlt(preview);
+        card.addTextDisplayComponents(display('### 표 일부 · '+preview.rows.length+' / '+preview.totalRows+'개 단순 행 (원문 전체 아님)'));
+        if(png){
+          const filename='wiki-table.png';
+          files.push(new AttachmentBuilder(png,{name:filename,description:alt.slice(0,1024)}));
+          card.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder()
+            .setURL('attachment://'+filename).setDescription(alt.slice(0,1024))));
+        }else card.addTextDisplayComponents(display('-# 표 이미지 생성 불가; 텍스트로 대신합니다.'));
+        card.addTextDisplayComponents(display('-# PNG 글리프는 간략한 표시이며 라틴 문자는 대문자로 표현됩니다. 아래 텍스트가 정확한 기준입니다.'));
+        card.addTextDisplayComponents(display('**표 텍스트**\n'+alt));
+      }else card.addTextDisplayComponents(display('-# 표가 포함되어 있습니다. 안전한 단순 행을 추출하지 못해 원문 링크에서 안내합니다.'));
+    }
     const footnote=page.sections.find(x=>x.label.replace(/^\d+(?:\.\d+)* /,'')==='각주');
     const links=[link('이 섹션 원문',sectionUrl(page,section)),link('CC BY-SA 4.0',LICENSE_URL)];
     if(footnote)links.push(link('각주 원문',sectionUrl(page,footnote)));
-    for(const item of s.excerpt?.links??[])if(links.length<5)links.push(link(wikiText(item.title,60),item.url));
     card.addActionRowComponents(row(...links));
+    const paths:ButtonBuilder[]=[];
+    for(const [index,item] of (s.excerpt?.links??[]).slice(0,2).entries()) paths.push(button('문서: '+wikiText(item.title,55),controlId(s,index===0?'linka':'linkb')));
+    if(footnote)paths.push(button('각주 섹션',controlId(s,'footnote')));
+    if(s.history.length)paths.push(button('이전 문서',controlId(s,'back')));
+    if(paths.length)card.addActionRowComponents(row(...paths));
     card.addTextDisplayComponents(display('-# 저자: 한국어 위키백과 기여자 (원문·편집 이력 참조). 발췌·생략 및 안전한 문자 표시로 변경됨. 동일조건변경허락 4.0.'));
     addSeparator(card);
     card.addActionRowComponents(row(button('이전 섹션',controlId(s,'prev'),s.selected===0),
@@ -59,7 +81,7 @@ export function renderWiki(s:WikiSession,status?:string){
       .addOptions(page.sections.slice(start,start+PAGE_SIZE).map((x,i)=>({label:x.label,value:String(start+i),default:start+i===s.selected})))));
   }
   if(countComponents(card.toJSON())>40)throw new Error('wiki card too large');
-  return {components:[card],flags:MessageFlags.IsComponentsV2 as MessageFlags.IsComponentsV2,allowedMentions};
+  return {components:[card],flags:MessageFlags.IsComponentsV2 as MessageFlags.IsComponentsV2,allowedMentions,files,attachments:[]};
 }
 const errorReply=(content:string):InteractionReplyOptions=>({components:[display(content)],flags:[ephemeral,v2],allowedMentions});
 const failV2=(content:string)=>({components:[display(content)],flags:v2,allowedMentions});
@@ -116,6 +138,27 @@ export async function handleWikiControl(interaction:ButtonInteraction|StringSele
         await interaction.editReply(renderWiki(next));
         Object.assign(s,next);
       }catch{await interaction.editReply(renderWiki(s,'한국어 위키백과 조회를 완료하지 못했습니다. 원문을 열거나 다시 시도하세요.'));}
+      return;
+    }
+    if (interaction.isButton() && s.page && (action==='linka'||action==='linkb'||action==='back')) {
+      await interaction.deferUpdate();
+      if(action==='back'){
+        const old=s.history.at(-1);
+        if(!old){await interaction.editReply(renderWiki(s,'이전 문서가 없습니다.'));return;}
+        const next={...s,...old,history:s.history.slice(0,-1),revision:s.revision+1};
+        await interaction.editReply(renderWiki(next));Object.assign(s,next);return;
+      }
+      const item=s.excerpt?.links[action==='linka'?0:1];
+      const title=normalizeWikiTitle(item?.title);
+      if(!title||item?.url!==wikiUrl(title)||s.history.length>=3){
+        await interaction.editReply(renderWiki(s,'문서 이동 한도 또는 링크 검증 실패. 이전 문서로 돌아가거나 원문을 여세요.'));return;
+      }
+      try{
+        const {page,excerpt}=await deps.first(title);
+        const previous={title:s.title,page:s.page,selected:s.selected,toc:s.toc,excerpt:s.excerpt};
+        const next={...s,title,page,excerpt,selected:0,toc:0,history:[...s.history,previous],revision:s.revision+1};
+        await interaction.editReply(renderWiki(next));Object.assign(s,next);
+      }catch{await interaction.editReply(renderWiki(s,'연결 문서 조회 실패. 원문을 열거나 다시 시도하세요.'));}
       return;
     }
     if((action==='select')!==interaction.isStringSelectMenu()){await fail('잘못된 위키 컨트롤입니다.');return;}

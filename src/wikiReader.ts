@@ -1,3 +1,4 @@
+import { previewWikiTable, type WikiTablePreview } from './wikiTable.js';
 import { randomUUID } from 'node:crypto';
 
 export const WIKI_COMMAND = '위키';
@@ -85,7 +86,7 @@ export async function wikiApi(params: Record<string,string>, fetcher: typeof fet
 }
 export type WikiSection = { index:string; label:string; anchor:string };
 export type WikiPage = { title:string; revision:number; pageId:number; sections:WikiSection[]; truncated:boolean };
-export type WikiExcerpt = { text:string; links:Array<{title:string;url:string}>; table:boolean; available:boolean };
+export type WikiExcerpt = { text:string; links:Array<{title:string;url:string}>; table:boolean; tablePreview?:WikiTablePreview|null; available:boolean };
 export function parseWikiPage(data: Obj): WikiPage {
   const title = normalizeWikiTitle(data.title);
   if (!title || !positive(data.pageid) || !positive(data.revid)) throw new Error('wiki page unavailable');
@@ -162,7 +163,7 @@ export function parseWikiExcerpt(data: Obj, page: WikiPage): WikiExcerpt {
   const words=first.replace(/\s+/g,' ').trim().split(' ').filter(Boolean);
   const count=Math.min(40,Math.floor(words.length/2));
   const clipped=wikiText(words.slice(0,count).join(' '), 600);
-  return { text:clipped ? clipped+'…' : '', links:clipped?links.filter(x=>clipped.includes(wikiText(x.title,80))):[], table, available:!!clipped };
+  return { text:clipped ? clipped+'…' : '', links:clipped?links.filter(x=>clipped.includes(wikiText(x.title,80))):[], table, tablePreview:table?previewWikiTable(html):null, available:!!clipped };
 }
 export const sectionUrl = (page:WikiPage, section:WikiSection) => revisionUrl(page.revision,section.anchor);
 export async function loadWiki(title:string, fetcher=fetch): Promise<WikiPage> {
@@ -180,8 +181,9 @@ export async function withWikiRequest<T>(work:()=>Promise<T>):Promise<T>{
   try{return await work();} finally{busy=false;cooldownUntil=Math.max(cooldownUntil,Date.now()+1500);}
 }
 
+export type WikiHistory={title:string;page:WikiPage|null;selected:number;toc:number;excerpt:WikiExcerpt|null};
 export type WikiSession={ id:string; owner:string; message:string; title:string; page:WikiPage|null; selected:number; toc:number;
-  excerpt:WikiExcerpt|null; expiry:number; revision:number; busy:boolean };
+  excerpt:WikiExcerpt|null; expiry:number; revision:number; busy:boolean; history:WikiHistory[] };
 export class WikiSessions {
   private rows = new Map<string,WikiSession>();
   private timers = new Map<string,ReturnType<typeof setTimeout>>();
@@ -191,7 +193,7 @@ export class WikiSessions {
   create(owner:string,title:string,page:WikiPage|null,excerpt:WikiExcerpt|null,now=Date.now()):WikiSession {
     for(const [id,s] of this.rows)if(s.expiry<=now||s.owner===owner)this.remove(id);
     if(this.rows.size>=MAX_SESSIONS) this.remove(this.rows.keys().next().value!);
-    const s={id:randomUUID(),owner,message:'',title,page,selected:0,toc:0,excerpt,expiry:now+SESSION_TTL,revision:0,busy:false};
+    const s={id:randomUUID(),owner,message:'',title,page,selected:0,toc:0,excerpt,expiry:now+SESSION_TTL,revision:0,busy:false,history:[]};
     this.rows.set(s.id,s);
     const timer=setTimeout(()=>this.remove(s.id),SESSION_TTL);timer.unref();this.timers.set(s.id,timer);
     return s;
@@ -209,6 +211,10 @@ export const controlId=(s:WikiSession,action:string)=>WIKI_PREFIX+s.id+':'+s.rev
 export function wikiMove(s: WikiSession, action:string,value?:string):{selected:number;toc:number}|null{
   if(!s.page)return null;
   const last=s.page.sections.length-1;
+  if(action==='footnote'){
+    const selected=s.page.sections.findIndex(x=>x.label.replace(/^\d+(?:\.\d+)* /,'')==='각주');
+    if(selected>=0)return {selected,toc:Math.floor(selected/PAGE_SIZE)};
+  }
   if(action==='prev'&&s.selected>0)return {selected:s.selected-1,toc:Math.floor((s.selected-1)/PAGE_SIZE)};
   if(action==='next'&&s.selected<last)return {selected:s.selected+1,toc:Math.floor((s.selected+1)/PAGE_SIZE)};
   if(action==='tocprev'&&s.toc>0)return {selected:s.selected,toc:s.toc-1};
