@@ -348,20 +348,20 @@ export const registerMuelWikiCommand = async (
   try {
     const manifest = wikiManifest();
     const result = await rest.post(Routes.applicationCommands(applicationId), {body:manifest});
-    const row = result as {name?:unknown;type?:unknown;contexts?:unknown;integration_types?:unknown;
-      options?:Array<{name?:unknown;type?:unknown;required?:unknown;max_length?:unknown;choices?:Array<{value?:unknown}>}>}|null;
+    const row = result as {name?:unknown;description?:unknown;type?:unknown;contexts?:unknown;integration_types?:unknown;
+      options?:Array<{name?:unknown;description?:unknown;type?:unknown;required?:unknown;max_length?:unknown;choices?:Array<{name?:unknown;value?:unknown}>}>}|null;
     const c=row?.contexts, i=row?.integration_types, opts=row?.options;
-    if(row?.name!==manifest.name||row.type!==1||!Array.isArray(c)||c.length!==3||![0,1,2].every(x=>c.includes(x))
+    if(row?.name!==manifest.name||row.description!==manifest.description||row.type!==1||!Array.isArray(c)||c.length!==3||![0,1,2].every(x=>c.includes(x))
       ||!Array.isArray(i)||i.length!==2||![0,1].every(x=>i.includes(x))||!Array.isArray(opts)||opts.length!==2
-      ||opts[0].name!=='문서'||opts[0].type!==3||opts[0].required===true||opts[0].max_length!==80
-      ||opts[1].name!=='출처'||opts[1].type!==3||opts[1].required===true
-      ||opts[1].choices?.length!==2||!['namu','wikipedia'].every(x=>opts[1].choices?.some(y=>y.value===x))) {
+      ||opts[0].name!=='문서'||opts[0].description!==manifest.options?.[0]?.description||opts[0].type!==3||opts[0].required===true||opts[0].max_length!==80
+      ||opts[1].name!=='출처'||opts[1].description!==manifest.options?.[1]?.description||opts[1].type!==3||opts[1].required===true
+      ||opts[1].choices?.length!==2||!opts[1].choices.some(y=>y.value==='namu'&&y.name==='나무위키 (검색 링크만)')||!opts[1].choices.some(y=>y.value==='wikipedia'&&y.name==='한국어 위키백과 (검색어 전송)')) {
       throw new Error('wiki registration response mismatch');
     }
     registrationStatus.lastRegisteredAt=new Date().toISOString();
     registrationStatus.registered=[...new Set([...registrationStatus.registered,manifest.name])];
     registrationStatus.lastError=null;
-    console.info('[discord] wiki command registered', {name:manifest.name,contexts:[0,1,2],integrationTypes:[0,1]});
+    console.info('[discord] wiki command registered', {name:manifest.name,contexts:[0,1,2],integrationTypes:[0,1],searchDefault:'wikipedia',disclosureVerified:true});
   }catch{
     registrationStatus.lastError='wiki command registration failed or unverified';
     throw new Error(registrationStatus.lastError);

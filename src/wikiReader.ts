@@ -9,6 +9,8 @@ const API = 'https://ko.wikipedia.org/w/api.php';
 const MAX_RESPONSE = 256 * 1024;
 const MAX_SECTIONS = 120;
 export const PAGE_SIZE = 20;
+export const SEARCH_PAGE_SIZE=5;
+const MAX_SEARCH_OFFSET=25;
 const SESSION_TTL = 10 * 60_000;
 const MAX_SESSIONS = 64;
 
@@ -19,6 +21,20 @@ export function normalizeWikiTitle(raw: unknown): string | null {
   return title.length > 0 && title.length <= 80 && /^(?=.*[\p{L}\p{N}])[\p{L}\p{N}\p{M} _.,()\-·'’]+$/u.test(title)
     && encodeURIComponent(title).length <= 320 ? title : null;
 }
+export function normalizeWikiQuery(raw:unknown):string|null {
+  if(typeof raw!=='string'||/[\p{Cc}\p{Cf}]/u.test(raw))return null;
+  const query=raw.normalize('NFC').trim().replace(/\s+/g,' ');
+  if(!query||query.length>80||!/[\p{L}\p{N}]/u.test(query)||/https?:\/\/|www\.|<@|<:|discord\.gg/i.test(query))return null;
+  try{return encodeURIComponent(query).length<=320?query:null;}catch{return null;}
+}
+const resultTitle=(raw:unknown):string|null=>{
+  if(typeof raw!=='string'||/[\p{Cc}\p{Cf}]/u.test(raw))return null;
+  const title=raw.normalize('NFC').trim();
+  if(!title||title.length>120)return null;
+  try{return encodeURIComponent(title).length<=720?title:null;}catch{return null;}
+};
+export const namuSearchUrl=(query:string)=>'https://namu.wiki/Search?q='+encodeURIComponent(query);
+export const wikiSearchUrl=(query:string)=>'https://ko.wikipedia.org/w/index.php?search='+encodeURIComponent(query);
 export const namuUrl = (title: string) => 'https://namu.wiki/w/' + encodeURIComponent(title);
 export const wikiUrl = (title: string) => 'https://ko.wikipedia.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_'));
 const revisionUrl = (revision: number, anchor = '') => 'https://ko.wikipedia.org/w/index.php?oldid=' + revision
@@ -46,9 +62,9 @@ const positive = (v: unknown): v is number => typeof v === 'number' && Number.is
 let busy = false;
 let cooldownUntil = 0;
 /** On-demand official API, never follows redirects, no credentials or retries. */
-export async function wikiApi(params: Record<string,string>, fetcher: typeof fetch = fetch): Promise<Obj> {
+async function wikiRequest(action:'parse'|'query', params:Record<string,string>,fetcher:typeof fetch):Promise<Obj> {
   const url = new URL(API);
-  url.search = new URLSearchParams({ action:'parse', format:'json', formatversion:'2', maxlag:'5', ...params }).toString();
+  url.search = new URLSearchParams({ ...params, action, format:'json', formatversion:'2', maxlag:'5' }).toString();
   const response = await fetcher(url, { redirect:'error', signal:AbortSignal.timeout(4_000),
     headers:{accept:'application/json', 'user-agent':'MuelBot/0.1 (https://github.com/team-muel; on-demand wiki viewer)'} });
   if (!response.ok || response.redirected || (response.url && response.url !== url.href)) {
@@ -82,13 +98,45 @@ export async function wikiApi(params: Record<string,string>, fetcher: typeof fet
     if (object(data.error).code === 'maxlag') cooldownUntil = Date.now() + 60_000;
     throw new Error('wiki unavailable');
   }
-  return object(data.parse);
+  return data;
+}
+export async function wikiApi(params:Record<string,string>,fetcher:typeof fetch=fetch):Promise<Obj>{
+  return object((await wikiRequest('parse',params,fetcher)).parse);
+}
+export type WikiSearchResult={pageId:number;title:string;snippet:string};
+export type WikiSearchPage={query:string;offset:number;nextOffset:number|null;total:number;results:WikiSearchResult[]};
+export async function searchWiki(raw:string,offset=0,fetcher:typeof fetch=fetch):Promise<WikiSearchPage>{
+  const query=normalizeWikiQuery(raw);
+  if(!query||!Number.isSafeInteger(offset)||offset<0||offset>MAX_SEARCH_OFFSET||offset%SEARCH_PAGE_SIZE!==0)throw new Error('wiki search rejected');
+  const data=await wikiRequest('query',{list:'search',srsearch:query,srnamespace:'0',srlimit:String(SEARCH_PAGE_SIZE),sroffset:String(offset),srprop:'snippet'},fetcher);
+  const payload=object(data.query),rawRows=payload.search,total=object(payload.searchinfo).totalhits;
+  if(!Array.isArray(rawRows)||typeof total!=='number'||!Number.isSafeInteger(total)||total<0)throw new Error('wiki search unavailable');
+  const results:WikiSearchResult[]=[],seen=new Set<number>();
+  for(const item of rawRows.slice(0,SEARCH_PAGE_SIZE)){
+    const row=object(item),title=resultTitle(row.title);
+    if(row.ns!==0||!positive(row.pageid)||!title||seen.has(row.pageid))continue;
+    seen.add(row.pageid);
+    // The source marks matches with spans. Do not interpret any other markup;
+    // reject unknown markup, clip short attributed snippets and neutralize links.
+    const rawSnippet=typeof row.snippet==='string'?row.snippet.replace(/<span class="searchmatch">|<\/span>/g,''):'';
+    const clean=rawSnippet.includes('<')||rawSnippet.includes('>')?'':wikiText(decoded(rawSnippet),180).replace(/\b([a-z0-9-]+)\.([a-z]{2,})\b/gi,'$1．$2');
+    const words=clean.split(' ').filter(Boolean),snippet=words.slice(0,18).join(' ');
+    results.push({pageId:row.pageid,title,snippet:snippet?snippet+'…':''});
+  }
+  const next=object(data.continue).sroffset;
+  return {query,offset,total,results,nextOffset:typeof next==='number'&&next===offset+SEARCH_PAGE_SIZE&&next<=MAX_SEARCH_OFFSET?next:null};
+}
+export async function loadWikiById(pageId:number,fetcher:typeof fetch=fetch):Promise<WikiPage>{
+  if(!positive(pageId))throw new Error('invalid wiki page ID');
+  const page=parseWikiPage(await wikiApi({pageid:String(pageId),prop:'revid|tocdata'},fetcher));
+  if(page.pageId!==pageId)throw new Error('wiki page mismatch');
+  return page;
 }
 export type WikiSection = { index:string; label:string; anchor:string };
 export type WikiPage = { title:string; revision:number; pageId:number; sections:WikiSection[]; truncated:boolean };
 export type WikiExcerpt = { text:string; links:Array<{title:string;url:string}>; table:boolean; tablePreview?:WikiTablePreview|null; available:boolean };
 export function parseWikiPage(data: Obj): WikiPage {
-  const title = normalizeWikiTitle(data.title);
+  const title = resultTitle(data.title);
   if (!title || !positive(data.pageid) || !positive(data.revid)) throw new Error('wiki page unavailable');
   const raw = object(data.tocdata).sections;
   if (raw !== undefined && !Array.isArray(raw)) throw new Error('invalid wiki toc');
@@ -183,7 +231,7 @@ export async function withWikiRequest<T>(work:()=>Promise<T>):Promise<T>{
 
 export type WikiHistory={title:string;page:WikiPage|null;selected:number;toc:number;excerpt:WikiExcerpt|null};
 export type WikiSession={ id:string; owner:string; message:string; title:string; page:WikiPage|null; selected:number; toc:number;
-  excerpt:WikiExcerpt|null; expiry:number; revision:number; busy:boolean; history:WikiHistory[] };
+  excerpt:WikiExcerpt|null; expiry:number; revision:number; busy:boolean; history:WikiHistory[]; search:WikiSearchPage|null; searchMode:'namu'|'wikipedia' };
 export class WikiSessions {
   private rows = new Map<string,WikiSession>();
   private timers = new Map<string,ReturnType<typeof setTimeout>>();
@@ -193,7 +241,7 @@ export class WikiSessions {
   create(owner:string,title:string,page:WikiPage|null,excerpt:WikiExcerpt|null,now=Date.now()):WikiSession {
     for(const [id,s] of this.rows)if(s.expiry<=now||s.owner===owner)this.remove(id);
     if(this.rows.size>=MAX_SESSIONS) this.remove(this.rows.keys().next().value!);
-    const s={id:randomUUID(),owner,message:'',title,page,selected:0,toc:0,excerpt,expiry:now+SESSION_TTL,revision:0,busy:false,history:[]};
+    const s={id:randomUUID(),owner,message:'',title,page,selected:0,toc:0,excerpt,expiry:now+SESSION_TTL,revision:0,busy:false,history:[],search:null,searchMode:'namu' as const};
     this.rows.set(s.id,s);
     const timer=setTimeout(()=>this.remove(s.id),SESSION_TTL);timer.unref();this.timers.set(s.id,timer);
     return s;

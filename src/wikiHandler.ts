@@ -5,18 +5,18 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, Message
 } from 'discord.js';
 import { addSeparator, setContainerTone, countComponents } from './rendering/discordComponentsV2.js';
 import { WIKI_COMMAND,WIKI_SOURCE,WIKI_TITLE,WIKI_PREFIX, PAGE_SIZE, LICENSE_URL,
-  WikiSessions, type WikiSession, type WikiPage, type WikiExcerpt, normalizeWikiTitle, namuUrl, wikiUrl, wikiText, sectionUrl,
-  controlId,wikiMove,withWikiRequest,loadWiki,loadExcerpt } from './wikiReader.js';
+  WikiSessions, type WikiSession, type WikiPage, type WikiExcerpt, type WikiSearchPage, normalizeWikiTitle, normalizeWikiQuery, namuSearchUrl, wikiSearchUrl, wikiUrl, wikiText, sectionUrl, SEARCH_PAGE_SIZE,
+  controlId,wikiMove,withWikiRequest,loadWiki,loadWikiById,loadExcerpt,searchWiki } from './wikiReader.js';
 
 const sessions=new WikiSessions();
 const allowedMentions={parse:[] as never[],repliedUser:false};
 const v2:MessageFlags.IsComponentsV2=MessageFlags.IsComponentsV2;
 const ephemeral:MessageFlags.Ephemeral=MessageFlags.Ephemeral;
 export const buildWikiCommand=()=>new SlashCommandBuilder()
-  .setName(WIKI_COMMAND).setDescription('위키 문서의 목차와 일부 내용을 비공개로 읽기')
-  .addStringOption(o=>o.setName(WIKI_TITLE).setDescription('주소가 아닌 문서 제목').setRequired(false).setMaxLength(80))
-  .addStringOption(o=>o.setName(WIKI_SOURCE).setDescription('기본 나무위키 링크; 위키백과는 별도 공개 API 조회').setRequired(false)
-    .addChoices({name:'나무위키 (원문 링크만)',value:'namu'},{name:'한국어 위키백과 (문서 제목 전송)',value:'wikipedia'}))
+  .setName(WIKI_COMMAND).setDescription('한국어 위키백과에 검색어를 보내 비공개 후보 목록에서 문서를 선택')
+  .addStringOption(o=>o.setName(WIKI_TITLE).setDescription('검색어 (기본: 한국어 위키백과 공개 검색 API에 전송)').setRequired(false).setMaxLength(80))
+  .addStringOption(o=>o.setName(WIKI_SOURCE).setDescription('기본 한국어 위키백과 검색; 나무위키는 링크만').setRequired(false)
+    .addChoices({name:'나무위키 (검색 링크만)',value:'namu'},{name:'한국어 위키백과 (검색어 전송)',value:'wikipedia'}))
   .toJSON();
 export const wikiManifest=()=>({...buildWikiCommand(),integration_types:[0,1] as [0,1],contexts:[0,1,2] as [0,1,2]});
 export const isWikiControl=(id:string)=>id.startsWith(WIKI_PREFIX);
@@ -32,10 +32,30 @@ export function renderWiki(s:WikiSession,status?:string){
   if(s.page&&s.page.title!==s.title)card.addTextDisplayComponents(display('-# 요청 제목: '+wikiText(s.title,100)));
   if(status)card.addTextDisplayComponents(display(wikiText(status,300)));
   if(!s.page){
-    card.addTextDisplayComponents(display('나무위키 본문: 접근 및 재사용 조건을 확인하지 못해 이곳에서 불러오지 않습니다. 원문 열기만 가능합니다.'));
-    card.addActionRowComponents(row(link('나무위키 원문 열기',namuUrl(s.title)),
-      button('한국어 위키백과 조회',controlId(s,'fallback'))));
-    card.addTextDisplayComponents(display('-# 대체 조회를 선택하면 문서 제목만 한국어 위키백과 공개 API에 전송합니다.'));
+    const query=s.search?.query??s.title;
+    if(s.search){
+      const results=s.search.results;
+      card.addTextDisplayComponents(display('### 한국어 위키백과 검색 결과 · 나무위키와 별개 출처'));
+      card.addTextDisplayComponents(display('-# 검색어: '+wikiText(query,80)+' · 검색 API 보고 '+s.search.total+'건 · '+(Math.floor(s.search.offset/SEARCH_PAGE_SIZE)+1)+'페이지 (최대 6페이지)'));
+      if(!results.length)card.addTextDisplayComponents(display('이 페이지에서 표시할 수 있는 문서를 찾지 못했습니다. 검색어를 바꾸거나 원문 검색을 여세요.'));
+      for(const [i,entry] of results.entries()){
+        card.addTextDisplayComponents(display('**'+(i+1)+'. '+wikiText(entry.title,100)+'**\n'+(entry.snippet?entry.snippet:'검색 발췌 없음')));
+      }
+      if(results.length)card.addActionRowComponents(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(controlId(s,'searchselect')).setPlaceholder('열어 볼 문서 선택').setMinValues(1).setMaxValues(1)
+        .addOptions(results.map((entry,i)=>({label:wikiText(entry.title,95),value:String(i)})))));
+      card.addActionRowComponents(row(button('이전 검색 결과',controlId(s,'searchprev'),s.search.offset===0),
+        button('다음 검색 결과',controlId(s,'searchnext'),s.search.nextOffset===null)));
+      card.addTextDisplayComponents(display('-# 검색 발췌: 한국어 위키백과 기여자, CC BY-SA 4.0. 검색 인덱스 발췌이며 상세 문서의 리비전과 다를 수 있습니다.'));
+    }else if(s.searchMode==='wikipedia'){
+      card.addTextDisplayComponents(display('한국어 위키백과 검색 결과를 불러오지 못했습니다. 다시 시도하거나 검색 원문을 열 수 있습니다.'));
+      card.addActionRowComponents(row(button('한국어 위키백과 검색 재시도',controlId(s,'fallback'))));
+    }else{
+      card.addTextDisplayComponents(display('나무위키 검색 결과: 접근 및 재사용 조건·공개 API를 확인하지 못해 목록을 가져오지 않습니다. 검색 링크만 제공합니다 (동작 미검증).'));
+      card.addActionRowComponents(row(button('한국어 위키백과 검색 (대체 출처)',controlId(s,'fallback'))));
+      card.addTextDisplayComponents(display('-# 대체 검색을 선택하면 검색어만 한국어 위키백과 공개 API에 전송합니다.'));
+    }
+    card.addActionRowComponents(row(link('위키백과 검색 원문',wikiSearchUrl(query)),link('나무위키 검색 링크',namuSearchUrl(query)),link('CC BY-SA 4.0',LICENSE_URL)));
   }else{
     const page=s.page,section=page.sections[s.selected];
     card.addTextDisplayComponents(display('-# 한국어 위키백과 · 나무위키와 별개 출처 · 리비전 '+page.revision));
@@ -67,6 +87,7 @@ export function renderWiki(s:WikiSession,status?:string){
     for(const [index,item] of (s.excerpt?.links??[]).slice(0,2).entries()) paths.push(button('문서: '+wikiText(item.title,55),controlId(s,index===0?'linka':'linkb')));
     if(footnote)paths.push(button('각주 섹션',controlId(s,'footnote')));
     if(s.history.length)paths.push(button('이전 문서',controlId(s,'back')));
+    if(s.search)paths.push(button('검색 결과로',controlId(s,'searchback')));
     if(paths.length)card.addActionRowComponents(row(...paths));
     card.addTextDisplayComponents(display('-# 저자: 한국어 위키백과 기여자 (원문·편집 이력 참조). 발췌·생략 및 안전한 문자 표시로 변경됨. 동일조건변경허락 4.0.'));
     addSeparator(card);
@@ -93,26 +114,34 @@ async function readFirst(title:string){
     return {page,excerpt};
   });
 }
+async function readById(pageId:number){
+  return withWikiRequest(async()=>{
+    const page=await loadWikiById(pageId);
+    let excerpt:WikiExcerpt|null=null;
+    try{excerpt=await loadExcerpt(page,0);}catch{/* preserve source/TOC */}
+    return {page,excerpt};
+  });
+}
 type WikiDeps={
   sessions:WikiSessions;
   first:typeof readFirst;
+  byId:typeof readById;
+  search:(query:string,offset:number)=>Promise<WikiSearchPage>;
   section:(page:WikiPage,index:number)=>Promise<WikiExcerpt>;
 };
-const defaultDeps:WikiDeps={sessions,first:readFirst,section:(page,index)=>withWikiRequest(()=>loadExcerpt(page,index))};
+const defaultDeps:WikiDeps={sessions,first:readFirst,byId:readById,search:(query,offset)=>withWikiRequest(()=>searchWiki(query,offset)),section:(page,index)=>withWikiRequest(()=>loadExcerpt(page,index))};
 export async function handleWikiCommand(interaction:ChatInputCommandInteraction,deps=defaultDeps):Promise<void>{
   try{
     const rawTitle=interaction.options.getString(WIKI_TITLE);
-    const title=normalizeWikiTitle(rawTitle);
-    if(!title){await interaction.reply({components:[display(rawTitle ? 'URL 대신 80자 이내의 일반 문서 제목을 입력하세요.' : '## 위키 읽기\n/위키 문서:스텔라리스\n나무위키는 원문 링크만 제공합니다. 출처를 한국어 위키백과로 선택하면 제목을 공개 API에 보내고 비공개로 목차·일부 본문을 표시합니다.')], flags:[ephemeral,v2],allowedMentions});return;}
+    const title=normalizeWikiQuery(rawTitle);
+    if(!title){await interaction.reply({components:[display(rawTitle ? 'URL 대신 80자 이내의 검색어를 입력하세요.' : '## 위키 읽기\n/위키 문서:스텔라리스\n기본 검색어를 한국어 위키백과 공개 API로 보내고 후보를 비공개로 표시합니다. 후보 선택 뒤 문서를 열 수 있습니다. 출처에서 나무위키를 고르면 검색 링크만 제공합니다.')], flags:[ephemeral,v2],allowedMentions});return;}
     await interaction.deferReply({flags:ephemeral});
-    let page:WikiPage|null=null,excerpt:WikiExcerpt|null=null;
-    if(interaction.options.getString(WIKI_SOURCE)==='wikipedia'){
-      try{({page,excerpt}=await deps.first(title));}catch{
-        await interaction.editReply({components:[display('한국어 위키백과 조회 제한 또는 문서 없음. 잠시 뒤 다시 시도하세요.'),row(link('위키백과 원문',wikiUrl(title)))],flags:v2,allowedMentions});
-        return;
-      }
+    const s=deps.sessions.create(interaction.user.id,title,null,null);
+    const source=interaction.options.getString(WIKI_SOURCE);
+    if(source!=='namu'){
+      s.searchMode='wikipedia';
+      try{s.search=await deps.search(title,0);}catch{/* render honest unavailable and retry */}
     }
-    const s=deps.sessions.create(interaction.user.id,title,page,excerpt);
     const message=await interaction.editReply(renderWiki(s));
     s.message=message.id;
   }catch{
@@ -130,15 +159,36 @@ export async function handleWikiControl(interaction:ButtonInteraction|StringSele
   if(!claim){await fail('만료되었거나 이미 변경된 위키 컨트롤입니다. /위키를 다시 실행하세요.');return;}
   const {s,action}=claim;
   try{
-    if(action==='fallback'&&interaction.isButton()&&!s.page){
+    if(!s.page&&interaction.isButton()&&(action==='fallback'||action==='searchnext'||action==='searchprev')){
+      const prior=s.search;
+      const offset=action==='fallback'?0:action==='searchnext'?prior?.nextOffset:
+        prior&&prior.offset>0?prior.offset-SEARCH_PAGE_SIZE:null;
+      if(offset===null||offset===undefined){await fail('검색 범위를 벗어났습니다.');return;}
       await interaction.deferUpdate();
       try{
-        const {page,excerpt}=await deps.first(s.title);
-        const next={...s,page,excerpt,selected:0,toc:0,revision:s.revision+1};
-        await interaction.editReply(renderWiki(next));
-        Object.assign(s,next);
-      }catch{await interaction.editReply(renderWiki(s,'한국어 위키백과 조회를 완료하지 못했습니다. 원문을 열거나 다시 시도하세요.'));}
+        const search=await deps.search(prior?.query??s.title,offset);
+        const next={...s,search,searchMode:'wikipedia' as const,revision:s.revision+1};
+        await interaction.editReply(renderWiki(next));Object.assign(s,next);
+      }catch{await interaction.editReply(renderWiki(s,'한국어 위키백과 검색을 완료하지 못했습니다. 잠시 뒤 다시 시도하세요.'));}
       return;
+    }
+    if(!s.page&&s.search&&action==='searchselect'&&interaction.isStringSelectMenu()){
+      const value=interaction.values.length===1?interaction.values[0]:undefined;
+      const result=typeof value==='string'&&/^[0-4]$/.test(value)?s.search.results[Number(value)]:undefined;
+      if(!result){await fail('유효한 검색 결과를 선택하세요.');return;}
+      await interaction.deferUpdate();
+      try{
+        const {page,excerpt}=await deps.byId(result.pageId);
+        if(page.pageId!==result.pageId)throw new Error('wiki page mismatch');
+        const next={...s,title:result.title,page,excerpt,selected:0,toc:0,history:[],revision:s.revision+1};
+        await interaction.editReply(renderWiki(next));Object.assign(s,next);
+      }catch{await interaction.editReply(renderWiki(s,'선택 문서 조회를 완료하지 못했습니다. 같은 결과를 다시 선택할 수 있습니다.'));}
+      return;
+    }
+    if(s.page&&s.search&&action==='searchback'&&interaction.isButton()){
+      await interaction.deferUpdate();
+      const next={...s,title:s.search.query,page:null,excerpt:null,selected:0,toc:0,history:[],revision:s.revision+1};
+      await interaction.editReply(renderWiki(next));Object.assign(s,next);return;
     }
     if (interaction.isButton() && s.page && (action==='linka'||action==='linkb'||action==='back')) {
       await interaction.deferUpdate();

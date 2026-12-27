@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MessageFlags } from 'discord.js';
 import { normalizeWikiTitle, wikiUrl, namuUrl, wikiApi, parseWikiPage, parseWikiExcerpt,
-  WikiSessions, controlId, wikiMove, sectionUrl, loadWiki, loadExcerpt, wikiText } from '../../src/wikiReader.js';
+  WikiSessions, controlId, wikiMove, sectionUrl, loadWiki, loadWikiById, loadExcerpt, wikiText, searchWiki, normalizeWikiQuery, namuSearchUrl } from '../../src/wikiReader.js';
 import { renderWiki, wikiManifest, handleWikiCommand, handleWikiControl } from '../../src/wikiHandler.js';
 import { countComponents } from '../../src/rendering/discordComponentsV2.js';
 
@@ -70,7 +70,7 @@ test('TOC paginates all 41 sections, validates selection and prev/next boundarie
   s.toc=2;assert.deepEqual(wikiMove(s,'select','40'),{selected:40,toc:2});
   s.selected=40;assert.equal(wikiMove(s,'next'),null);assert.doesNotThrow(()=>renderWiki(s).components.map(x=>x.toJSON()));
   const fallback=renderWiki(new WikiSessions().create('owner','스텔라리스',null,null));
-  assert.match(JSON.stringify(fallback.components.map(x=>x.toJSON())),/나무위키 본문/);
+  assert.match(JSON.stringify(fallback.components.map(x=>x.toJSON())),/나무위키 검색 결과/);
   assert.ok(!wikiText('<@123> [click](https://evil.invalid)').includes('<@'));
   assert.equal(wikiManifest().name,'위키');assert.equal(wikiManifest().options?.length,2);
 });
@@ -78,7 +78,7 @@ test('TOC paginates all 41 sections, validates selection and prev/next boundarie
 test('gateway Namu reply always defers ephemeral; forged controls rejected privately without update',async()=>{
   let deferred=false, edits=0, refused=0, customId='';
   await handleWikiCommand({
-    user:{id:'u1'},options:{getString:(name:string)=>name==='문서'?'스텔라리스':null},
+    user:{id:'u1'},options:{getString:(name:string)=>name==='문서'?'스텔라리스':'namu'},
     deferReply:async(opts:any)=>{assert.equal(opts.flags,MessageFlags.Ephemeral);deferred=true;},
     editReply:async(opts:any)=>{edits++;assert.ok(deferred);assert.equal(opts.flags,MessageFlags.IsComponentsV2);
       const json=opts.components[0].toJSON();customId=JSON.stringify(json).match(/wiki:v1:[a-f0-9-]+:0:fallback/)![0];
@@ -108,16 +108,17 @@ test('authorized fallback and next/select edit same ephemeral original; stale an
  const requests:URL[]=[];
  const fetcher:typeof fetch=async(input)=>{
    const url=new URL(String(input));requests.push(url);
-   if(url.searchParams.has('page'))return jsonResponse({parse:pageFixture});
+   if(url.searchParams.get('action')==='query')return jsonResponse({query:{searchinfo:{totalhits:1},search:[{ns:0,pageid:page.pageId,title:page.title,snippet:'<span class="searchmatch">스텔라리스</span> 공개 검색 발췌'}]}});
+   if(url.searchParams.has('page')||url.searchParams.has('pageid'))return jsonResponse({parse:pageFixture});
    if(url.searchParams.get('section')==='2')return new Response(null,{status:404});
    return jsonResponse({parse:{pageid:page.pageId,revid:page.revision,text:'<p>첫 문단의 여러 내용은 서로 다르고 충분히 읽을 수 있는 짧은 문장으로 구성되어 있다.</p>'}});
  };
  const first=async(title:string)=>{const p=await loadWiki(title,fetcher);return {page:p,excerpt:await loadExcerpt(p,0,fetcher)};};
- const deps={sessions,first,section:(p:typeof page,i:number)=>loadExcerpt(p,i,fetcher)};
+ const deps={sessions,first,search:(query:string,offset:number)=>searchWiki(query,offset,fetcher),byId:async(id:number)=>{const p=await loadWikiById(id,fetcher);return {page:p,excerpt:await loadExcerpt(p,0,fetcher)};},section:(p:typeof page,i:number)=>loadExcerpt(p,i,fetcher)};
  let current: any, edits=0,deferred=0,refusals=0,failEdit=false;
  const wire=(opts:any)=>JSON.stringify(opts.components.map((x:any)=>x.toJSON()));
  const edit=async(opts:any)=>{if(failEdit){failEdit=false;throw new Error('edit unavailable');}assert.equal(opts.flags,MessageFlags.IsComponentsV2);current=opts;edits++;return{id:'original'};};
- const command={user:{id:'owner'},options:{getString:(name:string)=>name==='문서'?'스텔라리스':null},
+ const command={user:{id:'owner'},options:{getString:(name:string)=>name==='문서'?'스텔라리스':'namu'},
   deferReply:async(opts:any)=>assert.equal(opts.flags,MessageFlags.Ephemeral),editReply:edit};
  await handleWikiCommand(command as any,deps);
  const id=(action:string)=>wire(current).match(new RegExp('wiki:v1:[a-f0-9-]+:[0-9]+:'+action))![0];
@@ -130,13 +131,14 @@ test('authorized fallback and next/select edit same ephemeral original; stale an
  } as any,deps);
  const old=id('fallback');await act(old);
  assert.equal(edits,2);assert.equal(deferred,1);assert.match(wire(current),/한국어 위키백과/);
- assert.equal(requests[0].searchParams.get('page'),'스텔라리스');assert.equal(requests[1].searchParams.get('section'),'0');
+ assert.equal(requests[0].searchParams.get('srsearch'),'스텔라리스');assert.equal(requests.length,1);assert.match(wire(current),/검색 결과/);
  await act(old);assert.equal(refusals,1);assert.equal(edits,2);
- const next=id('next');failEdit=true;await act(next);assert.equal(edits,2);assert.equal(refusals,2);
+ await act(id('searchselect'),'0');assert.equal(edits,3);assert.equal(requests[1].searchParams.get('pageid'),'1403307');assert.equal(requests[2].searchParams.get('section'),'0');
+ const next=id('next');failEdit=true;await act(next);assert.equal(edits,3);assert.equal(refusals,2);
  // Failed edit does not consume original revision; retry same control.
- await act(next);assert.equal(edits,3);assert.match(wire(current),/짧은 발췌/);
+ await act(next);assert.equal(edits,4);assert.match(wire(current),/짧은 발췌/);
  assert.equal(requests.at(-1)?.searchParams.get('oldid'),'41809720');assert.equal(requests.at(-1)?.searchParams.get('section'),'1');
- await act(id('select'),'2');assert.equal(edits,4);assert.match(wire(current),/안전하게 표시할 수 없어/);
+ await act(id('select'),'2');assert.equal(edits,5);assert.match(wire(current),/안전하게 표시할 수 없어/);
  assert.equal(requests.at(-1)?.searchParams.get('section'),'2');assert.equal(refusals,2);
 });
 
@@ -174,14 +176,56 @@ test('explicit internal link and back stay one private message; footnote moves t
  const target={...p,title:'초광속',pageId:77,revision:100};
  const ex={text:'초광속 설명…',links:[{title:'초광속',url:wikiUrl('초광속')}],table:false,available:true};
  const noLinks={text:'다른 공개 문서 내용…',links:[],table:false,available:true};
- const deps={sessions,first:async(title:string)=>{firstCalls++;return {page:title==='초광속'?target:p,excerpt:title==='초광속'?noLinks:ex};},
+ const deps={sessions,first:async(title:string)=>{firstCalls++;return {page:title==='초광속'?target:p,excerpt:title==='초광속'?noLinks:ex};},search:async(query:string,offset:number)=>({query,offset,total:1,nextOffset:null,results:[{pageId:p.pageId,title:p.title,snippet:'공개 발췌'}]}),byId:async(id:number)=>{assert.equal(id,p.pageId);return {page:p,excerpt:ex};},
  section:async(_page:typeof p,index:number)=>{lastSection=index;return noLinks;}};
  const edit=async(o:any)=>{assert.equal(o.flags,MessageFlags.IsComponentsV2);current=o;edits++;return{id:'msg'};};
  await handleWikiCommand({user:{id:'owner'},options:{getString:(n:string)=>n==='문서'?'스텔라리스':'wikipedia'},deferReply:async(o:any)=>assert.equal(o.flags,MessageFlags.Ephemeral),editReply:edit} as any,deps);
  const wire=()=>JSON.stringify(current.components.map((x:any)=>x.toJSON()));
- const act=async(action:string)=>{const id=wire().match(new RegExp('wiki:v1:[a-f0-9-]+:[0-9]+:'+action))![0];
-  await handleWikiControl({customId:id,user:{id:'owner'},message:{id:'msg',flags:{has:()=>true}},isButton:()=>true,isStringSelectMenu:()=>false,deferUpdate:async()=>{},editReply:edit,followUp:async()=>assert.fail('unexpected followup')} as any,deps);};
- await act('linka');assert.equal(edits,2);assert.match(wire(),/초광속/);assert.equal(firstCalls,2);
- await act('back');assert.equal(edits,3);assert.match(wire(),/스텔라리스/);assert.equal(firstCalls,2);
- await act('footnote');assert.equal(edits,4);assert.equal(lastSection,1);assert.match(wire(),/각주/);
+ const act=async(action:string,value?:string)=>{const id=wire().match(new RegExp('wiki:v1:[a-f0-9-]+:[0-9]+:'+action))![0];
+  await handleWikiControl({customId:id,user:{id:'owner'},message:{id:'msg',flags:{has:()=>true}},isButton:()=>value===undefined,isStringSelectMenu:()=>value!==undefined,values:value===undefined?[]:[value],deferUpdate:async()=>{},editReply:edit,followUp:async()=>assert.fail('unexpected followup')} as any,deps);};
+ await act('searchselect','0');assert.equal(edits,2);
+ await act('linka');assert.equal(edits,3);assert.match(wire(),/초광속/);assert.equal(firstCalls,1);
+ await act('back');assert.equal(edits,4);assert.match(wire(),/스텔라리스/);assert.equal(firstCalls,1);
+ await act('footnote');assert.equal(edits,5);assert.equal(lastSection,1);assert.match(wire(),/각주/);
+});
+
+test('default arbitrary query shows candidate previews first, paginates and opens only selected numeric ID',async()=>{
+ const sessions=new WikiSessions();const requests:URL[]=[];
+ const fetcher:typeof fetch=async(input)=>{
+  const url=new URL(String(input));requests.push(url);
+  assert.equal(url.origin,'https://ko.wikipedia.org');assert.equal(url.pathname,'/w/api.php');
+  if(url.searchParams.get('action')==='query'){
+    assert.equal(url.searchParams.get('srnamespace'),'0');assert.equal(url.searchParams.get('srlimit'),'5');
+    const off=Number(url.searchParams.get('sroffset'));
+    return jsonResponse({continue:off===0?{sroffset:5}:undefined,query:{searchinfo:{totalhits:6},search:[
+      {ns:0,pageid:1403307,title:'스텔라리스',snippet:'<span class="searchmatch">스텔라리스</span> 게임 설명'},
+      {ns:0,pageid:42,title:'C++ (게임)',snippet:'<script>bad</script>'},
+      {ns:1,pageid:99,title:'잘못된 분류',snippet:'NO'},
+    ]}});
+  }
+  if(url.searchParams.get('pageid')==='42')return jsonResponse({parse:{...pageFixture,title:'C++ (게임)',pageid:42}});
+  return jsonResponse({parse:{pageid:42,revid:page.revision,text:'<p>공개 내용 여러 단어를 가진 충분한 문장이다.</p>'}});
+ };
+ const deps={sessions,first:async()=>{throw new Error('not called');},search:(q:string,o:number)=>searchWiki(q,o,fetcher),
+  byId:async(id:number)=>{const p=await loadWikiById(id,fetcher);return {page:p,excerpt:await loadExcerpt(p,0,fetcher)};},section:(p:typeof page,i:number)=>loadExcerpt(p,i,fetcher)};
+ let current:any,edits=0,refusals=0;
+ const edit=async(o:any)=>{assert.equal(o.flags,MessageFlags.IsComponentsV2);current=o;edits++;return{id:'original'};};
+ const query='스텔라리스 + 게임';
+ await handleWikiCommand({user:{id:'owner'},options:{getString:(n:string)=>n==='문서'?query:null},deferReply:async(o:any)=>assert.equal(o.flags,MessageFlags.Ephemeral),editReply:edit} as any,deps);
+ const wire=()=>JSON.stringify(current.components.map((x:any)=>x.toJSON()));
+ const id=(action:string)=>wire().match(new RegExp('wiki:v1:[a-f0-9-]+:[0-9]+:'+action))![0];
+ const act=async(customId:string,value?:string,owner='owner')=>handleWikiControl({customId,user:{id:owner},message:{id:'original',flags:{has:()=>true}},
+ isButton:()=>value===undefined,isStringSelectMenu:()=>value!==undefined,values:value===undefined?[]:[value],deferUpdate:async()=>{},editReply:edit,
+ reply:async(o:any)=>{assert.ok(o.flags.includes(MessageFlags.Ephemeral));refusals++;},followUp:async()=>assert.fail('unexpected followUp')} as any,deps);
+ assert.equal(requests.length,1);assert.equal(requests[0].searchParams.get('srsearch'),query);
+ assert.match(wire(),/검색 결과/);assert.match(wire(),/C\+\+/);assert.doesNotMatch(wire(),/<script>|잘못된 분류/);
+ const firstSelect=id('searchselect');await act(firstSelect,'1','attacker');assert.equal(refusals,1);assert.equal(requests.length,1);
+ await act(firstSelect,'4');assert.equal(refusals,2);assert.equal(requests.length,1);
+ await act(id('searchnext'));assert.equal(requests[1].searchParams.get('sroffset'),'5');
+ await act(firstSelect,'1');assert.equal(refusals,3);assert.equal(requests.length,2);
+ await act(id('searchselect'),'1');assert.equal(requests[2].searchParams.get('pageid'),'42');assert.equal(requests[3].searchParams.get('section'),'0');
+ assert.match(wire(),/C\+\+/);assert.match(wire(),/리비전/);
+ await act(id('searchback'));assert.equal(requests.length,4);assert.match(wire(),/검색 결과/);
+ assert.equal(edits,4);assert.equal(normalizeWikiQuery('C++:'),'C++:');assert.equal(normalizeWikiQuery('https://bad.invalid'),null);
+ assert.equal(new URL(namuSearchUrl('a & b')).searchParams.get('q'),'a & b');
 });
