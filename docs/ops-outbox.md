@@ -90,7 +90,7 @@ guilds. Discord's native command picker and auto-launched Activity entry points
 are controlled by Discord, not this mode; global command visibility cannot be
 toggled for just one user's DM. See [application command contexts/permissions](https://docs.discord.com/developers/interactions/application-commands#contexts).
 
-Apply the additive `20261227003120_ops_mailbox_mode.sql` migration before
+Apply the additive `20261227004142_ops_mailbox_mode.sql` migration before
 deploy. It stores only the operator ID, enabled boolean and numeric-ordered
 Discord interaction snowflake revision, with RLS enabled and service-role-only
 SELECT/INSERT/UPDATE. The service-role-only invoker RPC conditionally upserts
