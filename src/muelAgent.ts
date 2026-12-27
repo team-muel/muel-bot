@@ -1,5 +1,6 @@
 import { generateText, isStepCount } from 'ai';
 import { config } from './config.js';
+import { PRIVACY_LIMITED_SYSTEM_PROMPT } from './privacyHold.js';
 import { describeGroqFailure } from './groqRouting.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { UserHistorySummary, UIMessage } from './muelConversationStore.js';
@@ -272,7 +273,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
 
   const contextWindow = await buildMuelContextWindow({
     supabase: supabase ?? null,
-    baseSystemPrompt: privacyLimited ? 'You are Muel, a helpful Discord assistant. Answer in Korean unless asked otherwise. Use only the current request; do not infer or disclose personal data about other people, claim prior memory, or claim access to any server data. Do not request secrets. Be clear when information is unavailable.' : composeSystemPrompt(),
+    baseSystemPrompt: privacyLimited ? PRIVACY_LIMITED_SYSTEM_PROMPT : composeSystemPrompt(),
     userText,
     authorName,
     history,
