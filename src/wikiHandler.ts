@@ -13,9 +13,9 @@ const allowedMentions={parse:[] as never[],repliedUser:false};
 const v2:MessageFlags.IsComponentsV2=MessageFlags.IsComponentsV2;
 const ephemeral:MessageFlags.Ephemeral=MessageFlags.Ephemeral;
 export const buildWikiCommand=()=>new SlashCommandBuilder()
-  .setName(WIKI_COMMAND).setDescription('한국어 위키백과에 검색어를 보내 비공개 후보 목록에서 문서를 선택')
-  .addStringOption(o=>o.setName(WIKI_TITLE).setDescription('검색어 (기본: 한국어 위키백과 공개 검색 API에 전송)').setRequired(false).setMaxLength(80))
-  .addStringOption(o=>o.setName(WIKI_SOURCE).setDescription('기본 한국어 위키백과 검색; 나무위키는 링크만').setRequired(false)
+  .setName(WIKI_COMMAND).setDescription('비공개 위키 검색 후보에서 문서를 선택 (위키백과 검색 전 확인)')
+  .addStringOption(o=>o.setName(WIKI_TITLE).setDescription('검색어 (개인정보 금지; 위키백과 선택 시 공개 API로 전송)').setRequired(false).setMaxLength(80))
+  .addStringOption(o=>o.setName(WIKI_SOURCE).setDescription('한국어 위키백과 즉시 검색; 나무위키는 링크만; 비우면 확인').setRequired(false)
     .addChoices({name:'나무위키 (검색 링크만)',value:'namu'},{name:'한국어 위키백과 (검색어 전송)',value:'wikipedia'}))
   .toJSON();
 export const wikiManifest=()=>({...buildWikiCommand(),integration_types:[0,1] as [0,1],contexts:[0,1,2] as [0,1,2]});
@@ -47,6 +47,10 @@ export function renderWiki(s:WikiSession,status?:string){
       card.addActionRowComponents(row(button('이전 검색 결과',controlId(s,'searchprev'),s.search.offset===0),
         button('다음 검색 결과',controlId(s,'searchnext'),s.search.nextOffset===null)));
       card.addTextDisplayComponents(display('-# 검색 발췌: 한국어 위키백과 기여자, CC BY-SA 4.0. 검색 인덱스 발췌이며 상세 문서의 리비전과 다를 수 있습니다.'));
+    }else if(s.searchMode==='consent'){
+      card.addTextDisplayComponents(display('### 기본 검색 출처: 한국어 위키백과'));
+      card.addTextDisplayComponents(display('검색어만 공개 위키백과 API로 보내 후보 목록을 찾습니다. 개인정보, 인증정보, 비밀을 입력하지 마세요.'));
+      card.addActionRowComponents(row(button('후보 검색 (한국어 위키백과)',controlId(s,'fallback'))));
     }else if(s.searchMode==='wikipedia'){
       card.addTextDisplayComponents(display('한국어 위키백과 검색 결과를 불러오지 못했습니다. 다시 시도하거나 검색 원문을 열 수 있습니다.'));
       card.addActionRowComponents(row(button('한국어 위키백과 검색 재시도',controlId(s,'fallback'))));
@@ -56,6 +60,7 @@ export function renderWiki(s:WikiSession,status?:string){
       card.addTextDisplayComponents(display('-# 대체 검색을 선택하면 검색어만 한국어 위키백과 공개 API에 전송합니다.'));
     }
     card.addActionRowComponents(row(link('위키백과 검색 원문',wikiSearchUrl(query)),link('나무위키 검색 링크',namuSearchUrl(query)),link('CC BY-SA 4.0',LICENSE_URL)));
+    card.addTextDisplayComponents(display('-# 검색 링크를 직접 열면 검색어가 해당 사이트에 전송됩니다. 개인정보·인증정보는 입력하지 마세요.'));
   }else{
     const page=s.page,section=page.sections[s.selected];
     card.addTextDisplayComponents(display('-# 한국어 위키백과 · 나무위키와 별개 출처 · 리비전 '+page.revision));
@@ -134,14 +139,14 @@ export async function handleWikiCommand(interaction:ChatInputCommandInteraction,
   try{
     const rawTitle=interaction.options.getString(WIKI_TITLE);
     const title=normalizeWikiQuery(rawTitle);
-    if(!title){await interaction.reply({components:[display(rawTitle ? 'URL 대신 80자 이내의 검색어를 입력하세요.' : '## 위키 읽기\n/위키 문서:스텔라리스\n기본 검색어를 한국어 위키백과 공개 API로 보내고 후보를 비공개로 표시합니다. 후보 선택 뒤 문서를 열 수 있습니다. 출처에서 나무위키를 고르면 검색 링크만 제공합니다.')], flags:[ephemeral,v2],allowedMentions});return;}
+    if(!title){await interaction.reply({components:[display(rawTitle ? '검색어가 유효하지 않습니다. URL·개인 식별정보·비밀번호나 인증키 없이 80자 이내의 공개 주제만 입력하세요.' : '## 위키 읽기\n/위키 문서:스텔라리스\n기본 한국어 위키백과 검색은 이 메시지에서 확인하면 검색어를 공개 API로 보내 비공개 후보를 표시합니다. 출처에서 한국어 위키백과를 직접 고르면 바로 검색합니다. 나무위키는 검색 링크만 제공합니다. 개인정보는 입력하지 마세요.')], flags:[ephemeral,v2],allowedMentions});return;}
     await interaction.deferReply({flags:ephemeral});
     const s=deps.sessions.create(interaction.user.id,title,null,null);
     const source=interaction.options.getString(WIKI_SOURCE);
-    if(source!=='namu'){
+    if(source==='wikipedia'){
       s.searchMode='wikipedia';
       try{s.search=await deps.search(title,0);}catch{/* render honest unavailable and retry */}
-    }
+    }else if(source!=='namu') s.searchMode='consent';
     const message=await interaction.editReply(renderWiki(s));
     s.message=message.id;
   }catch{

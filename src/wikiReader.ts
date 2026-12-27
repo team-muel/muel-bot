@@ -21,10 +21,22 @@ export function normalizeWikiTitle(raw: unknown): string | null {
   return title.length > 0 && title.length <= 80 && /^(?=.*[\p{L}\p{N}])[\p{L}\p{N}\p{M} _.,()\-·'’]+$/u.test(title)
     && encodeURIComponent(title).length <= 320 ? title : null;
 }
+/** Obvious credentials and private identifiers. A heuristic, not a PII detector. */
+export function unsafeWikiQuery(raw:string):boolean{
+  const s=raw.normalize('NFKC');
+  return /[^\s@]+@[^\s@]+\.[^\s@]+/i.test(s)
+    || /\b(?:sk|pk|rk|sess|api|ghp|gho|ghu|ghs|ghr|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{12,}/i.test(s)
+    || /\b(?:AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{25,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,})\b/.test(s)
+    || /\b(?:bearer)\s+\S{8,}/i.test(s)
+    || /(?:api[ _-]?key|access[ _-]?token|secret|password|비밀번호|토큰|인증키)\s*[:=]\s*\S+/i.test(s)
+    || /\d{10,}/.test(s)
+    || /(?:^|[^\d])(?:\+?\d{1,3}[ .-]?)?(?:\(?\d{2,4}\)?[ .-]?)\d{3,4}[ .-]?\d{4}(?:$|[^\d])/.test(s)
+    || /\b(?=[A-Za-z0-9_-]{32,}\b)(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]+\b/.test(s);
+}
 export function normalizeWikiQuery(raw:unknown):string|null {
   if(typeof raw!=='string'||/[\p{Cc}\p{Cf}]/u.test(raw))return null;
   const query=raw.normalize('NFC').trim().replace(/\s+/g,' ');
-  if(!query||query.length>80||!/[\p{L}\p{N}]/u.test(query)||/https?:\/\/|www\.|<@|<:|discord\.gg/i.test(query))return null;
+  if(!query||query.length>80||unsafeWikiQuery(query)||!/[\p{L}\p{N}]/u.test(query)||/https?:\/\/|www\.|<@|<:|discord\.gg/i.test(query))return null;
   try{return encodeURIComponent(query).length<=320?query:null;}catch{return null;}
 }
 const resultTitle=(raw:unknown):string|null=>{
@@ -119,7 +131,7 @@ export async function searchWiki(raw:string,offset=0,fetcher:typeof fetch=fetch)
     // The source marks matches with spans. Do not interpret any other markup;
     // reject unknown markup, clip short attributed snippets and neutralize links.
     const rawSnippet=typeof row.snippet==='string'?row.snippet.replace(/<span class="searchmatch">|<\/span>/g,''):'';
-    const clean=rawSnippet.includes('<')||rawSnippet.includes('>')?'':wikiText(decoded(rawSnippet),180).replace(/\b([a-z0-9-]+)\.([a-z]{2,})\b/gi,'$1．$2');
+    const clean=rawSnippet.includes('<')||rawSnippet.includes('>')||unsafeWikiQuery(decoded(rawSnippet))?'':wikiText(decoded(rawSnippet),180).replace(/\b([a-z0-9-]+)\.([a-z]{2,})\b/gi,'$1．$2');
     const words=clean.split(' ').filter(Boolean),snippet=words.slice(0,18).join(' ');
     results.push({pageId:row.pageid,title,snippet:snippet?snippet+'…':''});
   }
@@ -231,7 +243,7 @@ export async function withWikiRequest<T>(work:()=>Promise<T>):Promise<T>{
 
 export type WikiHistory={title:string;page:WikiPage|null;selected:number;toc:number;excerpt:WikiExcerpt|null};
 export type WikiSession={ id:string; owner:string; message:string; title:string; page:WikiPage|null; selected:number; toc:number;
-  excerpt:WikiExcerpt|null; expiry:number; revision:number; busy:boolean; history:WikiHistory[]; search:WikiSearchPage|null; searchMode:'namu'|'wikipedia' };
+  excerpt:WikiExcerpt|null; expiry:number; revision:number; busy:boolean; history:WikiHistory[]; search:WikiSearchPage|null; searchMode:'namu'|'wikipedia'|'consent' };
 export class WikiSessions {
   private rows = new Map<string,WikiSession>();
   private timers = new Map<string,ReturnType<typeof setTimeout>>();
