@@ -167,9 +167,10 @@ where source_id = <id> and youtube_id = '<youtube id>' and status <> 'delivered'
 
 ### Claims orphaned by a restart
 
-A Discord send can wait inside discord.js for a rate limit for hours; the row
-deadline does not cancel it. If the process restarts first, the claim stays
-`pending` with no receipt. Once a new process has run for 5 minutes, each tick
+A Discord send can remain in flight long after the row deadline. Process age is
+not a distributed sender lease; a restart or rolling deployment alone cannot
+prove that an earlier send is dead or missing. Once a new process has run for
+5 minutes, each tick
 scans a rotating page of up to 5 pending claims made before this process
 started, excluding rows with receipts from recovery. A process-local keyset cursor (claim time, source ID, item ID)
 wraps to the start so oldest inconclusive/partial claims do not permanently
@@ -181,18 +182,20 @@ for old receipts. Future claims save the actual resolved channel ID. Updates
 condition on the original claim, target and still-empty receipt array; a late
 receipt wins over an orphan release:
 
-- found for a video/Shorts single-message delivery: `delivered` with those receipts
-  and a `last_error` note; not resent;
-- found for community/unknown delivery: left `pending` for reconciliation,
-  because a root message does not prove all required overflow was sent; never
-  automatically replay a found root;
-- not found: `released` with a note; the next tick may claim and send it once;
-- anything inconclusive (channel unreadable, more than 500 messages, lookup
-  error): left `pending` for the operator, as before.
+- exact guild video/Shorts card found (same immutable channel, bot author,
+  canonical YouTube URL, video-card footer and link button; bot has ViewChannel
+  and ReadMessageHistory): `delivered` with those receipts; not resent;
+- private, community or unknown delivery: left `pending` for operator
+  reconciliation without attempting history reads. A root message alone cannot
+  prove required overflow, and historical private targets can be unproven;
+- absent or inconclusive: left `pending` for the operator. Missing history
+  permission may return an empty page, and deletion or delayed sends mean that
+  even readable empty history never proves non-delivery. No automatic release.
 
-Every change queues one operator DM (`youtube_orphan_recovered` or
-`youtube_orphan_released`). Claims with saved receipts and `uncertain` claims
-are never touched automatically.
+Each confirmed recovery queues one operator DM (`youtube_orphan_recovered`).
+Previously released rows retain their state contract; the reconciler no
+longer creates new released rows on missing messages. Claims with saved
+receipts and `uncertain` claims are never touched automatically.
 
 A stale-delivery notice uses only the ledger's actual kind, destination and
 claim timestamp. Pending/uncertain notices require the configured age threshold;

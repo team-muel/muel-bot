@@ -1,4 +1,4 @@
-import { ChannelType, Client, SnowflakeUtil } from 'discord.js';
+import { ChannelType, Client, PermissionFlagsBits, SnowflakeUtil } from 'discord.js';
 import { config } from './config.js';
 import { getSupabaseClient } from './supabase.js';
 import {
@@ -35,7 +35,6 @@ import { mapWithConcurrency } from './utils/concurrency.js';
 import { withDeadline } from './utils/deadline.js';
 import {
   reconcileOrphanedYouTubeDeliveries,
-  serializedMessageMentions,
   type FindDeliveredMessages,
   type FoundReceipt,
   type OrphanScanCursor,
@@ -805,22 +804,6 @@ const processRow = async (client: Client, row: SourceRow, onDelivered: () => voi
 const ORPHAN_SCAN_PAGES = 5;
 const ORPHAN_RECONCILE_TIMEOUT_MS = 60_000;
 
-const serializeForMatch = (message: { content?: string | null; embeds?: unknown[]; components?: unknown[] }): string => {
-  const plain = (part: unknown): unknown => {
-    const maybe = part as { toJSON?: () => unknown } | null;
-    return typeof maybe?.toJSON === 'function' ? maybe.toJSON() : part;
-  };
-  try {
-    return JSON.stringify({
-      content: message.content ?? '',
-      embeds: (message.embeds ?? []).map(plain),
-      components: (message.components ?? []).map(plain),
-    });
-  } catch {
-    return message.content ?? '';
-  }
-};
-
 type HistoryMessage = {
   id: string;
   channelId?: string | null;
@@ -829,6 +812,31 @@ type HistoryMessage = {
   embeds?: unknown[];
   components?: unknown[];
 };
+/** Match the actual single-message video card, not an arbitrary mention of an ID. */
+export const isExactVideoDeliveryMessage = (
+  message: HistoryMessage,
+  youtubeId: string,
+  kind: string,
+  botId: string,
+  channelId: string,
+): boolean => {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(youtubeId) || (kind !== 'video' && kind !== 'shorts')
+    || message.author?.id !== botId || message.channelId !== channelId) return false;
+  const url = kind === 'shorts' ? `https://www.youtube.com/shorts/${youtubeId}` : `https://www.youtube.com/watch?v=${youtubeId}`;
+  const footerPrefix = kind === 'shorts' ? 'YouTube · 쇼츠' : 'YouTube · 영상';
+  const plain = (part: unknown): any => {
+    const builder = part as { toJSON?: () => unknown } | null;
+    return typeof builder?.toJSON === 'function' ? builder.toJSON() : part;
+  };
+  try {
+    const embedFound = message.embeds?.map(plain).some((embed) =>
+      embed?.url === url && (embed?.footer?.text === footerPrefix || embed?.footer?.text?.startsWith(`${footerPrefix} · `)));
+    const buttonFound = message.components?.map(plain).some((row) =>
+      Array.isArray(row?.components) && row.components.some((button: any) => button?.label === '영상 보기' && button.url === url && button.style === 5));
+    return Boolean(embedFound && buttonFound);
+  } catch { return false; }
+};
+
 type HistoryReader = {
   fetch: (options: { after: string; limit: number }) => Promise<{ size: number; values(): Iterable<HistoryMessage> }>;
 };
@@ -847,22 +855,25 @@ export const resolveOrphanClaimChannel = async (
   client: Pick<Client, 'channels'>,
   source: Pick<SourceRow, 'id' | 'user_id' | 'guild_id' | 'channel_id'>,
   claimedChannelId: string | null,
+  botId: string,
 ): Promise<SendableChannel> => {
   if (!claimedChannelId || source.channel_id !== claimedChannelId) {
     throw new Error('orphan delivery channel is absent or differs from the current source');
   }
+  // Historical private claims may predate actual-target recording. Do not
+  // infer a completed DM from an operator alert or a normalized destination.
+  if (source.guild_id === null) throw new Error('private orphan requires operator reconciliation');
   const channel = await client.channels.fetch(claimedChannelId);
   if (!isSendable(channel) || channel.id !== claimedChannelId) {
     throw new Error('orphan delivery channel is not readable');
   }
-  if (source.guild_id !== null) {
-    if (!('guildId' in channel) || channel.guildId !== source.guild_id) {
-      throw new Error('orphan delivery guild scope changed');
-    }
-  } else {
-    if (!source.user_id || channel.type !== ChannelType.DM || !('recipientId' in channel) || channel.recipientId !== source.user_id) {
-      throw new Error('orphan delivery owner DM scope cannot be established');
-    }
+  if (!('guildId' in channel) || channel.guildId !== source.guild_id) {
+    throw new Error('orphan delivery guild scope changed');
+  }
+  const permissionsFor = (channel as unknown as { permissionsFor?: (id: string) => { has: (bits: bigint) => boolean } | null }).permissionsFor;
+  const permissions = permissionsFor?.call(channel, botId);
+  if (!permissions?.has(PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory)) {
+    throw new Error('bot cannot establish ViewChannel and ReadMessageHistory');
   }
   return channel;
 };
@@ -877,7 +888,7 @@ export const findDeliveredYouTubeMessages = (client: Client): FindDeliveredMessa
     .maybeSingle();
   if (error) throw new Error(`source lookup failed: ${error.message}`);
   if (!source) throw new Error(`source ${row.source_id} does not exist`);
-  const channel = await resolveOrphanClaimChannel(client, source as Pick<SourceRow, 'id' | 'user_id' | 'guild_id' | 'channel_id'>, row.channel_id);
+  const channel = await resolveOrphanClaimChannel(client, source as Pick<SourceRow, 'id' | 'user_id' | 'guild_id' | 'channel_id'>, row.channel_id, botId);
   const history = (channel as unknown as { messages?: Partial<HistoryReader> }).messages;
   if (typeof history?.fetch !== 'function') throw new Error('delivery channel history is not readable');
   const reader = history as HistoryReader;
@@ -889,8 +900,8 @@ export const findDeliveredYouTubeMessages = (client: Client): FindDeliveredMessa
     let newest = after;
     for (const message of batch.values()) {
       if (BigInt(message.id) > BigInt(newest)) newest = message.id;
-      if (message.author?.id !== botId) continue;
-      if (serializedMessageMentions(serializeForMatch(message), row.youtube_id)) {
+      if (BigInt(message.id) <= BigInt(after)) continue;
+      if (isExactVideoDeliveryMessage(message, row.youtube_id, row.kind, botId, channel.id)) {
         found.push({ message_id: message.id, channel_id: message.channelId ?? null });
       }
     }

@@ -1,6 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { enqueueOpsAlert } from './opsOutbox.js';
-import { RELEASED_STATE } from './youtubeItemStore.js';
 
 /**
  * Settle YouTube delivery claims orphaned by a restart.
@@ -15,11 +14,11 @@ import { RELEASED_STATE } from './youtubeItemStore.js';
  * this process started, and this process has run long enough that the old
  * instance (and anything it had queued) is gone. For each one the bot looks in
  * the actual delivery channel for its own message carrying the item:
- *   - found     → recorded as delivered with those receipts (no resend);
- *   - not found → `released`, so the next tick may claim and send it again;
- *   - unknown   → left untouched (fail closed): channel unreadable, too many
- *                 messages to scan, or any lookup error.
- * Every outcome that changes a row queues one operator DM.
+ *   - exact single-message video/Shorts delivery found → recorded as delivered;
+ *   - not found, private or ambiguous multi-message claim → left untouched.
+ * A process age or a readable history without a match does not prove that an
+ * earlier sender is dead or its message was never delivered. Never auto-release.
+ * Every confirmed recovery queues one operator DM.
  */
 
 /** The previous instance must be gone; Render's shutdown grace is far shorter. */
@@ -109,9 +108,12 @@ export const reconcileOrphanedYouTubeDeliveries = async (
   const rows = page.filter((row) => hasNoReceipts(row.message_receipts));
 
   for (const row of rows) {
-    // A historical claim without a recorded destination cannot safely be
-    // matched to Discord or proved absent.
-    if (!row.channel_id) { outcome.untouched += 1; continue; }
+    // Community root cards can have required overflow. A historical claim
+    // without a recorded destination is also not complete evidence.
+    if (!row.channel_id || (row.kind !== 'video' && row.kind !== 'shorts')) {
+      outcome.untouched += 1;
+      continue;
+    }
     let found: FoundReceipt[];
     try {
       const since = new Date(Date.parse(row.claimed_at) - ORPHAN_SEARCH_SKEW_MS).toISOString();
@@ -126,20 +128,14 @@ export const reconcileOrphanedYouTubeDeliveries = async (
       continue;
     }
 
-    const recovered = found.length > 0;
-    // Video/Shorts delivery is a single message. A community root can have
-    // required overflow messages in a thread or inline, so finding it is
-    // neither proof of complete delivery nor permission to replay.
-    if (recovered && row.kind !== 'video' && row.kind !== 'shorts') {
+    // A missing message is not proof of absence (old send may still be
+    // running, a message may have been deleted, or permissions may have
+    // hidden history). Only positive exact card evidence can auto-recover.
+    if (found.length === 0 || found.some((receipt) => !receipt.message_id || receipt.channel_id !== row.channel_id)) {
       outcome.untouched += 1;
-      console.warn('[youtube] orphan claim has an ambiguous multi-message delivery; left for reconciliation', {
-        sourceId: row.source_id, youtubeId: row.youtube_id,
-      });
       continue;
     }
-    const patch = recovered
-      ? { status: 'delivered', delivered_at: new Date(now).toISOString(), message_receipts: found, last_error: RECOVERED_NOTE }
-      : { status: RELEASED_STATE, last_error: RELEASE_NOTE };
+    const patch = { status: 'delivered', delivered_at: new Date(now).toISOString(), message_receipts: found, last_error: RECOVERED_NOTE };
     // Guard on the exact claim we read so a concurrent re-claim is never overwritten.
     const { data: updated, error: updateError } = await supabase
       .from('muel_youtube_deliveries')
@@ -156,19 +152,14 @@ export const reconcileOrphanedYouTubeDeliveries = async (
       if (updateError) console.warn('[youtube] orphan claim update failed', updateError.message);
       continue;
     }
-    if (recovered) outcome.delivered += 1;
-    else outcome.released += 1;
+    outcome.delivered += 1;
 
     await enqueueOpsAlert(supabase, {
-      kind: recovered ? 'youtube_orphan_recovered' : 'youtube_orphan_released',
-      title: recovered
-        ? `YouTube 발송 기록 복구: 소스 ${row.source_id} · ${row.youtube_id}`
-        : `YouTube 미발송 건 다시 보냄 대기: 소스 ${row.source_id} · ${row.youtube_id}`,
+      kind: 'youtube_orphan_recovered',
+      title: `YouTube 발송 기록 복구: 소스 ${row.source_id} · ${row.youtube_id}`,
       body: [
         `재시작 전에 예약만 되고 끝나지 않은 건이에요 (예약 ${row.claimed_at}, 종류 ${row.kind}).`,
-        recovered
-          ? '전달 채널에서 실제로 올라간 메시지를 찾아 전달됨으로 기록했어요. 다시 보내지 않아요.'
-          : '전달 채널에서 찾지 못해 예약을 풀었어요. 아직 최신 항목이면 다음 확인 때 한 번 보내요.',
+        '전달 채널에서 실제로 올라간 메시지를 찾아 전달됨으로 기록했어요. 다시 보내지 않아요.',
       ].join('\n'),
       link: /^[A-Za-z0-9_-]{11}$/.test(row.youtube_id) ? `https://www.youtube.com/watch?v=${row.youtube_id}` : null,
       dedupeKey: `youtube-orphan:${row.source_id}:${row.youtube_id}:${row.claimed_at}`,
