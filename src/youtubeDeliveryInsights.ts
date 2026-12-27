@@ -113,7 +113,7 @@ export const staleAlertKey = (row: Pick<StaleRow, 'source_id' | 'youtube_id'>): 
  * were never alerted. On a lookup error, keep every row: enqueue's dedupe
  * still stops a second DM.
  */
-export const dropAlreadyAlerted = async (supabase: SupabaseClient, rows: StaleRow[]): Promise<StaleRow[]> => {
+export const dropAlreadyAlerted = async <T extends Pick<StaleRow, 'source_id' | 'youtube_id'>>(supabase: SupabaseClient, rows: T[]): Promise<T[]> => {
   const keys = [...new Set(rows.map(staleAlertKey))];
   const existing = new Set<string>();
   for (let i = 0; i < keys.length; i += DEDUPE_LOOKUP_CHUNK) {
@@ -154,17 +154,37 @@ export const alertStaleYouTubeDeliveries = async (
 
   const blocked = await supabase
     .from('sources')
-    .select('id,channel_id,last_check_error')
+    .select('id,last_check_error')
     .eq('last_check_status', 'error')
-    .ilike('last_check_error', '%needs reconciliation%')
+    .ilike('last_check_error', '%state=legacy_claimed%')
     .limit(STALE_SCAN_LIMIT);
   if (blocked.error) {
     console.warn('[youtube] blocked source scan failed', blocked.error.message);
   } else {
-    for (const source of (blocked.data ?? []) as Array<{ id: number; channel_id: string | null; last_check_error: string | null }>) {
+    const candidates = ((blocked.data ?? []) as Array<{ id: number; last_check_error: string | null }>).flatMap((source) => {
       const parsed = parseBlockedSourceError(source.last_check_error);
-      if (!parsed || rows.some((row) => row.source_id === source.id && row.youtube_id === parsed.youtubeId)) continue;
-      rows.push({ source_id: source.id, youtube_id: parsed.youtubeId, kind: 'unknown', status: parsed.status, channel_id: source.channel_id, claimed_at: null });
+      // Pending/uncertain rows already have an age-filtered ledger scan.
+      return parsed?.status === 'legacy_claimed' ? [{ source_id: source.id, youtube_id: parsed.youtubeId }] : [];
+    });
+    const unresolved = await dropAlreadyAlerted(supabase, candidates);
+    // Exact pairs are matched locally after a bounded cross-product query.
+    // 20 unique source IDs x 20 item IDs <= 400 rows (below the API row limit).
+    const BATCH = 20;
+    for (let i = 0; i < unresolved.length; i += BATCH) {
+      const batch = unresolved.slice(i, i + BATCH);
+      const keys = new Set(batch.map(staleAlertKey));
+      const { data: claims, error: lookupError } = await supabase
+        .from('muel_youtube_deliveries')
+        .select('source_id,youtube_id,kind,status,channel_id,claimed_at')
+        .in('source_id', batch.map((claim) => claim.source_id))
+        .in('youtube_id', batch.map((claim) => claim.youtube_id))
+        .eq('status', 'legacy_claimed')
+        .lt('claimed_at', cutoff);
+      if (lookupError) {
+        console.warn('[youtube] blocked legacy claim lookup failed', lookupError.message);
+        continue;
+      }
+      rows.push(...((claims ?? []) as StaleRow[]).filter((claim) => keys.has(staleAlertKey(claim))));
     }
   }
 

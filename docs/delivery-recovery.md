@@ -167,21 +167,43 @@ where source_id = <id> and youtube_id = '<youtube id>' and status <> 'delivered'
 
 ### Claims orphaned by a restart
 
-A Discord send can wait inside discord.js for a rate limit for hours; the row
-deadline does not cancel it. If the process restarts first, the claim stays
-`pending` with no receipt. Once a new process has run for 5 minutes, each tick
-checks up to 5 such claims (pending, no receipts, claimed before this process
-started) by reading the real delivery channel for the bot's own message that
-carries the item, from one minute before the claim, up to 500 messages:
+A Discord send can remain in flight long after the row deadline. Process age is
+not a distributed sender lease; a restart or rolling deployment alone cannot
+prove that an earlier send is dead or missing. Once a new process has run for
+5 minutes, each tick
+scans a rotating page of up to 5 pending claims made before this process
+started, excluding rows with receipts from recovery. A process-local keyset cursor (claim time, source ID, item ID)
+wraps to the start so oldest inconclusive/partial claims do not permanently
+hide later ones, even as previously scanned rows settle. It checks each eligible claim by reading the real delivery channel for the bot's own message that
+carries the item, from one minute before the claim, up to 500 messages.
+Reconciliation uses the immutable claim channel ID, refuses missing or changed
+destinations and mismatched guild/DM owner scope, and never creates a DM to look
+for old receipts. Future claims save the actual resolved channel ID. Updates
+condition on the original claim, target and still-empty receipt array; a late
+receipt wins over an orphan release:
 
-- found: `delivered` with those receipts and a `last_error` note; not resent;
-- not found: `released` with a note; the next tick may claim and send it once;
-- anything inconclusive (channel unreadable, more than 500 messages, lookup
-  error): left `pending` for the operator, as before.
+- exact guild video/Shorts card found (same immutable channel, bot author,
+  canonical YouTube URL, video-card footer and link button; bot has ViewChannel
+  and ReadMessageHistory): `delivered` with those receipts; not resent;
+- private, community or unknown delivery: left `pending` for operator
+  reconciliation without attempting history reads. A root message alone cannot
+  prove required overflow, and historical private targets can be unproven;
+- absent or inconclusive: left `pending` for the operator. Missing history
+  permission may return an empty page, and deletion or delayed sends mean that
+  even readable empty history never proves non-delivery. No automatic release.
 
-Every change queues one operator DM (`youtube_orphan_recovered` or
-`youtube_orphan_released`). Claims with saved receipts and `uncertain` claims
-are never touched automatically.
+Each confirmed recovery queues one operator DM (`youtube_orphan_recovered`).
+Previously released rows retain their state contract; the reconciler no
+longer creates new released rows on missing messages. Claims with saved
+receipts and `uncertain` claims are never touched automatically.
+
+A stale-delivery notice uses only the ledger's actual kind, destination and
+claim timestamp. Pending/uncertain notices require the configured age threshold;
+a stale source error alone cannot create a synthetic "unknown" or "3 hours"
+notice. A blocked legacy claim is looked up separately and must still be old and
+unresolved. Video candidates now check the ledger before repeated watch requests
+or metadata enrichment; confirmed deliveries advance the cursor and subsequent
+items resume normally, while ambiguous claims still fail closed.
 
 Ledger read/write failure blocks a new send. Each actual returned Discord
 message ID and channel ID is checkpointed before completion. A failed overflow

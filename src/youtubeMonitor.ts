@@ -1,4 +1,4 @@
-import { ChannelType, Client, SnowflakeUtil } from 'discord.js';
+import { ChannelType, Client, PermissionFlagsBits, SnowflakeUtil } from 'discord.js';
 import { config } from './config.js';
 import { getSupabaseClient } from './supabase.js';
 import {
@@ -35,9 +35,9 @@ import { mapWithConcurrency } from './utils/concurrency.js';
 import { withDeadline } from './utils/deadline.js';
 import {
   reconcileOrphanedYouTubeDeliveries,
-  serializedMessageMentions,
   type FindDeliveredMessages,
   type FoundReceipt,
+  type OrphanScanCursor,
 } from './youtubeOrphanReconcile.js';
 import {
   alertStaleYouTubeDeliveries,
@@ -73,6 +73,7 @@ let lifecycleRunning = false;
 let insightsTimer: NodeJS.Timeout | null = null;
 let insightsRunning = false;
 let running = false;
+const orphanScanCursor: OrphanScanCursor = { after: null };
 let lastTickStartedAt: string | null = null;
 let lastTickFinishedAt: string | null = null;
 let lastTickStatus: 'idle' | 'success' | 'error' | 'restricted' = 'idle';
@@ -466,11 +467,19 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
     return 0;
   }
 
-  const channel = await resolveDeliveryDestination(client, row);
+  let channel: SendableChannel | null = null;
   const privateRow = isPrivateRow(row);
 
   let sent = 0;
   for (const candidate of candidates) {
+    // An earlier tick may still own a send after its deadline. Check the
+    // ledger before another watch request or enrichment, preserving the
+    // cursor until the existing claim has a verified terminal disposition.
+    const ledgerState = await peekYouTubeDeliveryState(getSupabaseClient(), { sourceId: row.id, youtubeId: candidate.id });
+    if (ledgerState === 'delivered') {
+      await updateRow(row, candidate);
+      continue;
+    }
     // Shorts remain a discovery by-product. Probe only a genuinely new upload,
     // then advance the source cursor without caching or delivering it.
     const isShorts = await detectShortsVideo(candidate.id);
@@ -480,6 +489,7 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
       continue;
     }
 
+    channel ??= await resolveDeliveryDestination(client, row);
     let videoMetadata: YouTubeVideoMetadata | null = null;
     if (config.youtubeDataApiKey) {
       try {
@@ -507,7 +517,7 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
       sourceId: row.id,
       youtubeId: latest.id,
       kind: isShorts ? 'shorts' : 'video',
-      channelId: row.channel_id,
+      channelId: channel.id,
       insight: insightColumns({
         editMode: 'none',
         editModel: null,
@@ -711,7 +721,7 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     sourceId: row.id,
     youtubeId: latest.id,
     kind: 'community_post',
-    channelId: row.channel_id,
+    channelId: channel.id,
     insight: editInsight,
   });
   if (!claimed) {
@@ -794,22 +804,6 @@ const processRow = async (client: Client, row: SourceRow, onDelivered: () => voi
 const ORPHAN_SCAN_PAGES = 5;
 const ORPHAN_RECONCILE_TIMEOUT_MS = 60_000;
 
-const serializeForMatch = (message: { content?: string | null; embeds?: unknown[]; components?: unknown[] }): string => {
-  const plain = (part: unknown): unknown => {
-    const maybe = part as { toJSON?: () => unknown } | null;
-    return typeof maybe?.toJSON === 'function' ? maybe.toJSON() : part;
-  };
-  try {
-    return JSON.stringify({
-      content: message.content ?? '',
-      embeds: (message.embeds ?? []).map(plain),
-      components: (message.components ?? []).map(plain),
-    });
-  } catch {
-    return message.content ?? '';
-  }
-};
-
 type HistoryMessage = {
   id: string;
   channelId?: string | null;
@@ -818,6 +812,31 @@ type HistoryMessage = {
   embeds?: unknown[];
   components?: unknown[];
 };
+/** Match the actual single-message video card, not an arbitrary mention of an ID. */
+export const isExactVideoDeliveryMessage = (
+  message: HistoryMessage,
+  youtubeId: string,
+  kind: string,
+  botId: string,
+  channelId: string,
+): boolean => {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(youtubeId) || (kind !== 'video' && kind !== 'shorts')
+    || message.author?.id !== botId || message.channelId !== channelId) return false;
+  const url = kind === 'shorts' ? `https://www.youtube.com/shorts/${youtubeId}` : `https://www.youtube.com/watch?v=${youtubeId}`;
+  const footerPrefix = kind === 'shorts' ? 'YouTube · 쇼츠' : 'YouTube · 영상';
+  const plain = (part: unknown): any => {
+    const builder = part as { toJSON?: () => unknown } | null;
+    return typeof builder?.toJSON === 'function' ? builder.toJSON() : part;
+  };
+  try {
+    const embedFound = message.embeds?.map(plain).some((embed) =>
+      embed?.url === url && (embed?.footer?.text === footerPrefix || embed?.footer?.text?.startsWith(`${footerPrefix} · `)));
+    const buttonFound = message.components?.map(plain).some((row) =>
+      Array.isArray(row?.components) && row.components.some((button: any) => button?.label === '영상 보기' && button.url === url && button.style === 5));
+    return Boolean(embedFound && buttonFound);
+  } catch { return false; }
+};
+
 type HistoryReader = {
   fetch: (options: { after: string; limit: number }) => Promise<{ size: number; values(): Iterable<HistoryMessage> }>;
 };
@@ -827,6 +846,38 @@ type HistoryReader = {
  * an orphaned claim's item. Throws when the window can't be read in full, so
  * the reconciler leaves the claim alone instead of guessing.
  */
+/**
+ * The persisted claim target is the only channel that may be examined. A
+ * changed source target, unprovable scope, or missing channel is inconclusive.
+ * Unlike normal private delivery, reconciliation must never create or switch DMs.
+ */
+export const resolveOrphanClaimChannel = async (
+  client: Pick<Client, 'channels'>,
+  source: Pick<SourceRow, 'id' | 'user_id' | 'guild_id' | 'channel_id'>,
+  claimedChannelId: string | null,
+  botId: string,
+): Promise<SendableChannel> => {
+  if (!claimedChannelId || source.channel_id !== claimedChannelId) {
+    throw new Error('orphan delivery channel is absent or differs from the current source');
+  }
+  // Historical private claims may predate actual-target recording. Do not
+  // infer a completed DM from an operator alert or a normalized destination.
+  if (source.guild_id === null) throw new Error('private orphan requires operator reconciliation');
+  const channel = await client.channels.fetch(claimedChannelId);
+  if (!isSendable(channel) || channel.id !== claimedChannelId) {
+    throw new Error('orphan delivery channel is not readable');
+  }
+  if (!('guildId' in channel) || channel.guildId !== source.guild_id) {
+    throw new Error('orphan delivery guild scope changed');
+  }
+  const permissionsFor = (channel as unknown as { permissionsFor?: (id: string) => { has: (bits: bigint) => boolean } | null }).permissionsFor;
+  const permissions = permissionsFor?.call(channel, botId);
+  if (!permissions?.has(PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory)) {
+    throw new Error('bot cannot establish ViewChannel and ReadMessageHistory');
+  }
+  return channel;
+};
+
 export const findDeliveredYouTubeMessages = (client: Client): FindDeliveredMessages => async (row, sinceIso) => {
   const botId = client.user?.id;
   if (!botId) throw new Error('bot user is not ready');
@@ -836,8 +887,8 @@ export const findDeliveredYouTubeMessages = (client: Client): FindDeliveredMessa
     .eq('id', row.source_id)
     .maybeSingle();
   if (error) throw new Error(`source lookup failed: ${error.message}`);
-  if (!source?.channel_id) throw new Error(`source ${row.source_id} has no delivery channel`);
-  const channel = await resolveDeliveryDestination(client, source as Pick<SourceRow, 'id' | 'user_id' | 'guild_id' | 'channel_id'>);
+  if (!source) throw new Error(`source ${row.source_id} does not exist`);
+  const channel = await resolveOrphanClaimChannel(client, source as Pick<SourceRow, 'id' | 'user_id' | 'guild_id' | 'channel_id'>, row.channel_id, botId);
   const history = (channel as unknown as { messages?: Partial<HistoryReader> }).messages;
   if (typeof history?.fetch !== 'function') throw new Error('delivery channel history is not readable');
   const reader = history as HistoryReader;
@@ -849,8 +900,8 @@ export const findDeliveredYouTubeMessages = (client: Client): FindDeliveredMessa
     let newest = after;
     for (const message of batch.values()) {
       if (BigInt(message.id) > BigInt(newest)) newest = message.id;
-      if (message.author?.id !== botId) continue;
-      if (serializedMessageMentions(serializeForMatch(message), row.youtube_id)) {
+      if (BigInt(message.id) <= BigInt(after)) continue;
+      if (isExactVideoDeliveryMessage(message, row.youtube_id, row.kind, botId, channel.id)) {
         found.push({ message_id: message.id, channel_id: message.channelId ?? null });
       }
     }
@@ -887,7 +938,7 @@ export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
     // Settle claims a restart left unfinished before this tick claims anything.
     try {
       const orphans = await withDeadline(
-        reconcileOrphanedYouTubeDeliveries(getSupabaseClient(), findDeliveredYouTubeMessages(client)),
+        reconcileOrphanedYouTubeDeliveries(getSupabaseClient(), findDeliveredYouTubeMessages(client), { scanCursor: orphanScanCursor }),
         ORPHAN_RECONCILE_TIMEOUT_MS,
         'youtube orphan reconcile',
       );

@@ -95,6 +95,7 @@ const fakeSupabase = (tables: { deliveries: any[]; sources?: any[]; outbox?: any
       ilike: () => builder,
       order: () => builder,
       limit: (n: number) => { limit = n; return builder; },
+      maybeSingle: async () => { const result = await run(); return { data: result.data?.[0] ?? null, error: result.error }; },
       insert: (row: any) => { write = { kind: 'insert', row }; return builder; },
       upsert: (row: any) => { write = { kind: 'upsert', row }; return builder; },
       then: (resolve: any, reject: any) => run().then(resolve, reject),
@@ -179,4 +180,30 @@ test('a source blocked by a claim that is also a stale row is alerted once', asy
   assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), 1);
   assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), 0);
   assert.deepEqual(db.outbox.map((r) => r.dedupe_key), ['youtube-stale:4:QLoJA4VZoZk']);
+});
+
+
+test('source 4 pending for 25 minutes does not create an unknown-kind three-hour alert, even with a reconciliation error', async () => {
+  const row = { source_id: 4, youtube_id: '7vaBpFLywTA', kind: 'video', status: 'pending', channel_id: '9', claimed_at: '2026-12-26T10:01:37.538Z' };
+  const sources = [{ id: 4, channel_id: '9', last_check_status: 'error', last_check_error: 'YouTube delivery 7vaBpFLywTA needs reconciliation (state=pending); source cursor preserved' }];
+  const db = fakeSupabase({ deliveries: [row], sources });
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, Date.parse('2026-12-26T10:26:28.596Z')), 0);
+  assert.equal(db.outbox.length, 0);
+  const staleTime = Date.parse('2026-12-26T13:02:00Z');
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, staleTime), 1);
+  assert.match(db.outbox[0].body, /종류: video/);
+  assert.match(db.outbox[0].body, /2026-12-26T10:01:37.538Z/);
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, staleTime + 60_000), 0);
+});
+
+test('a stale source error does not imply an unresolved ledger claim', async () => {
+  const row = { source_id: 4, youtube_id: 'old', kind: 'video', status: 'delivered', channel_id: '9', claimed_at: '2026-12-10T00:00:00Z' };
+  const sources = [{ id: 4, last_check_status: 'error', last_check_error: 'YouTube delivery old needs reconciliation (state=legacy_claimed); source cursor preserved' }];
+  const db = fakeSupabase({ deliveries: [row], sources });
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), 0);
+  assert.equal(db.outbox.length, 0);
+  row.status = 'legacy_claimed';
+  assert.equal(await alertStaleYouTubeDeliveries(db.client, NOW), 1);
+  assert.match(db.outbox[0].body, /종류: video/);
+  assert.match(db.outbox[0].body, /2026-12-10T00:00:00Z/);
 });
