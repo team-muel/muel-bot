@@ -58,3 +58,29 @@ select created_at, channel_title, title, metadata->'layout' as layout
  where kind = 'community_post' and metadata ? 'layout'
  order by created_at desc limit 50;
 ```
+
+## Exact Home pilot and /위키
+
+Use server-only `DISCORD_ADAPTIVE_HOME_ENABLED=true` with the already provisioned
+`MUEL_MEMBER_LEFT_HOME_GUILD_ID` and `MUEL_MEMBER_LEFT_HOME_CHANNEL_ID`. Both
+must match the **actual** interaction/delivery destination. Missing/malformed IDs
+fail closed; a DM, other channel or other guild never enters this override.
+Keep the global `DISCORD_ADAPTIVE_LAYOUT=shadow`, `DISCORD_COLLAPSIBLE=false`
+and Components V2 enabled. With IDs configured but pilot disabled, wiki plans
+are shadow-built, not sent. Set the pilot flag to false to roll back; explicit
+global off also disables it.
+
+Home YouTube community deliveries may use adaptive (non-collapsible) cards.
+Only Home /위키 detailed pages test native Collapsible for the existing bounded,
+sanitized excerpt. Search consent, ephemeral reply, exact owner/message/revision,
+source links, attribution and table previews remain unchanged. A definite HTTP
+400 falls back to the original fixed layout in the same ephemeral message;
+other errors never trigger a layout resend. No new model calls or source data
+are sent, and no privacy hold setting changes.
+
+Each community outcome is logged with mode, usable trials, component/text size
+and final verdict (counts/enums only), independent of the latest-item cache.
+Wiki logs distinguish planned usability, actual fixed/collapsible and definite
+refusal fallback vs uncertain edit. No raw search terms, text, IDs, or URLs are
+added to the logs. A successful API response does not prove client rendering:
+operator Home live verification is still required.

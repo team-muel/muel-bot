@@ -178,7 +178,8 @@ test('only a refused payload moves on to the next layout', async (t) => {
 test('shadow mode records whether each layout would have worked', (t) => {
   t.mock.method(console, 'warn', () => {});
   const ok = composeAll('본문', { layoutMode: 'shadow' });
-  assert.deepEqual(ok.trials, [{ layout: 'adaptive', usable: true }]);
+  assert.deepEqual(ok.trials.map(({layout,usable})=>({layout,usable})), [{ layout: 'adaptive', usable: true }]);
+  assert.ok(ok.trials[0]?.size && ok.trials[0].size.components > 0 && ok.trials[0].size.textCharacters > 0);
   assert.deepEqual(ok.messages.map((message) => message.layout), ['fixed']);
 
   const long = composeAll('본문', { layoutMode: 'shadow', collapsible: true }, '가'.repeat(4_100));

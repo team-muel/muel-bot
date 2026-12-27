@@ -245,3 +245,40 @@ test('obvious private identifiers never fetch, enter a source link, or appear in
  }
  for(const q of ['C++','2026년','Unity 6000.3.19f1','스텔라리스 2.5.1','김성범 교수'])assert.equal(normalizeWikiQuery(q),q);
 });
+
+
+// Home pilot: explicit valid exact scope; no IDs or search data in telemetry.
+import { DiscordAPIError } from 'discord.js';
+import { deliverWikiLayout, homeLayoutMode, measureLayout } from '../../src/rendering/homeLayout.js';
+test('Home pilot fails closed outside the exact scoped channel, and shadow stays fixed', async()=>{
+  const guildId='111111111111111111',channelId='222222222222222222';
+  const env={MUEL_MEMBER_LEFT_HOME_GUILD_ID:guildId,MUEL_MEMBER_LEFT_HOME_CHANNEL_ID:channelId,
+    DISCORD_ADAPTIVE_HOME_ENABLED:'true',DISCORD_ADAPTIVE_LAYOUT:'shadow',DISCORD_COMPONENTS_V2:'cards'};
+  assert.equal(homeLayoutMode({guildId,channelId},env),'on');
+  assert.equal(homeLayoutMode({guildId,channelId:'333333333333333333'},env),'off');
+  assert.equal(homeLayoutMode({guildId:null,channelId},env),'off');
+  assert.equal(homeLayoutMode({guildId,channelId},{...env,MUEL_MEMBER_LEFT_HOME_CHANNEL_ID:''}),'off');
+  assert.equal(homeLayoutMode({guildId,channelId},{...env,DISCORD_ADAPTIVE_LAYOUT:'off'}),'off');
+  assert.equal(homeLayoutMode({guildId,channelId},{...env,DISCORD_COMPONENTS_V2:'off'}),'off');
+  assert.equal(homeLayoutMode({guildId,channelId},{...env,DISCORD_ADAPTIVE_HOME_ENABLED:'false'}),'shadow');
+  const s=new WikiSessions().create('owner',page.title,page,{text:'짧은 공개 발췌',links:[],table:false,available:true});
+  const fixed=()=>renderWiki(s),candidate=()=>renderWiki(s,undefined,true);
+  const normal=fixed(),collapsed=candidate();
+  assert.ok(measureLayout(collapsed.components).components>measureLayout(normal.components).components);
+  assert.match(JSON.stringify(collapsed.components.map(x=>x.toJSON())),/짧은 발췌 펼치기/);
+  assert.match(JSON.stringify(collapsed.components.map(x=>x.toJSON())),/CC BY-SA 4.0/);
+  assert.deepEqual(collapsed.allowedMentions,normal.allowedMentions);
+  const seen:string[]=[],observations:unknown[]=[];
+  const edit=async(payload:ReturnType<typeof renderWiki>)=>{seen.push(payload===normal?'normal':JSON.stringify(payload.components.map(x=>x.toJSON())).includes('짧은 발췌 펼치기')?'collapsed':'fixed');return 'ok';};
+  await deliverWikiLayout({mode:'shadow',fixed,candidate,edit,observe:x=>observations.push(x)});
+  assert.deepEqual(seen,['fixed']);assert.match(JSON.stringify(observations),/"actual":"fixed"/);
+  seen.length=0;
+  await deliverWikiLayout({mode:'on',fixed,candidate,edit,observe:x=>observations.push(x)});
+  assert.deepEqual(seen,['collapsed']);
+  for(const status of [400,403,429,500]){
+    let calls=0;const error=new DiscordAPIError({code:50035,message:'Invalid form body'},50035,status,'PATCH','https://discord.test',{});
+    const result=deliverWikiLayout({mode:'on',fixed,candidate,edit:async()=>{if(++calls===1)throw error;return 'ok';}});
+    if(status===400){assert.equal(await result,'ok');assert.equal(calls,2);}
+    else{await assert.rejects(result,error);assert.equal(calls,1);}
+  }
+});

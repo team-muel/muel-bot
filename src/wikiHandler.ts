@@ -1,9 +1,10 @@
 import { renderWikiTable, wikiTableAlt } from './wikiTable.js';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, MessageFlags,
+import { CollapsibleBuilder, CollapsibleItemBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, MessageFlags,
   SlashCommandBuilder, StringSelectMenuBuilder, TextDisplayBuilder, AttachmentBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder,
   type ButtonInteraction, type ChatInputCommandInteraction, type StringSelectMenuInteraction, type InteractionReplyOptions,
 } from 'discord.js';
-import { addSeparator, setContainerTone, countComponents } from './rendering/discordComponentsV2.js';
+import { addSeparator, setContainerTone } from './rendering/discordComponentsV2.js';
+import { deliverWikiLayout, homeLayoutMode, measureLayout } from './rendering/homeLayout.js';
 import { WIKI_COMMAND,WIKI_SOURCE,WIKI_TITLE,WIKI_PREFIX, PAGE_SIZE, LICENSE_URL,
   WikiSessions, type WikiSession, type WikiPage, type WikiExcerpt, type WikiSearchPage, normalizeWikiTitle, normalizeWikiQuery, namuSearchUrl, wikiSearchUrl, wikiUrl, wikiText, sectionUrl, SEARCH_PAGE_SIZE,
   controlId,wikiMove,withWikiRequest,loadWiki,loadWikiById,loadExcerpt,searchWiki } from './wikiReader.js';
@@ -25,7 +26,7 @@ const button=(label:string,id:string,disabled=false)=>new ButtonBuilder().setLab
 const link=(label:string,url:string)=>new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url);
 const display=(content:string)=>new TextDisplayBuilder().setContent(content);
 const row=(...buttons:ButtonBuilder[])=>new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
-export function renderWiki(s:WikiSession,status?:string){
+export function renderWiki(s:WikiSession,status?:string,collapsible=false){
   const files:AttachmentBuilder[]=[];
   const card=setContainerTone(new ContainerBuilder(),'muel');
   card.addTextDisplayComponents(display('## '+wikiText(s.page?.title??s.title,100)));
@@ -66,7 +67,11 @@ export function renderWiki(s:WikiSession,status?:string){
     card.addTextDisplayComponents(display('-# 한국어 위키백과 · 나무위키와 별개 출처 · 리비전 '+page.revision));
     addSeparator(card);
     card.addTextDisplayComponents(display('### '+section.label+'  ('+(s.selected+1)+'/'+page.sections.length+')'));
-    card.addTextDisplayComponents(display(s.excerpt?.available?'**짧은 발췌 (생략됨)**\n'+s.excerpt.text:'본문 일부를 안전하게 표시할 수 없어 원문 링크로 안내합니다.'));
+    const excerpt = s.excerpt?.available ? '**짧은 발췌 (생략됨)**\n'+s.excerpt.text : '본문 일부를 안전하게 표시할 수 없어 원문 링크로 안내합니다.';
+    if (collapsible && s.excerpt?.available) {
+      card.addCollapsibleComponents(new CollapsibleBuilder().addItems(new CollapsibleItemBuilder()
+        .setLabel('짧은 발췌 펼치기').addTextDisplayComponents(display(excerpt))));
+    } else card.addTextDisplayComponents(display(excerpt));
     if(s.excerpt?.table){
       const preview=s.excerpt.tablePreview;
       let png:Buffer|null=null;
@@ -106,9 +111,20 @@ export function renderWiki(s:WikiSession,status?:string){
       .setCustomId(controlId(s,'select')).setPlaceholder('읽을 섹션 선택').setMinValues(1).setMaxValues(1)
       .addOptions(page.sections.slice(start,start+PAGE_SIZE).map((x,i)=>({label:x.label,value:String(start+i),default:start+i===s.selected})))));
   }
-  if(countComponents(card.toJSON())>40)throw new Error('wiki card too large');
+  const size=measureLayout(card.toJSON());
+  if(size.components>40||size.textCharacters>4000)throw new Error('wiki card too large');
   return {components:[card],flags:MessageFlags.IsComponentsV2 as MessageFlags.IsComponentsV2,allowedMentions,files,attachments:[]};
 }
+/** Every edit rechecks the actual guild/channel; no session flag can broaden scope. */
+const editWiki = (interaction:ChatInputCommandInteraction|ButtonInteraction|StringSelectMenuInteraction,s:WikiSession,status?:string) =>
+  deliverWikiLayout({
+    mode: homeLayoutMode({guildId:interaction.guildId,channelId:interaction.channelId}),
+    edit: payload=>interaction.editReply(payload),
+    fixed: ()=>renderWiki(s,status),
+    candidate: s.page&&s.excerpt?.available ? ()=>renderWiki(s,status,true) : undefined,
+    observe: record=>console.info('[adaptive-layout] wiki edit',record),
+  });
+
 const errorReply=(content:string):InteractionReplyOptions=>({components:[display(content)],flags:[ephemeral,v2],allowedMentions});
 const failV2=(content:string)=>({components:[display(content)],flags:v2,allowedMentions});
 async function readFirst(title:string){
@@ -147,7 +163,7 @@ export async function handleWikiCommand(interaction:ChatInputCommandInteraction,
       s.searchMode='wikipedia';
       try{s.search=await deps.search(title,0);}catch{/* render honest unavailable and retry */}
     }else if(source!=='namu') s.searchMode='consent';
-    const message=await interaction.editReply(renderWiki(s));
+    const message=await editWiki(interaction,s);
     s.message=message.id;
   }catch{
     // No search text, URLs, interaction payload or error details persisted/logged.
@@ -170,11 +186,11 @@ export async function handleWikiControl(interaction:ButtonInteraction|StringSele
         prior&&prior.offset>0?prior.offset-SEARCH_PAGE_SIZE:null;
       if(offset===null||offset===undefined){await fail('검색 범위를 벗어났습니다.');return;}
       await interaction.deferUpdate();
-      try{
-        const search=await deps.search(prior?.query??s.title,offset);
-        const next={...s,search,searchMode:'wikipedia' as const,revision:s.revision+1};
-        await interaction.editReply(renderWiki(next));Object.assign(s,next);
-      }catch{await interaction.editReply(renderWiki(s,'한국어 위키백과 검색을 완료하지 못했습니다. 잠시 뒤 다시 시도하세요.'));}
+      let search:WikiSearchPage;
+      try{search=await deps.search(prior?.query??s.title,offset);}
+      catch{await editWiki(interaction,s,'한국어 위키백과 검색을 완료하지 못했습니다. 잠시 뒤 다시 시도하세요.');return;}
+      const next={...s,search,searchMode:'wikipedia' as const,revision:s.revision+1};
+      await editWiki(interaction,next);Object.assign(s,next);
       return;
     }
     if(!s.page&&s.search&&action==='searchselect'&&interaction.isStringSelectMenu()){
@@ -182,38 +198,39 @@ export async function handleWikiControl(interaction:ButtonInteraction|StringSele
       const result=typeof value==='string'&&/^[0-4]$/.test(value)?s.search.results[Number(value)]:undefined;
       if(!result){await fail('유효한 검색 결과를 선택하세요.');return;}
       await interaction.deferUpdate();
+      let selected:Awaited<ReturnType<typeof readById>>;
       try{
-        const {page,excerpt}=await deps.byId(result.pageId);
-        if(page.pageId!==result.pageId)throw new Error('wiki page mismatch');
-        const next={...s,title:result.title,page,excerpt,selected:0,toc:0,history:[],revision:s.revision+1};
-        await interaction.editReply(renderWiki(next));Object.assign(s,next);
-      }catch{await interaction.editReply(renderWiki(s,'선택 문서 조회를 완료하지 못했습니다. 같은 결과를 다시 선택할 수 있습니다.'));}
+        selected=await deps.byId(result.pageId);
+        if(selected.page.pageId!==result.pageId)throw new Error('wiki page mismatch');
+      }catch{await editWiki(interaction,s,'선택 문서 조회를 완료하지 못했습니다. 같은 결과를 다시 선택할 수 있습니다.');return;}
+      const next={...s,title:result.title,...selected,selected:0,toc:0,history:[],revision:s.revision+1};
+      await editWiki(interaction,next);Object.assign(s,next);
       return;
     }
     if(s.page&&s.search&&action==='searchback'&&interaction.isButton()){
       await interaction.deferUpdate();
       const next={...s,title:s.search.query,page:null,excerpt:null,selected:0,toc:0,history:[],revision:s.revision+1};
-      await interaction.editReply(renderWiki(next));Object.assign(s,next);return;
+      await editWiki(interaction,next);Object.assign(s,next);return;
     }
     if (interaction.isButton() && s.page && (action==='linka'||action==='linkb'||action==='back')) {
       await interaction.deferUpdate();
       if(action==='back'){
         const old=s.history.at(-1);
-        if(!old){await interaction.editReply(renderWiki(s,'이전 문서가 없습니다.'));return;}
+        if(!old){await editWiki(interaction,s,'이전 문서가 없습니다.');return;}
         const next={...s,...old,history:s.history.slice(0,-1),revision:s.revision+1};
-        await interaction.editReply(renderWiki(next));Object.assign(s,next);return;
+        await editWiki(interaction,next);Object.assign(s,next);return;
       }
       const item=s.excerpt?.links[action==='linka'?0:1];
       const title=normalizeWikiTitle(item?.title);
       if(!title||item?.url!==wikiUrl(title)||s.history.length>=3){
-        await interaction.editReply(renderWiki(s,'문서 이동 한도 또는 링크 검증 실패. 이전 문서로 돌아가거나 원문을 여세요.'));return;
+        await editWiki(interaction,s,'문서 이동 한도 또는 링크 검증 실패. 이전 문서로 돌아가거나 원문을 여세요.');return;
       }
-      try{
-        const {page,excerpt}=await deps.first(title);
-        const previous={title:s.title,page:s.page,selected:s.selected,toc:s.toc,excerpt:s.excerpt};
-        const next={...s,title,page,excerpt,selected:0,toc:0,history:[...s.history,previous],revision:s.revision+1};
-        await interaction.editReply(renderWiki(next));Object.assign(s,next);
-      }catch{await interaction.editReply(renderWiki(s,'연결 문서 조회 실패. 원문을 열거나 다시 시도하세요.'));}
+      let linked:Awaited<ReturnType<typeof readFirst>>;
+      try{linked=await deps.first(title);}
+      catch{await editWiki(interaction,s,'연결 문서 조회 실패. 원문을 열거나 다시 시도하세요.');return;}
+      const previous={title:s.title,page:s.page,selected:s.selected,toc:s.toc,excerpt:s.excerpt};
+      const next={...s,title,...linked,selected:0,toc:0,history:[...s.history,previous],revision:s.revision+1};
+      await editWiki(interaction,next);Object.assign(s,next);
       return;
     }
     if((action==='select')!==interaction.isStringSelectMenu()){await fail('잘못된 위키 컨트롤입니다.');return;}
@@ -226,7 +243,7 @@ export async function handleWikiControl(interaction:ButtonInteraction|StringSele
       catch{excerpt=null;}
     }
     const next={...s,...move,excerpt,revision:s.revision+1};
-    await interaction.editReply(renderWiki(next));
+    await editWiki(interaction,next);
     Object.assign(s,next);
   }catch{
     try{if(interaction.deferred||interaction.replied)await interaction.followUp(errorReply('위키 페이지 변경을 완료하지 못했습니다. /위키를 다시 실행하세요.'));
