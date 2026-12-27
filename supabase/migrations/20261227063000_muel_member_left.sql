@@ -144,13 +144,22 @@ end $$;
 -- HTTP acknowledgement must never be retried automatically.
 create or replace function public.muel_member_left_save_config(p_request_id uuid,p_guild_id text,p_actor_id text,p_settings jsonb,p_expected_updated_at text)
 returns boolean language plpgsql security invoker set search_path=pg_catalog,public as $$
-declare rq public.muel_member_left_admin_requests%rowtype; v public.muel_member_left_configs%rowtype;
+declare rq public.muel_member_left_admin_requests%rowtype; v public.muel_member_left_configs%rowtype; current_revision timestamptz; remaining_ms integer;
 begin
   select * into rq from public.muel_member_left_admin_requests
     where id=p_request_id and guild_id=p_guild_id and actor_id=p_actor_id and operation='save'
       and state='claimed' and expires_at>clock_timestamp() for update;
   if not found or rq.payload-'expected_updated_at' is distinct from p_settings
     or rq.payload->>'expected_updated_at' is distinct from p_expected_updated_at then return false; end if;
+  remaining_ms:=floor(extract(epoch from (rq.expires_at-clock_timestamp()))*1000)::integer;
+  if remaining_ms<1 then return false; end if;
+  perform set_config('lock_timeout',remaining_ms::text||'ms',true);
+  perform pg_advisory_xact_lock(hashtextextended('muel-member-left-config:'||p_guild_id,0));
+  select updated_at into current_revision from public.muel_member_left_configs where guild_id=p_guild_id for update;
+  if current_revision is distinct from p_expected_updated_at::timestamptz then return false; end if;
+  remaining_ms:=floor(extract(epoch from (rq.expires_at-clock_timestamp()))*1000)::integer;
+  if remaining_ms<1 then return false; end if;
+  perform set_config('lock_timeout',remaining_ms::text||'ms',true);
   v:=jsonb_populate_record(null::public.muel_member_left_configs,p_settings||jsonb_build_object('guild_id',p_guild_id,'updated_at',clock_timestamp()));
   if v.enabled and v.channel_id<>'1335712050470453331' then return false; end if;
   if rq.expires_at<=clock_timestamp() then return false; end if;
@@ -185,15 +194,29 @@ begin
   return claimed_id::text;
 end $$;
 
+-- Manual service-only purge for maintenance and bridge shutdown. There is
+-- no automatic DB job: cleanup is opportunistic on enabled runtime activity.
+create or replace function public.muel_member_left_cleanup() returns jsonb
+language plpgsql security invoker set search_path=pg_catalog,public as $$
+declare requests_count integer; key_count integer; admissions_count integer; delivery_count integer;
+begin
+  delete from public.muel_member_left_admin_requests where expires_at<=clock_timestamp();
+  get diagnostics requests_count=row_count;
+  delete from public.muel_member_left_admin_request_keys where created_at<clock_timestamp()-interval '7 days';
+  get diagnostics key_count=row_count;
+  delete from public.muel_member_left_admin_admissions where admitted_at<clock_timestamp()-interval '60 seconds';
+  get diagnostics admissions_count=row_count;
+  delete from public.muel_member_left_deliveries where created_at<clock_timestamp()-interval '7 days';
+  get diagnostics delivery_count=row_count;
+  return jsonb_build_object('requests',requests_count,'keys',key_count,'admissions',admissions_count,'deliveries',delivery_count);
+end $$;
+
 -- A consumed request is never requeued, even after worker interruption. The
 -- client sees timeout/uncertain, not a replay that could send another card.
 create or replace function public.muel_member_left_claim_request()
 returns setof public.muel_member_left_admin_requests language plpgsql security invoker set search_path=pg_catalog,public as $$
 begin
-  delete from public.muel_member_left_admin_requests where expires_at<=now();
-  delete from public.muel_member_left_admin_request_keys where created_at<now()-interval '7 days';
-  delete from public.muel_member_left_admin_admissions where admitted_at<now()-interval '60 seconds';
-  delete from public.muel_member_left_deliveries where created_at<now()-interval '7 days';
+  perform public.muel_member_left_cleanup();
   return query with chosen as (
     select id from public.muel_member_left_admin_requests
       where state='pending' and expires_at>now()
@@ -202,5 +225,5 @@ begin
   update public.muel_member_left_admin_requests q set state='claimed'
   from chosen where q.id=chosen.id returning q.*;
 end $$;
-revoke all on function public.muel_member_left_claim_departure(text,text,text,timestamptz),public.muel_member_left_claim_test(uuid,text,text,text,text),public.muel_member_left_save_config(uuid,text,text,jsonb,text),public.muel_member_left_claim_request() from public,anon,authenticated;
-grant execute on function public.muel_member_left_claim_departure(text,text,text,timestamptz),public.muel_member_left_claim_test(uuid,text,text,text,text),public.muel_member_left_save_config(uuid,text,text,jsonb,text),public.muel_member_left_claim_request() to service_role;
+revoke all on function public.muel_member_left_claim_departure(text,text,text,timestamptz),public.muel_member_left_claim_test(uuid,text,text,text,text),public.muel_member_left_save_config(uuid,text,text,jsonb,text),public.muel_member_left_cleanup(),public.muel_member_left_claim_request() from public,anon,authenticated;
+grant execute on function public.muel_member_left_claim_departure(text,text,text,timestamptz),public.muel_member_left_claim_test(uuid,text,text,text,text),public.muel_member_left_save_config(uuid,text,text,jsonb,text),public.muel_member_left_cleanup(),public.muel_member_left_claim_request() to service_role;

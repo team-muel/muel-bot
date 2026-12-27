@@ -56,5 +56,23 @@ jobs:
           b=$!
           wait "$a"; wait "$b"
           test "$(cat /tmp/member-left-a /tmp/member-left-b | grep -Ec '^[0-9]+$')" = 1
+      - name: Delayed save cannot outlive claimed request expiry
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -qAtc "begin; select guild_id from public.muel_member_left_configs where guild_id='100000000000000001' for update; select pg_sleep(3); commit;" >/tmp/member-left-lock &
+          lockpid=$!
+          sleep .3
+          psql -v ON_ERROR_STOP=1 -qAtc "insert into public.muel_member_left_admin_requests(id,guild_id,actor_id,operation,payload,state,expires_at) select '00000000-0000-4000-8000-000000000090',guild_id,'100000000000000090','save',(to_jsonb(c)-'guild_id'-'updated_at')||jsonb_build_object('message_template','Late write','expected_updated_at',updated_at::text),'claimed',clock_timestamp()+interval '1 second' from public.muel_member_left_configs c where c.guild_id='100000000000000001';"
+          if psql -v ON_ERROR_STOP=1 -qAtc "set role service_role; select public.muel_member_left_save_config(id,guild_id,actor_id,payload-'expected_updated_at',payload->>'expected_updated_at') from public.muel_member_left_admin_requests where id='00000000-0000-4000-8000-000000000090';" >/tmp/member-left-late 2>&1; then
+            grep -Fx f /tmp/member-left-late
+          else
+            grep -F 'lock timeout' /tmp/member-left-late
+          fi
+          wait "$lockpid"
+          psql -v ON_ERROR_STOP=1 -qAtc "select message_template='Late write' from public.muel_member_left_configs where guild_id='100000000000000001';" | grep -Fx f
+      - name: Offline Home-only REST runner dry-run (never send)
+        run: |
+          node --import tsx scripts/member-left-home-test.ts --dry-run >/tmp/member-left-dry.json
+          node -e "const p=require('/tmp/member-left-dry.json'); if(p.homeGuild!=='1514081748114210836'||p.homeChannel!=='1515011851287662672'||p.body.embeds.length!==1||!p.synthetic||p.body.allowed_mentions.parse.length)process.exitCode=1;"
       - name: Home-equivalent workflow with actual PostgreSQL and synthetic Discord
         run: node --import tsx --test tests/regression/member-left-home-fixture.test.ts

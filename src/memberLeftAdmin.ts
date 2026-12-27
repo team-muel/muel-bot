@@ -6,7 +6,7 @@ import { config } from './config.js';
 import { isSupabaseDataApiRestricted } from './serviceRestriction.js';
 import {
   allowedSettings, defaultMemberLeftSettings, memberLeftReadSchema, memberLeftSaveSchema,
-  memberLeftTestSchema, renderMemberLeft, snowflake, type MemberLeftConfig,
+  memberLeftTestSchema, renderSyntheticMemberLeft, snowflake, type MemberLeftConfig,
   type MemberLeftScope, type MemberLeftSettings,
 } from './memberLeft.js';
 import {
@@ -88,12 +88,7 @@ export const processMemberLeftAdminRequest=async(raw:unknown,deps:AdminDeps):Pro
     const stored=await deps.load(scope.guildId);
     if(stored && (stored.guild_id!==scope.guildId || stored.channel_id!==scope.channelId))return denied();
     const settings=stored??defaultMemberLeftSettings(scope.channelId);
-    const payload=renderMemberLeft({
-      id:null,username:'Muel Test',discriminator:'0000',bot:false,nickname:'가상 멤버',
-      joinedAt:Date.UTC(2025,1,1),createdAt:Date.UTC(2024,1,1),
-      avatar:'https://cdn.discordapp.com/embed/avatars/0.png',banner:null,guildName:'가상 서버',
-      memberCount:42,departedAt:deps.now(),test:true,
-    },settings);
+    const payload=renderSyntheticMemberLeft(settings,deps.now());
     const fresh=await authorize();
     if(!fresh)return denied();
     const claim=await deps.claimTest(scope.guildId,r.id,r.actor_id,scope.channelId);
@@ -182,7 +177,7 @@ export const startMemberLeftAdminBridge=(client:Client<true>,db:SupabaseClient):
       if(!parsed.success)return;
       const result=await processMemberLeftAdminRequest(raw,deps);
       const {error:finishError}=await db.from('muel_member_left_admin_requests')
-        .update({...result,completed_at:new Date().toISOString()})
+        .update({...result,payload:{},completed_at:new Date().toISOString()})
         .eq('id',parsed.data.id).eq('guild_id',parsed.data.guild_id).eq('actor_id',parsed.data.actor_id)
         .eq('state','claimed').gt('expires_at',new Date().toISOString());
       if(finishError)console.warn('[member-left-admin] result commit unavailable');

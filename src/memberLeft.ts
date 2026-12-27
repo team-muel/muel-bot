@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { MUEL_MEMBER_LEFT_COLOR } from './uiColors.js';
 
 export const GODAK_LEFT_CHANNEL = '1335712050470453331';
+export const APPROVED_HOME_GUILD='1514081748114210836';
+export const APPROVED_HOME_CHANNEL='1515011851287662672';
 export const MEMBER_LEFT_MARKER = 'Muel · 퇴장 기록';
 export const DEFAULT_MEMBER_LEFT_TEMPLATE = '{user} 님이 {server} 서버를 떠났어요. 현재 멤버 {memberCount}명';
 export const snowflake = z.string().regex(/^\d{17,20}$/);
@@ -116,3 +118,12 @@ export const departureDedupeKey = (secret: string, guildId: string, userId: stri
 export const departureMembershipKey=(secret:string,guildId:string,userId:string,joinedAt:number|null):string|null =>
   joinedAt!==null && Number.isSafeInteger(joinedAt) && joinedAt>0
     ? createHmac('sha256',secret).update('muel-member-left-membership-v1\0'+guildId+'\0'+userId+'\0'+joinedAt).digest('hex') : null;
+
+// Known synthetic-only preview/test data; this never resolves a real profile.
+export const renderSyntheticMemberLeft=(settings:MemberLeftSettings,now=Date.now()):MessageCreateOptions=>
+  renderMemberLeft({
+    id:null,username:'Muel Test',discriminator:'0000',bot:false,nickname:'가상 멤버',
+    joinedAt:Date.UTC(2025,1,1),createdAt:Date.UTC(2024,1,1),
+    avatar:'https://cdn.discordapp.com/embed/avatars/0.png',banner:null,guildName:'가상 서버',
+    memberCount:42,departedAt:now,test:true,
+  },settings);

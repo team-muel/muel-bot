@@ -46,7 +46,7 @@ const run=async(operation:string,payload:unknown,actorId=actor)=>{
   const claim=JSON.parse(sql("select row_to_json(q) from public.muel_member_left_claim_request() q"));
   assert.equal(claim.id,id);assert.equal(claim.actor_id,actorId);assert.equal(claim.state,'claimed');
   const outcome=await processMemberLeftAdminRequest(claim,deps);
-  sql("update public.muel_member_left_admin_requests set state="+lit(outcome.state)+",result="+(outcome.result?toJson(outcome.result):"null")+",completed_at=now() where id="+lit(id)+"::uuid and state='claimed'");
+  sql("update public.muel_member_left_admin_requests set state="+lit(outcome.state)+",result="+(outcome.result?toJson(outcome.result):"null")+",payload='{}'::jsonb,completed_at=now() where id="+lit(id)+"::uuid and state='claimed'");
   const receipt=JSON.parse(sql("select row_to_json(q) from public.muel_member_left_admin_requests q where id="+lit(id)+"::uuid"));
   assert.equal(receipt.state,outcome.state);assert.deepEqual(receipt.result,outcome.result);
   assert.equal(sql("select count(*) from public.muel_member_left_claim_request()"),"0");

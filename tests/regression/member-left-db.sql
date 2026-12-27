@@ -87,3 +87,44 @@ begin
   assert not has_function_privilege('authenticated','public.muel_member_left_claim_test(uuid,text,text,text,text)','EXECUTE');
 end $$;
 reset role;
+
+-- Manual cleanup is service-only and removes expired records; active rows
+-- and current delivery receipts survive. No production cron is created.
+set role service_role;
+do $$
+declare id1 uuid:=gen_random_uuid(); id2 uuid:=gen_random_uuid(); r jsonb; g text:='100000000000000081'; a text:='100000000000000082';
+begin
+  assert not has_function_privilege('authenticated','public.muel_member_left_cleanup()','EXECUTE');
+  insert into public.muel_member_left_admin_requests(id,guild_id,actor_id,operation,payload,expires_at)
+    values(id2,g,a,'read','{}',now()+interval '40 seconds');
+  insert into public.muel_member_left_admin_requests(id,guild_id,actor_id,operation,payload,created_at,expires_at)
+    values(id1,g,a,'read','{}',now()-interval '120 seconds',now()-interval '90 seconds');
+  insert into public.muel_member_left_deliveries(guild_id,dedupe_key,kind,created_at)
+    values(g,repeat('d',64),'departure',now()-interval '8 days');
+  r:=public.muel_member_left_cleanup();
+  assert (r->>'requests')::integer>=1 and (r->>'deliveries')::integer>=1;
+  assert not exists(select 1 from public.muel_member_left_admin_requests where id=id1);
+  assert exists(select 1 from public.muel_member_left_admin_requests where id=id2);
+  assert not exists(select 1 from public.muel_member_left_deliveries where guild_id=g);
+  assert exists(select 1 from public.muel_member_left_admin_request_keys where id=id1);
+  delete from public.muel_member_left_admin_requests where id=id2;
+end $$;
+reset role;
+
+-- A stale revision, expired request or wrong actor cannot save.
+set role service_role;
+do $$
+declare g text:='100000000000000001'; a text:='100000000000000071'; stale uuid:=gen_random_uuid(); expired uuid:=gen_random_uuid(); v jsonb; rev text;
+begin
+  select (to_jsonb(c)-'guild_id'-'updated_at')||jsonb_build_object('message_template','Changed'),updated_at::text into v,rev from public.muel_member_left_configs c where guild_id=g;
+  insert into public.muel_member_left_admin_requests(id,guild_id,actor_id,operation,payload,state,expires_at)
+    values(stale,g,a,'save',v||jsonb_build_object('expected_updated_at','2000-01-01T00:00:00Z'),'claimed',now()+interval '40 seconds');
+  assert not public.muel_member_left_save_config(stale,g,a,v,'2000-01-01T00:00:00Z');
+  assert not public.muel_member_left_save_config(stale,g,'100000000000000072',v,'2000-01-01T00:00:00Z');
+  insert into public.muel_member_left_admin_requests(id,guild_id,actor_id,operation,payload,state,created_at,expires_at)
+    values(expired,g,a,'save',v||jsonb_build_object('expected_updated_at',rev),'claimed',now()-interval '90 seconds',now()-interval '50 seconds');
+  assert not public.muel_member_left_save_config(expired,g,a,v,rev);
+  assert (select message_template<>'Changed' from public.muel_member_left_configs where guild_id=g);
+  delete from public.muel_member_left_admin_requests where id in (stale,expired);
+end $$;
+reset role;
