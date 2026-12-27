@@ -1,3 +1,4 @@
+import { isPrivateArchiveMessage } from './privacyIngress.js';
 import type { Client, Message } from 'discord.js';
 import type { ArchiveStore } from './store.js';
 import { isOwnMemberLeftLog } from '../memberLeft.js';
@@ -160,7 +161,7 @@ export const startChannelHistoryReconcileWorker = (client: Client<true>, store: 
             }
             // Keep raw page cursor advancement intact, but exclude privacy-sensitive
             // own departure cards from archive lookup and repair accounting.
-            const eligibleRows = rows.filter(row => !isOwnMemberLeftLog(row));
+            const eligibleRows = rows.filter(row => !isPrivateArchiveMessage(row) && !isOwnMemberLeftLog(row));
             if (eligibleRows.length === 0) return;
             setHistoryPhase('compare_archived_payload', channelId);
             const messageIds = eligibleRows.map((row) => row.id);

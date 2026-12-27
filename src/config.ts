@@ -201,6 +201,10 @@ export const config = {
   // it is unset, every archivist handler is a no-op and existing deployments
   // keep their current behaviour.
   ownedGuildId: optionalEnv('OWNED_GUILD_ID'),
+  supportEnabled: optionalEnv('MUEL_SUPPORT_ENABLED') === 'true',
+  supportGuildId: optionalEnv('MUEL_SUPPORT_GUILD_ID'),
+  supportOperatorRoleId: optionalEnv('MUEL_SUPPORT_OPERATOR_ROLE_ID'),
+  supportKey: optionalEnv('MUEL_SUPPORT_KEY'),
   // Member-left is never activated merely by a config row or a deployed release.
   memberLeftEnabled: optionalEnv('MUEL_MEMBER_LEFT_ENABLED') === 'true',
   memberLeftGodakGuildId: optionalEnv('MUEL_MEMBER_LEFT_GODAK_GUILD_ID'),

@@ -1,3 +1,4 @@
+import { SUPPORT_COMMAND, configuredSupportScope, buildSupportCommand } from './supportInbox.js';
 import { wikiManifest } from './wikiHandler.js';
 import {
   Client,
@@ -279,11 +280,11 @@ export const registerMuelCommands = async (readyClient: Client<true>): Promise<v
     if (config.ownedGuildId) {
       await rest.put(
         Routes.applicationGuildCommands(readyClient.application.id, config.ownedGuildId),
-        { body: [buildArchivePolicyCommand()] },
+        { body: [buildArchivePolicyCommand(), ...(configuredSupportScope() ? [buildSupportCommand()] : [])] },
       );
       console.log('[archivist] replaced owned-guild commands', {
         guildId: config.ownedGuildId,
-        commands: [ARCHIVE_POLICY_COMMAND_NAME],
+        commands: [ARCHIVE_POLICY_COMMAND_NAME, ...(configuredSupportScope() ? [SUPPORT_COMMAND] : [])],
       });
     }
   } catch (error) {
@@ -364,6 +365,26 @@ export const registerMuelWikiCommand = async (
     console.info('[discord] wiki command registered', {name:manifest.name,contexts:[0,1,2],integrationTypes:[0,1],searchDefault:'wikipedia-confirmation',disclosureVerified:true});
   }catch{
     registrationStatus.lastError='wiki command registration failed or unverified';
+    throw new Error(registrationStatus.lastError);
+  }
+};
+
+// Explicit single owned-guild upsert: no bulk/global commands or external recipient.
+export const registerMuelSupportCommand = async (
+  applicationId:string, rest:Pick<REST,'post'>=new REST({version:'10'}).setToken(config.discordBotToken),
+):Promise<void>=>{
+  const scope=configuredSupportScope();
+  if(!scope)throw new Error('support scope unavailable');
+  const manifest=buildSupportCommand();
+  try{
+    const row=await rest.post(Routes.applicationGuildCommands(applicationId,scope.guild),{body:manifest}) as {name?:unknown;type?:unknown;options?:Array<{name?:unknown}>}|null;
+    if(row?.name!==manifest.name||row.type!==1||row.options?.length!==manifest.options?.length
+      ||manifest.options?.some((option,index)=>row.options?.[index]?.name!==option.name))throw new Error('support registration mismatch');
+    registrationStatus.registered=[...new Set([...registrationStatus.registered,manifest.name])];
+    registrationStatus.lastRegisteredAt=new Date().toISOString();
+    registrationStatus.lastError=null;
+  }catch{
+    registrationStatus.lastError='support command registration failed or unverified';
     throw new Error(registrationStatus.lastError);
   }
 };
