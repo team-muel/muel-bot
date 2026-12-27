@@ -115,7 +115,7 @@ const dmContext = (interaction:Interaction) => {
 };
 // Narrow safety escape: only Off, no content/receipt/provider operation. Allows
 // withdrawal even when owner mailbox mode is blocking all game content.
-export const isFakeAiOffInteraction=(interaction:Interaction):interaction is ChatInputCommandInteraction|ButtonInteraction =>
+export const isFakeAiOffInteraction=(interaction:Interaction):boolean =>
   dmContext(interaction)&&((interaction.isChatInputCommand()&&interaction.commandName===FAKE_AI_COMMAND_NAME&&interaction.options.getString('동작')==='off')
     ||(interaction.isButton()&&interaction.customId===PREFIX+'off'));
 

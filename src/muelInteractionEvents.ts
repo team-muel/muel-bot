@@ -93,7 +93,10 @@ export const registerMuelInteractionEvents = (client: Client): void => {
 
   onSafeDiscordEvent(client, Events.InteractionCreate, async (interaction) => {
     // Withdrawal is the only game operation allowed before the mailbox gate; never content.
-    if (isFakeAiOffInteraction(interaction)) { await handleFakeAiInteraction(client, interaction); return; }
+    if (isFakeAiOffInteraction(interaction)) {
+      if (interaction.isChatInputCommand() || interaction.isButton()) await handleFakeAiInteraction(client, interaction);
+      return;
+    }
     if (await handleMailboxGatewayInteraction(interaction)) return;
     if (interaction.isButton()) {
       if (isFakeAiControl(interaction.customId)) { await handleFakeAiInteraction(client, interaction); return; }
