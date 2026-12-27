@@ -17,7 +17,7 @@ const home='100000000000000102',channel='100000000000000103',actor='100000000000
 const godak='100000000000000101';
 let sends=0, calls=0, last:MessageCreateOptions|undefined;
 const deps={
-  scope:(id:string)=>memberLeftScope(id,godak,home,channel),
+  scope:(id:string)=>memberLeftScope(id,godak,home,channel,godak),
   authorize:async(s:{channelId:string},id:string)=>{
     calls++;if(id!==actor || s.channelId!==channel)return null;
     return {id:channel,name:'Home synthetic',send:async(p:MessageCreateOptions)=>{sends++;last=p;return {id:receipt};}};

@@ -14,7 +14,8 @@ import {
 export const MEMBER_LEFT_CONFIG_COLUMNS = 'guild_id,channel_id,enabled,message_template,show_nickname,show_joined_at,show_created_at,show_banner,dyno_disabled_confirmed,alrohang_disabled_confirmed,updated_at';
 export const configuredMemberLeftScope = (id:string) => memberLeftScope(id, config.ownedGuildId,
   config.memberLeftHomeGuildId===APPROVED_HOME_GUILD ? config.memberLeftHomeGuildId : null,
-  config.memberLeftHomeChannelId===APPROVED_HOME_CHANNEL ? config.memberLeftHomeChannelId : null);
+  config.memberLeftHomeChannelId===APPROVED_HOME_CHANNEL ? config.memberLeftHomeChannelId : null,
+  config.memberLeftGodakGuildId);
 export const memberLeftSecret = () => config.supabaseServiceRoleKey; // HMAC key kept server-side; rotation may end the dedupe window.
 export const loadMemberLeftConfig = async(db:SupabaseClient,guildId:string):Promise<MemberLeftConfig|null> => {
   const {data,error}=await db.from('muel_member_left_configs').select(MEMBER_LEFT_CONFIG_COLUMNS).eq('guild_id',guildId).maybeSingle();

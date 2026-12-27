@@ -129,6 +129,8 @@ services:
         value: "false"
       - key: MUEL_MEMBER_LEFT_ADMIN_BRIDGE_ENABLED
         value: "false"
+      - key: MUEL_MEMBER_LEFT_GODAK_GUILD_ID
+        sync: false
       - key: MUEL_MEMBER_LEFT_HOME_GUILD_ID
         sync: false
       - key: MUEL_MEMBER_LEFT_HOME_CHANNEL_ID

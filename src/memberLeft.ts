@@ -39,10 +39,10 @@ export const defaultMemberLeftSettings = (channel_id: string): MemberLeftSetting
   dyno_disabled_confirmed: false, alrohang_disabled_confirmed: false,
 });
 
-export const memberLeftScope = (guildId: string, ownedGuildId: string | null, homeGuildId: string | null, homeChannelId: string | null): MemberLeftScope | null => {
+export const memberLeftScope = (guildId: string, ownedGuildId: string | null, homeGuildId: string | null, homeChannelId: string | null, approvedGodakGuildId: string | null): MemberLeftScope | null => {
   if (!snowflake.safeParse(guildId).success) return null;
-  if (ownedGuildId && guildId === ownedGuildId) return {guildId, channelId: GODAK_LEFT_CHANNEL, name:'godak'};
-  if (homeGuildId && homeGuildId !== ownedGuildId && homeChannelId && homeChannelId !== GODAK_LEFT_CHANNEL
+  if (approvedGodakGuildId && guildId === approvedGodakGuildId && ownedGuildId === approvedGodakGuildId) return {guildId, channelId: GODAK_LEFT_CHANNEL, name:'godak'};
+  if (homeGuildId && homeGuildId !== approvedGodakGuildId && homeGuildId !== ownedGuildId && homeChannelId && homeChannelId !== GODAK_LEFT_CHANNEL
       && guildId === homeGuildId && snowflake.safeParse(homeChannelId).success) return {guildId, channelId:homeChannelId,name:'home'};
   return null;
 };

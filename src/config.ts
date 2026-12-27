@@ -203,6 +203,7 @@ export const config = {
   ownedGuildId: optionalEnv('OWNED_GUILD_ID'),
   // Member-left is never activated merely by a config row or a deployed release.
   memberLeftEnabled: optionalEnv('MUEL_MEMBER_LEFT_ENABLED') === 'true',
+  memberLeftGodakGuildId: optionalEnv('MUEL_MEMBER_LEFT_GODAK_GUILD_ID'),
   memberLeftAdminBridgeEnabled: optionalEnv('MUEL_MEMBER_LEFT_ADMIN_BRIDGE_ENABLED') === 'true',
   memberLeftHomeGuildId: optionalEnv('MUEL_MEMBER_LEFT_HOME_GUILD_ID'),
   memberLeftHomeChannelId: optionalEnv('MUEL_MEMBER_LEFT_HOME_CHANNEL_ID'),

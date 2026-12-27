@@ -13,8 +13,8 @@ import {MUEL_MEMBER_LEFT_COLOR} from '../../src/uiColors.js';
 
 const godak='100000000000000001',home='100000000000000002',homeChannel='100000000000000003',
   actor='100000000000000004',user='100000000000000005',receipt='100000000000000006';
-const scope=memberLeftScope(godak,godak,home,homeChannel)!;
-const homeScope=memberLeftScope(home,godak,home,homeChannel)!;
+const scope=memberLeftScope(godak,godak,home,homeChannel,godak)!;
+const homeScope=memberLeftScope(home,godak,home,homeChannel,godak)!;
 const row:MemberLeftConfig={guild_id:godak,...defaultMemberLeftSettings(GODAK_LEFT_CHANNEL),
   enabled:true,dyno_disabled_confirmed:true,alrohang_disabled_confirmed:true,updated_at:'2026-12-27T01:00:00Z'};
 const snapshot:MemberLeftSnapshot={id:user,username:'old_name',discriminator:'1234',nickname:'Tester',
@@ -51,8 +51,12 @@ test('modern account, partial values and bot status, optional fields and untrust
 test('template single pass; only three tokens; required scope and duplicate attestation',()=>{
   assert.equal(expandMemberLeftTemplate('{server} {user} {memberCount}',{server:'{user}',user:'U',memberCount:'8'}),'{user} U 8');
   for(const invalid of ['', '  ','{unknown}','{user','user}', 'x'.repeat(1001)])assert.equal(validMemberLeftTemplate(invalid),false);
-  assert.equal(memberLeftScope('100000000000000999',godak,home,homeChannel),null);
-  assert.equal(memberLeftScope(home,godak,home,GODAK_LEFT_CHANNEL),null);
+  assert.equal(memberLeftScope('100000000000000999',godak,home,homeChannel,godak),null);
+  assert.equal(memberLeftScope(godak,'100000000000000999',home,homeChannel,godak),null);
+  assert.equal(memberLeftScope('100000000000000999','100000000000000999',home,homeChannel,godak),null);
+  assert.equal(memberLeftScope(godak,godak,home,homeChannel,null),null);
+  assert.equal(memberLeftScope(godak,null,godak,homeChannel,godak),null);
+  assert.equal(memberLeftScope(home,godak,home,GODAK_LEFT_CHANNEL,godak),null);
   assert.equal(allowedSettings(scope,{...row,channel_id:homeChannel}),false);
   assert.equal(allowedSettings(scope,{...row,alrohang_disabled_confirmed:false}),false);
   assert.equal(allowedSettings(homeScope,{...row,channel_id:homeChannel}),false);
@@ -104,7 +108,7 @@ const req=(operation:'read'|'save'|'test',payload:unknown,guild_id=home)=>{
 test('Home-equivalent synthetic bridge: fresh actor guard, fixed channel, read/safe save/test, no replay or real departure',async()=>{
   let checked=0,saves=0,sends=0,claims=0,settled='', last:MessageCreateOptions|undefined;
   const deps={
-    scope:(guildId:string)=>memberLeftScope(guildId,godak,home,homeChannel),
+    scope:(guildId:string)=>memberLeftScope(guildId,godak,home,homeChannel,godak),
     authorize:async(s:{channelId:string})=>{checked++;return {id:s.channelId,name:'Home fixture',send:async(payload:MessageCreateOptions)=>{last=payload;sends++;return {id:receipt};}};},
     load:async()=>null,recent:async()=>[],save:async()=>{saves++;return true;},
     claimTest:async()=>++claims===1?'1':null,settle:async(_g:string,_id:string,status:string)=>{settled=status;return true;},
