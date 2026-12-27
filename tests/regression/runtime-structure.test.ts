@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildGomdoriGlobalCommands, buildMuelGlobalCommands, registerMuelMailboxCommand, mailboxRegistrationRequested } from '../../src/discordCommandRegistry.js';
+import { buildGomdoriGlobalCommands, buildMuelGlobalCommands, registerMuelMailboxCommand, mailboxRegistrationRequested, registerMuelWikiCommand, wikiRegistrationRequested } from '../../src/discordCommandRegistry.js';
 import { safeDiscordEvent } from '../../src/discordEventSafety.js';
 import {
   buildRuntimeStatus,
@@ -15,6 +15,7 @@ assert.deepEqual(muelNames, [
   '도움말',
   '가짜ai',
   '편지함',
+  '위키',
   '개인정보',
   '구독',
   'ping',
@@ -323,3 +324,15 @@ assert.match(muelLifecycle, /else if \(mailboxRegistrationRequested\(process\.en
 assert.doesNotMatch(gomdoriLifecycle, /REGISTER_MUEL_MAILBOX_COMMAND_ON_READY|registerMuelMailboxCommand/);
 console.log('✅ scoped mailbox registration: one POST, manifest verification and default-off');
 console.log('✅ runtime structure, containment, and readiness contracts');
+
+assert.equal(wikiRegistrationRequested(undefined),false);
+assert.equal(wikiRegistrationRequested('false'),false);
+assert.equal(wikiRegistrationRequested('true'),true);
+const wikiCommand=muelCommands.find(c=>c.name==='위키')!;
+let wikiPosts=0;
+await registerMuelWikiCommand(applicationId,{async post(route:string,opts:{body:unknown}){
+  wikiPosts++;assert.equal(route,`/applications/${applicationId}/commands`);assert.deepEqual(opts.body,wikiCommand);return wikiCommand;
+}} as any);
+assert.equal(wikiPosts,1);
+await assert.rejects(registerMuelWikiCommand(applicationId,{post:async()=>({...wikiCommand,contexts:[0]})} as any),/failed or unverified/);
+assert.doesNotMatch(gomdoriLifecycle,/REGISTER_MUEL_WIKI_COMMAND_ON_READY|registerMuelWikiCommand/);
