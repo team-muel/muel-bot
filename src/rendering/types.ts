@@ -7,8 +7,9 @@
  * - 'muel': Uses Muel's signature brand color (#a2e61d). Only for Muel's own system/status/memory/game UI.
  * - 'neutral': Colorless/unset. Used for external feeds (YouTube, News) to act as a neutral container.
  * - 'warning': For errors or destructive actions.
+ * - 'member-left': Dedicated orange for member departures only.
  */
-export type RenderTone = 'muel' | 'neutral' | 'warning' | 'success';
+export type RenderTone = 'muel' | 'neutral' | 'warning' | 'success' | 'member-left';
 
 /**
  * A structured section inside a card — rendered as a Discord embed field with a

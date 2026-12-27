@@ -13,3 +13,6 @@
 export const MUEL_BRAND_COLOR = 0xa2e61d;
 export const MUEL_SUCCESS_COLOR = 0x34c759;
 export const MUEL_WARN_COLOR = 0xff3b30;
+
+// Dyno-inspired orange, dedicated to the deterministic departure log.
+export const MUEL_MEMBER_LEFT_COLOR = 0xf59e0b;

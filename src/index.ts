@@ -27,7 +27,8 @@ const client = new Client({
     GatewayIntentBits.GuildMessageReactions,
     GatewayIntentBits.DirectMessageReactions,
   ],
-  partials: [Partials.Channel, Partials.Message, Partials.Reaction],
+  partials: [Partials.Channel, Partials.Message, Partials.Reaction,
+    ...(config.memberLeftEnabled ? [Partials.GuildMember] : [])],
 });
 
 const gomdoriClient = createGomdoriClient();

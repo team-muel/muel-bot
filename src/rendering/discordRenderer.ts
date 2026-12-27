@@ -1,12 +1,13 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, type MessageCreateOptions, type APIEmbedField } from 'discord.js';
 import type { MuelRenderablePart, RenderTone, CardSection, CardActionButton, CardSelectMenu } from './types.js';
 import { DISCORD_LIMITS, DISCORD_SAFE, shortTitle as truncateTitle, truncateDiscordText } from './discordLimits.js';
-import { MUEL_BRAND_COLOR, MUEL_SUCCESS_COLOR, MUEL_WARN_COLOR } from '../uiColors.js';
+import { MUEL_BRAND_COLOR, MUEL_SUCCESS_COLOR, MUEL_WARN_COLOR, MUEL_MEMBER_LEFT_COLOR } from '../uiColors.js';
 
 function toneColor(tone?: RenderTone): number | null {
   if (tone === 'muel') return MUEL_BRAND_COLOR;
   if (tone === 'warning') return MUEL_WARN_COLOR;
   if (tone === 'success') return MUEL_SUCCESS_COLOR;
+  if (tone === 'member-left') return MUEL_MEMBER_LEFT_COLOR;
   return null;
 }
 

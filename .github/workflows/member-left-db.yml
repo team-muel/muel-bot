@@ -1,0 +1,60 @@
+name: Member left isolated Home-equivalent
+on:
+  pull_request:
+    paths:
+      - 'src/memberLeft*.ts'
+      - 'src/muelMessageEvents.ts'
+      - 'src/archivist/store.ts'
+      - 'supabase/migrations/20261227063000_muel_member_left.sql'
+      - 'tests/regression/member-left*.ts'
+      - 'tests/regression/member-left-db.sql'
+      - '.github/workflows/member-left-db.yml'
+permissions:
+  contents: read
+jobs:
+  db:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: member_left_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: synthetic
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGDATABASE: member_left_test
+      DISCORD_BOT_TOKEN: smoke-test-dummy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Synthetic role setup with permissive defaults to verify explicit revocations
+        run: psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create role service_role bypassrls; alter default privileges grant execute on functions to anon,authenticated,service_role; alter default privileges grant select,insert,update,delete on tables to anon,authenticated,service_role; alter default privileges grant usage,select,update on sequences to anon,authenticated,service_role;"
+      - name: Apply only member-left schema, isolated
+        run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227063000_muel_member_left.sql
+      - name: Verify ACLs, dedupe, separate memberships and request replay
+        run: psql -v ON_ERROR_STOP=1 -f tests/regression/member-left-db.sql
+      - name: Concurrency: two workers attempt one departure
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -qAtc "update public.muel_member_left_configs set enabled=true where guild_id='100000000000000001';"
+          psql -v ON_ERROR_STOP=1 -qAtc "set role service_role; select public.muel_member_left_claim_departure(guild_id,repeat('e',64),repeat('f',64),updated_at) from public.muel_member_left_configs where guild_id='100000000000000001';" >/tmp/member-left-a &
+          a=$!
+          psql -v ON_ERROR_STOP=1 -qAtc "set role service_role; select public.muel_member_left_claim_departure(guild_id,repeat('e',64),repeat('f',64),updated_at) from public.muel_member_left_configs where guild_id='100000000000000001';" >/tmp/member-left-b &
+          b=$!
+          wait "$a"; wait "$b"
+          test "$(cat /tmp/member-left-a /tmp/member-left-b | grep -Ec '^[0-9]+$')" = 1
+      - name: Home-equivalent workflow with actual PostgreSQL and synthetic Discord
+        run: node --import tsx --test tests/regression/member-left-home-fixture.test.ts
