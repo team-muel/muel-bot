@@ -197,6 +197,16 @@ When asking about a prior alert, the operator can identify the minimum
 non-sensitive detail in the current message (for example an error code or
 approximate time). The bot should explain the restriction in its own casual
 voice and never request the full transcript, secrets, or personal data.
+The registered operator can explicitly reply to a delivered YouTube stale-delivery
+alert with a status/reason question. In that exact BOT_DM, same-channel reference,
+Muel locally resolves the outbox `message_ids` receipt and reads only `kind`,
+`dedupe_key` and the exact delivery ledger `status`. It does not fetch the card,
+read a transcript or forward any of that metadata to AI. No implicit latest-message
+lookup or retry action occurs. Explicit short alert-status questions with a missing,
+invalid or ambiguous reference receive a deterministic not-found/unavailable reply,
+not an AI guess; ordinary conversational replies without an explicit alert referent
+remain on the normal current-text-only path.
+
 Reintroducing previous message context requires a separate reviewed consent,
 retention and provider-processing policy; do not bypass the hold.
 

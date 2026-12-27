@@ -3,6 +3,8 @@ import { isPrivacyHoldActive, isExplicitPrivacyRequest, minimizeDiscordPrompt, p
 import crypto from 'node:crypto';
 import { PermissionFlagsBits, type Client, type Message } from 'discord.js';
 import { getSupabaseClient } from './supabase.js';
+import { gatewayMailboxScope, mailboxOwner } from './mailboxMode.js';
+import { operatorDeliveryAlertResponse, explainDeliveryAlert } from './youtubeAlertReference.js';
 import { enqueueMemoryExtractionJob } from './muelJobs.js';
 import { upsertDiscordMuelProfile } from './muelProfiles.js';
 import {
@@ -136,7 +138,7 @@ const pickUnknownField = (record: Record<string, unknown> | undefined, key: stri
 const BARE_MENTION_PROMPT =
   '(사용자가 본문 없이 나를 불렀어. 최근 대화 맥락을 보고 짧게 자연스럽게 먼저 말을 걸거나, 도울 게 있는지 캐릭터답게 물어봐. 맥락이 마땅치 않으면 가볍게 인사만.)';
 
-/** No channel history, identifiers, persistent chat, personalization, or telemetry on this path. */
+/** No channel history, persistent chat, personalization, or telemetry on this path. An explicit operator delivery-alert reply can read exact bookkeeping locally without AI. */
 const handlePrivacyLimitedMention = async (client: Client<true>, message: Message): Promise<void> => {
   const text = minimizeDiscordPrompt(stripBotMention(message.content, client.user.id).replace(/^[!/]muel(?:\s+|$)/, ''));
   if (text === '개인정보' || text === '/개인정보') {
@@ -159,6 +161,21 @@ const handlePrivacyLimitedMention = async (client: Client<true>, message: Messag
     return;
   }
   try {
+    const explanation = await operatorDeliveryAlertResponse({
+      owner: Boolean(mailboxOwner(gatewayMailboxScope(config.opsOperatorDiscordUserId,
+        message.author.id, message.guildId, message.channel))),
+      channelId: message.channelId,
+      referenceChannelId: message.reference?.channelId,
+      referenceMessageId: message.reference?.messageId,
+      text,
+    }, (reference) => withDeadline(explainDeliveryAlert(getSupabaseClient(), reference),
+      2000, 'deliveryAlertReference'));
+    if (explanation !== null) {
+      // Only explicit operator alert questions reach this deterministic path;
+      // a missing/unproven reference never becomes an outside AI guess.
+      await message.reply({ content: explanation, allowedMentions: { parse: [], repliedUser: false } });
+      return;
+    }
     const reply = await withDeadline(generateMuelReply({
       mode: 'text-only', userText: text,
     }), config.mentionReplyTimeoutMs, 'privacyLimitedReply');
