@@ -127,6 +127,16 @@ export const reconcileOrphanedYouTubeDeliveries = async (
     }
 
     const recovered = found.length > 0;
+    // Video/Shorts delivery is a single message. A community root can have
+    // required overflow messages in a thread or inline, so finding it is
+    // neither proof of complete delivery nor permission to replay.
+    if (recovered && row.kind !== 'video' && row.kind !== 'shorts') {
+      outcome.untouched += 1;
+      console.warn('[youtube] orphan claim has an ambiguous multi-message delivery; left for reconciliation', {
+        sourceId: row.source_id, youtubeId: row.youtube_id,
+      });
+      continue;
+    }
     const patch = recovered
       ? { status: 'delivered', delivered_at: new Date(now).toISOString(), message_receipts: found, last_error: RECOVERED_NOTE }
       : { status: RELEASED_STATE, last_error: RELEASE_NOTE };

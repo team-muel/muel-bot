@@ -181,7 +181,11 @@ for old receipts. Future claims save the actual resolved channel ID. Updates
 condition on the original claim, target and still-empty receipt array; a late
 receipt wins over an orphan release:
 
-- found: `delivered` with those receipts and a `last_error` note; not resent;
+- found for a video/Shorts single-message delivery: `delivered` with those receipts
+  and a `last_error` note; not resent;
+- found for community/unknown delivery: left `pending` for reconciliation,
+  because a root message does not prove all required overflow was sent; never
+  automatically replay a found root;
 - not found: `released` with a note; the next tick may claim and send it once;
 - anything inconclusive (channel unreadable, more than 500 messages, lookup
   error): left `pending` for the operator, as before.

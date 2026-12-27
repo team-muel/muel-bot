@@ -99,8 +99,8 @@ test('a claim absent from the channel is released for one clean resend, with its
   assert.ok(Date.parse(since) < Date.parse(orphan().claimed_at), 'search starts before the claim');
 });
 
-test('a message found in the channel is recorded as delivered and never resent', async () => {
-  const db = store([orphan()]);
+test('a video message found in the channel is recorded as delivered and never resent', async () => {
+  const db = store([orphan({ kind: 'video' })]);
   const out = await reconcileOrphanedYouTubeDeliveries(db.client, async () => [{ message_id: '111', channel_id: '222' }], { now: NOW, startedAtMs: START });
   assert.deepEqual(out, { delivered: 1, released: 0, untouched: 0 });
   assert.equal(db.rows[0]!.status, 'delivered');
@@ -156,7 +156,7 @@ test('message matching needs the item id itself', () => {
 test('bounded rotation reaches a later source even when the oldest rows have receipts or inconclusive reads', async () => {
   const first = Array.from({ length: ORPHAN_PER_TICK * 2 }, (_, i) =>
     orphan({ youtube_id: `old${i}`, message_receipts: i < ORPHAN_PER_TICK ? [{ message_id: '1' }] : [] }));
-  const later = orphan({ source_id: 4, youtube_id: 'source4', claimed_at: '2026-12-12T00:00:00Z' });
+  const later = orphan({ source_id: 4, kind: 'video', youtube_id: 'source4', claimed_at: '2026-12-12T00:00:00Z' });
   const db = store([...first, later]);
   const scanCursor = { after: null };
   const seen: string[] = [];
@@ -193,7 +193,7 @@ test('missing immutable delivery destination leaves the claim untouched', async 
 
 test('keyset rotation does not skip successors when the first page settles, including equal timestamps', async () => {
   const rows = Array.from({ length: ORPHAN_PER_TICK * 2 }, (_, i) =>
-    orphan({ source_id: i < ORPHAN_PER_TICK + 2 ? 4 : 5, youtube_id: `item${String(i).padStart(2, '0')}` }));
+    orphan({ source_id: i < ORPHAN_PER_TICK + 2 ? 4 : 5, kind: 'video', youtube_id: `item${String(i).padStart(2, '0')}` }));
   const db = store(rows);
   const scanCursor = { after: null };
   const seen: string[] = [];
@@ -204,4 +204,13 @@ test('keyset rotation does not skip successors when the first page settles, incl
   assert.equal((await reconcileOrphanedYouTubeDeliveries(db.client, finder, { now: NOW, startedAtMs: START, scanCursor })).delivered, ORPHAN_PER_TICK);
   assert.deepEqual(seen, rows.map(r => r.youtube_id));
   assert.equal(db.rows.filter(r => r.status === 'pending').length, 0);
+});
+
+
+test('a found community root with unproven overflow is neither delivered nor released for replay', async () => {
+  const db = store([orphan({ kind: 'community_post' })]);
+  const out = await reconcileOrphanedYouTubeDeliveries(db.client, async () => [{ message_id: 'root', channel_id: '9' }], { now: NOW, startedAtMs: START });
+  assert.deepEqual(out, { delivered: 0, released: 0, untouched: 1 });
+  assert.equal(db.rows[0]!.status, 'pending');
+  assert.deepEqual(db.rows[0]!.message_receipts, []);
 });
