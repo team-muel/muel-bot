@@ -105,14 +105,17 @@ heavy model `nvidia/nemotron-3-ultra-550b-a55b`. NVIDIA's catalog still
 lists that Nemotron endpoint as available; this is evidence of failure on
 Muel's runtime, not universal retirement.
 
-Repository defaults cannot override an explicit live environment setting.
-Do not sync the Blueprint or change the configured heavy model/provider
-without an explicit operational decision: the current heavy-lane wrapper
-tries NVIDIA then Gemini; the 15-second mention deadline is shorter than
-most GLM healthchecks. A healthcheck green does not prove that GLM is suitable
-for the interactive heavy lane. Keep both configured probes honest; do not
-hide a failing model or alter the hard-coded privacy hold. No paid endpoint,
-new provider, increased quota, or secret change is implied by this repair.
+The operator approved direct Gemini as the heavy primary on 2026-12-27 KST,
+matching the previous effective NVIDIA-heavy-then-Gemini behavior but
+avoiding the failing Nemotron attempt. Align the Blueprint and live nonsecret
+settings narrowly: `MUEL_HEAVY_PROVIDER=gemini`,
+`NVIDIA_HEAVY_MODEL=z-ai/glm-5.3-flash`, preserving the already identical
+`NVIDIA_MODEL` value. Both NVIDIA model IDs are identical, so one ordinary
+GLM healthcheck suffices. GLM stays the existing optional NVIDIA fallback,
+not the user-facing heavy primary: the 15-second mention deadline is shorter
+than most observed GLM healthchecks. A healthcheck green does not prove
+interactive speed. No full Blueprint sync, paid endpoint, new provider,
+increased quota, secret change or privacy-hold release is implied.
 
 Never print raw token values in chat, docs, logs, or screenshots.
 
