@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { PermissionFlagsBits, type Client, type Message } from 'discord.js';
 import { getSupabaseClient } from './supabase.js';
 import { gatewayMailboxScope, mailboxOwner } from './mailboxMode.js';
-import { deliveryAlertReferenceId, explainDeliveryAlert } from './youtubeAlertReference.js';
+import { operatorDeliveryAlertResponse, explainDeliveryAlert } from './youtubeAlertReference.js';
 import { enqueueMemoryExtractionJob } from './muelJobs.js';
 import { upsertDiscordMuelProfile } from './muelProfiles.js';
 import {
@@ -161,28 +161,20 @@ const handlePrivacyLimitedMention = async (client: Client<true>, message: Messag
     return;
   }
   try {
-    const reference = deliveryAlertReferenceId({
-      owner: Boolean(mailboxOwner(gatewayMailboxScope(config.opsOperatorDiscordUserId,
+    const explanation = await operatorDeliveryAlertResponse({
+      owner: message.attachments.size === 0 && Boolean(mailboxOwner(gatewayMailboxScope(config.opsOperatorDiscordUserId,
         message.author.id, message.guildId, message.channel))),
       channelId: message.channelId,
       referenceChannelId: message.reference?.channelId,
       referenceMessageId: message.reference?.messageId,
       text,
-    });
-    if (reference && message.attachments.size === 0) {
-      // Only the operator's explicit same-channel reply to a delivered stale
-      // alert may consult its exact ledger. Never pass metadata to the model.
-      let explanation: string | null;
-      try {
-        explanation = await withDeadline(explainDeliveryAlert(getSupabaseClient(), reference),
-          2000, 'deliveryAlertReference');
-      } catch {
-        explanation = '지금은 알림의 전달 상태를 확인할 수 없어. 자동 재발송은 하지 않았어.';
-      }
-      if (explanation !== null) {
-        await message.reply({ content: explanation, allowedMentions: { parse: [], repliedUser: false } });
-        return;
-      }
+    }, (reference) => withDeadline(explainDeliveryAlert(getSupabaseClient(), reference),
+      2000, 'deliveryAlertReference'));
+    if (explanation !== null) {
+      // Only explicit operator alert questions reach this deterministic path;
+      // a missing/unproven reference never becomes an outside AI guess.
+      await message.reply({ content: explanation, allowedMentions: { parse: [], repliedUser: false } });
+      return;
     }
     const reply = await withDeadline(generateMuelReply({
       mode: 'text-only', userText: text,
