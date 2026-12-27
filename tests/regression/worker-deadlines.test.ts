@@ -173,3 +173,13 @@ test('a 402 from the primary opens the payment circuit and skips the primary', a
   assert.ok(isPrimaryPaymentBlocked('gemini'));
   resetPaymentCircuitForTests();
 });
+
+import './gemini-batch.test.js';
+
+test('Gemini Batch scaffold is disabled before touching storage or network', async () => {
+  const { processGeminiBatchWorkerJob } = await import('../../src/geminiBatchStore.js');
+  const db = { from: () => { throw new Error('unexpected DB access'); } } as never;
+  await assert.rejects(processGeminiBatchWorkerJob(db, 'gemini_batch_submit', { batchId: 'bad' }), /Batch disabled/);
+});
+
+import './gemini-batch-rest.test.js';

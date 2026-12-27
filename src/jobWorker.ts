@@ -36,6 +36,8 @@ import {
 } from './serviceRestriction.js';
 import { mapWithConcurrency } from './utils/concurrency.js';
 import { withDeadline } from './utils/deadline.js';
+import { isBatchType } from './geminiBatch.js';
+import { processGeminiBatchWorkerJob } from './geminiBatchStore.js';
 import { getJobDeadlineMs } from './jobDeadlines.js';
 
 type JobRow = {
@@ -237,6 +239,11 @@ const handleSubscribeInteraction = async (payload: SubscribeInteractionPayload) 
 };
 
 const processJob = async (job: JobRow) => {
+  if (isBatchType(job.type)) {
+    await processGeminiBatchWorkerJob(getSupabaseClient(), job.type, job.payload);
+    return;
+  }
+
   if (job.type === 'extract_memory') {
     await processMemoryJob(job);
     return;

@@ -1,0 +1,29 @@
+name: Gemini Batch SQL fixture
+on:
+  pull_request:
+    paths:
+      - 'supabase/migrations/20261227014000_gemini_batch_worker_p1.sql'
+      - 'tests/sql/gemini-batch.test.sql'
+      - '.github/workflows/gemini-batch-sql.yml'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test-fixture-only
+          POSTGRES_DB: batch_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d batch_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply migrations to isolated fixture and verify ACL/CAS/atomicity
+        env:
+          PGPASSWORD: test-fixture-only
+        run: psql -h 127.0.0.1 -U postgres -d batch_fixture -f tests/sql/gemini-batch.test.sql
