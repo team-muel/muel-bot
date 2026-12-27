@@ -202,7 +202,10 @@ alert with a status/reason question. In that exact BOT_DM, same-channel referenc
 Muel locally resolves the outbox `message_ids` receipt and reads only `kind`,
 `dedupe_key` and the exact delivery ledger `status`. It does not fetch the card,
 read a transcript or forward any of that metadata to AI. No implicit latest-message
-lookup or retry action occurs. Ambiguous/unavailable evidence is not guessed.
+lookup or retry action occurs. Explicit short alert-status questions with a missing,
+invalid or ambiguous reference receive a deterministic not-found/unavailable reply,
+not an AI guess; ordinary conversational replies without an explicit alert referent
+remain on the normal current-text-only path.
 
 Reintroducing previous message context requires a separate reviewed consent,
 retention and provider-processing policy; do not bypass the hold.
