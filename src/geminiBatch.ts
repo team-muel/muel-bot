@@ -40,7 +40,7 @@ export type BatchStore = {
   enqueue(type: BatchType, id: string, revision: number, dedupeKey: string, runAfter: string): Promise<void>;
 };
 export const BATCH_DISABLED = 'Gemini Batch disabled: trusted provider/authorization not connected';
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const isFixture = (x: unknown): x is Fixture => typeof x === 'string' && Object.hasOwn(FIXTURES, x);
 const validFixtures = (a: unknown): a is Fixture[] => Array.isArray(a) && a.length > 0 && a.length <= Object.keys(FIXTURES).length && a.every(isFixture) && new Set(a).size === a.length;
 const providerName = (x: unknown): x is string => typeof x === 'string' && /^batches\/[A-Za-z0-9_-]{1,128}$/.test(x);
@@ -51,6 +51,10 @@ const MAX_AGE_MS = 24 * 60 * 60_000;
 const delay = (tries: number) => Math.min(60 * 60_000, 60_000 * 2 ** Math.min(tries, 6));
 type Deps = { enabled: boolean; provider?: BatchProvider; store: BatchStore; authorize(row: BatchState): Promise<boolean>; now?: () => number };
 const terminal = (phase: Phase) => ['applied', 'failed', 'quarantined', 'cancel_requested'].includes(phase);
+const validRow = (row: BatchState | null, id: string): row is BatchState => Boolean(row && row.id === id && row.model === BATCH_MODEL && validFixtures(row.fixtures)
+  && Number.isSafeInteger(row.revision) && row.revision >= 0 && Number.isSafeInteger(row.tries) && row.tries >= 0
+  && Number.isSafeInteger(row.deadline) && row.deadline > 0
+  && ['reserved','submitting','submitted','ready','applied','failed','quarantined','canceling','cancel_requested'].includes(row.phase));
 
 // Only code-owned synthetic fixtures are accepted, never caller-supplied prompts.
 // Even an asserted 'public' source is rejected until an independent provenance adapter exists.
@@ -61,7 +65,7 @@ export async function reserveSyntheticBatch(deps: Deps, id: string, fixtures: un
   const row: BatchState = { id, revision: 0, phase: 'reserved', model: BATCH_MODEL, fixtures: [...fixtures], deadline: now + MAX_AGE_MS, tries: 0 };
   if (!await deps.authorize(row)) throw new Error('Batch scope denied');
   const saved = await deps.store.reserve(row);
-  if (saved.model !== BATCH_MODEL || saved.fixtures.join(',') !== row.fixtures.join(',')) throw new Error('Batch reservation conflict');
+  if (!validRow(saved,id) || saved.fixtures.join(',') !== row.fixtures.join(',')) throw new Error('Batch reservation conflict');
   await schedule(deps.store, saved, now);
 }
 async function schedule(store: BatchStore, row: BatchState, now: number): Promise<void> {
@@ -86,14 +90,14 @@ export async function processGeminiBatchJob(deps: Deps, type: BatchType, payload
   if (!UUID.test(id)) throw new Error('Invalid batch job id');
   const store = deps.store, provider = deps.provider, now = () => deps.now?.() ?? Date.now();
   let row = await store.read(id);
-  if (!row || row.id !== id || row.model !== BATCH_MODEL || !validFixtures(row.fixtures)) throw new Error('Invalid stored synthetic batch scope');
+  if (!validRow(row,id)) throw new Error('Invalid stored synthetic batch scope');
   if (terminal(row.phase)) return;
   if (revision !== row.revision) { await schedule(store, row, now()); return; }
   const advance = async (changes: Partial<BatchState>): Promise<boolean> => {
     const next = { ...row!, ...changes, revision: row!.revision + 1 };
     const ok = await store.cas(row!, next);
     const latest = ok ? next : await store.read(id);
-    if (!latest) throw new Error('Batch state missing after compare-and-set');
+    if (!validRow(latest,id)) throw new Error('Batch state missing or invalid after compare-and-set');
     row = latest;
     return ok;
   };
@@ -142,7 +146,7 @@ export async function processGeminiBatchJob(deps: Deps, type: BatchType, payload
       if (result.phase === 'success') {
         if (!await allowed()) { await advance({ phase: 'quarantined', reason: 'scope_denied' }); return; }
         await advance({ phase: 'ready', outcomes: outcomes(row, result.items ?? []) });
-      } else if (result.phase === 'failed' || result.phase === 'canceled') await advance({ phase: 'failed', reason: `provider_${result.phase}` });
+      } else if (result.phase === 'failed' || result.phase === 'canceled') await advance({ phase: 'failed', reason: `provider_${result.phase}`, outcomes: row.fixtures.map(key => ({key, status:'failed', reason:'provider_error'})) });
       else await advance({ tries: row.tries + 1 });
     } catch { await advance({ tries: row.tries + 1 }); }
     return finish();

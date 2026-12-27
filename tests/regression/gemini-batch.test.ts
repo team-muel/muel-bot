@@ -101,3 +101,31 @@ test('scope denial blocks apply and arbitrary/private queue input', async () => 
   assert.equal(f.current().phase,'quarantined');
   assert.equal(f.counts().posts,1);
 });
+
+test('provider acceptance plus failed receipt write only reconciles, never creates twice', async () => {
+  const f=makeFixture();
+  const cas=f.store.cas; let failed=false;
+  f.store.cas=async (prev,next)=>{ if(next.phase==='submitted' && !failed){failed=true;throw Error('ledger temporarily unavailable');}return cas(prev,next);};
+  await reserveSyntheticBatch(f.deps,ID,['arithmetic','alphabet']);
+  await f.run('gemini_batch_submit');
+  assert.equal(f.current().phase,'submitting');assert.equal(f.counts().posts,1);
+  await f.run('gemini_batch_submit');await f.run('gemini_batch_poll');
+  assert.equal(f.current().phase,'submitted');assert.equal(f.counts().posts,1);
+});
+test('terminal failed provider job reports per-item failure, never applies', async () => {
+  const f=makeFixture();f.provider.poll=async()=>({phase:'failed'});
+  await reserveSyntheticBatch(f.deps,ID,['arithmetic','alphabet']);await f.run('gemini_batch_submit');await f.run('gemini_batch_poll');
+  await f.run('gemini_batch_apply');assert.equal(f.current().phase,'failed');
+  assert.deepEqual(f.current().outcomes,[{key:'arithmetic',status:'failed',reason:'provider_error'},{key:'alphabet',status:'failed',reason:'provider_error'}]);
+});
+test('production ledger compare-and-set matches both id and previous revision', async () => {
+  const { createGeminiBatchStore }=await import('../../src/geminiBatchStore.js');
+  let update:unknown;const filters:unknown[]=[];
+  const q={update:(v:unknown)=>{update=v;return q;},eq:(k:string,v:unknown)=>{filters.push([k,v]);return q;},select:()=>q,maybeSingle:async()=>({data:null,error:null})};
+  const db={from:(table:string)=>{assert.equal(table,'muel_gemini_batch_runs');return q;}} as never;
+  const prev:BatchState={id:ID,revision:5,phase:'reserved',model:BATCH_MODEL,fixtures:['arithmetic'],deadline:1_800_000_000_000,tries:0};
+  const next:BatchState={...prev,revision:6,phase:'submitting'};
+  assert.equal(await createGeminiBatchStore(db).cas(prev,next),false);
+  assert.deepEqual(filters,[['id',ID],['revision',5]]);
+  assert.deepEqual(update,{revision:6,state:next});
+});
