@@ -1,0 +1,69 @@
+name: Fake AI isolated DB contract
+on:
+  pull_request:
+    paths:
+      - 'supabase/migrations/20261227003700_fake_ai_human_game.sql'
+      - 'tests/regression/fake-ai-db.sql'
+      - '.github/workflows/fake-ai-db.yml'
+permissions:
+  contents: read
+jobs:
+  db:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: fake_ai_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: synthetic
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGDATABASE: fake_ai_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Synthetic role setup
+        run: psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create role service_role; alter default privileges grant execute on functions to anon,authenticated,service_role; alter default privileges grant select,insert,update,delete on tables to anon,authenticated,service_role; alter default privileges grant usage,select,update on sequences to anon,authenticated,service_role;"
+      - name: Apply isolated game schema only
+        run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227003700_fake_ai_human_game.sql
+      - name: Exercise synthetic lifecycle, replay and timeouts
+        run: psql -v ON_ERROR_STOP=1 -f tests/regression/fake-ai-db.sql
+
+      - name: Concurrent delayed consent and newer off
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -Atc "select pg_sleep(0.3); select public.fake_ai_action('100000000000000009','on','100000000000001001',null,null,null,'0')->>'code';" > /tmp/fake-ai-old-on &
+          old=$!
+          sleep 0.05
+          psql -v ON_ERROR_STOP=1 -Atc "select public.fake_ai_action('100000000000000009','off','100000000000001002')->>'code';" | grep -Fx off
+          wait "$old"
+          grep -Fx state_unchanged /tmp/fake-ai-old-on
+          psql -v ON_ERROR_STOP=1 -Atc "select opted_in from public.fake_ai_accounts where user_id='100000000000000009';" | grep -Fx f
+
+      - name: Concurrent workers claim the same synthetic round
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -At <<'SQL'
+          set role service_role;
+          select public.fake_ai_action('100000000000000012','on','100000000000003001',null,null,null,'0');
+          select public.fake_ai_action('100000000000000013','on','100000000000003002',null,null,null,'0');
+          select public.fake_ai_action('100000000000000014','on','100000000000003003',null,null,null,'0');
+          select public.fake_ai_action('100000000000000013','shift','shift-13',null,null,null,'100000000000003002');
+          select public.fake_ai_action('100000000000000014','shift','shift-14',null,null,null,'100000000000003003');
+          select public.fake_ai_action('100000000000000012','ask','ask-12','00000000-0000-4000-8000-000000000012',null,repeat('cipher',10),'100000000000003001');
+          SQL
+          psql -v ON_ERROR_STOP=1 -Atc "set role service_role; select public.fake_ai_action('100000000000000013','claim','claim-13','00000000-0000-4000-8000-000000000012','100000000000000012',null,'100000000000003002')->>'code';" >/tmp/fake-ai-cl13 &
+          a=$!
+          psql -v ON_ERROR_STOP=1 -Atc "set role service_role; select public.fake_ai_action('100000000000000014','claim','claim-14','00000000-0000-4000-8000-000000000012','100000000000000012',null,'100000000000003003')->>'code';" >/tmp/fake-ai-cl14 &
+          b=$!
+          wait "$a"; wait "$b"
+          test "$(cat /tmp/fake-ai-cl13 /tmp/fake-ai-cl14 | grep -c '^claimed$')" = 1
+          test "$(cat /tmp/fake-ai-cl13 /tmp/fake-ai-cl14 | grep -c '^unavailable$')" = 1

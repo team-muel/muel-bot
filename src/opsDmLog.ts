@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { isFakeAiCard } from './fakeAiSecurity.js';
 import { ChannelType, Events, type Client, type Message, type PartialMessage } from 'discord.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { config } from './config.js';
@@ -95,6 +96,8 @@ export const toDmLogEntry = (
   const authorId = message.author?.id;
   const direction = authorId === ids.operatorId ? 'in' : authorId === ids.botId ? 'out' : null;
   if (!direction || !authorId) return null;
+  // Game replies are ephemeral; exclude any bot game card surfaced by history.
+  if (direction === 'out' && isFakeAiCard(message)) return null;
   return {
     discord_message_id: message.id,
     channel_id: message.channelId,

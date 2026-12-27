@@ -13,6 +13,7 @@ const muelCommands = buildMuelGlobalCommands();
 const muelNames = muelCommands.map((command) => command.name);
 assert.deepEqual(muelNames, [
   '도움말',
+  '가짜ai',
   '편지함',
   '개인정보',
   '구독',
@@ -26,6 +27,9 @@ assert.deepEqual(muelNames, [
   '뮤엘',
 ]);
 assert.equal(new Set(muelNames).size, muelNames.length, 'Muel command names must be unique');
+const fakeAi = muelCommands.find(c => c.name === '가짜ai');
+assert.deepEqual(fakeAi?.contexts, [1], 'fake AI must stay BOT_DM only');
+assert.deepEqual(fakeAi?.integration_types, [0], 'fake AI does not enable a new user-install scope');
 assert.deepEqual(muelCommands.find(command => command.name === '편지함')?.contexts, [1], 'mailbox registration is BOT_DM only');
 
 const gomdoriNames = buildGomdoriGlobalCommands().map((command) => command.name);
