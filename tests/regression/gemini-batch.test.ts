@@ -146,3 +146,10 @@ test('dead followup is explicit recovery blocker, never revived', async () => {
   await assert.rejects(createGeminiBatchStore(db).enqueue('gemini_batch_poll',ID,1,ID+':1',new Date(0).toISOString()),/requires recovery/);
   assert.deepEqual(calls,[['muel_batch_schedule',{p_id:ID,p_revision:1}]]);
 });
+
+test('preclaimed reserved state cannot create a second provider job', async () => {
+  const f=makeFixture();await reserveSyntheticBatch(f.deps,ID,['arithmetic','alphabet']);
+  const read=f.store.read;f.store.read=async id=>({...await read(id),providerName:'batches/old'}) as BatchState;
+  await assert.rejects(f.run('gemini_batch_submit'),/Invalid stored synthetic batch scope/);
+  assert.equal(f.counts().posts,0);
+});

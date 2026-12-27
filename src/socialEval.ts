@@ -7,7 +7,7 @@
  * 케이스로 적재해 두고, 이 러너가 *실제 배포 조건*(베이스+오버레이 프롬프트,
  * 실제 chat 레인 모델, 실제 컨텍스트 조립기)으로 재생해 휴리스틱 채점한다.
  *
- * 실행: ENABLE_SOCIAL_EVAL=true 로 부팅하면 ClientReady 후 1회 실행.
+ * 실행: 개인정보 보호 제한 해제 후에만 ENABLE_SOCIAL_EVAL=true 로 부팅하면 ClientReady 후 1회 실행.
  * (모델 스왑·오버레이 변경 직후 한 부팅만 켜서 확인하고 끄는 용도.)
  * 결과: muel_ai_events(source='social_eval') — fallback_reason='eval_fail' 이
  * 실패 케이스. metadata 에 케이스 키·채점 상세·응답 원문(800자) 저장.
@@ -19,6 +19,7 @@
 import { generateText } from 'ai';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { config } from './config.js';
+import { isPrivacyHoldActive } from './privacyHold.js';
 import { buildMuelContextWindow } from './muelContextWindow.js';
 import { getComposedBaseSystemPrompt } from './muelAgent.js';
 import { getGenerationProviderOptions, getLaneModel } from './modelRegistry.js';
@@ -104,7 +105,8 @@ const judgeReply = (
 };
 
 export const runSocialEval = async (supabase: SupabaseClient): Promise<void> => {
-  if (!config.enableSocialEval) return;
+  // Legacy DB-backed scenarios and response telemetry are not privacy-safe.
+  if (isPrivacyHoldActive() || !config.enableSocialEval) return;
   const { data, error } = await supabase
     .from('muel_social_eval_cases')
     .select('key, description, channel_script, history_script, user_message, author_name, judge')

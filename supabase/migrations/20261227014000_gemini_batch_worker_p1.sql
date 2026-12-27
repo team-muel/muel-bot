@@ -10,6 +10,17 @@ RETURNS boolean LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path = public
    AND (s - ARRAY['id','revision','phase','model','fixtures','deadline','tries','providerName','outcomes','reason']::text[]) = '{}'::jsonb
    AND s->>'model' = 'gemini-3.5-flash-lite' AND s->>'id' = p_id::text AND s->>'revision' = p_revision::text
    AND s->>'phase' IN ('reserved','submitting','submitted','ready','applied','failed','quarantined','canceling','cancel_requested')
+   AND CASE s->>'phase'
+     WHEN 'reserved' THEN s->>'tries' = '0' AND NOT (s ? 'providerName' OR s ? 'outcomes' OR s ? 'reason')
+     WHEN 'submitting' THEN NOT (s ? 'providerName' OR s ? 'outcomes' OR s ? 'reason')
+     WHEN 'submitted' THEN s ? 'providerName' AND NOT (s ? 'outcomes' OR s ? 'reason')
+     WHEN 'ready' THEN s ? 'providerName' AND s ? 'outcomes' AND jsonb_array_length(s->'outcomes') = jsonb_array_length(s->'fixtures') AND NOT s ? 'reason'
+     WHEN 'applied' THEN s ? 'providerName' AND s ? 'outcomes' AND jsonb_array_length(s->'outcomes') = jsonb_array_length(s->'fixtures') AND NOT s ? 'reason'
+     WHEN 'canceling' THEN s ? 'providerName' AND NOT s ? 'outcomes' AND s->>'reason' = 'poll_budget_exhausted'
+     WHEN 'cancel_requested' THEN s ? 'providerName' AND NOT s ? 'outcomes' AND s->>'reason' = 'poll_budget_exhausted'
+     WHEN 'failed' THEN (s->>'reason' = 'reservation_expired' AND NOT (s ? 'providerName' OR s ? 'outcomes')) OR (s->>'reason' IN ('provider_failed','provider_canceled') AND s ? 'providerName' AND s ? 'outcomes' AND jsonb_array_length(s->'outcomes') = jsonb_array_length(s->'fixtures') AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(s->'outcomes') AS e(v) WHERE v->>'status' IS DISTINCT FROM 'failed' OR v->>'reason' IS DISTINCT FROM 'provider_error'))
+     WHEN 'quarantined' THEN s ? 'reason'
+     ELSE false END
    AND CASE WHEN jsonb_typeof(s->'fixtures') = 'array' THEN
      jsonb_array_length(s->'fixtures') BETWEEN 1 AND 2 AND s->'fixtures' <@ '["arithmetic","alphabet"]'::jsonb
      AND (SELECT count(DISTINCT v) = count(*) FROM jsonb_array_elements(s->'fixtures') AS e(v))
@@ -40,9 +51,11 @@ CREATE TABLE public.muel_gemini_batch_runs (
  state jsonb NOT NULL CHECK (public.muel_batch_state_valid(id,revision,state)),
  created_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX muel_gemini_batch_provider_name_unique ON public.muel_gemini_batch_runs ((state->>'providerName')) WHERE state ? 'providerName';
 ALTER TABLE public.muel_gemini_batch_runs ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.muel_gemini_batch_runs FROM PUBLIC, anon, authenticated, service_role;
-GRANT SELECT, INSERT, UPDATE ON public.muel_gemini_batch_runs TO service_role;
+-- No direct ledger mutations by the service role. Only checked RPCs below.
+GRANT SELECT ON public.muel_gemini_batch_runs TO service_role;
 
 ALTER TABLE public.muel_jobs DROP CONSTRAINT IF EXISTS muel_jobs_type_check;
 ALTER TABLE public.muel_jobs ADD CONSTRAINT muel_jobs_type_check CHECK (type IN (
@@ -54,7 +67,7 @@ ALTER TABLE public.muel_jobs ADD CONSTRAINT muel_jobs_type_check CHECK (type IN 
 -- This helper reads and locks the canonical row; no caller-controlled job type,
 -- payload, delay or dedupe key. The same transaction writes state + next job.
 CREATE FUNCTION public.muel_batch_schedule(p_id uuid,p_revision integer)
-RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $$
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE s jsonb; k text; job_type text; due timestamptz; result text;
 BEGIN
  SELECT state INTO s FROM public.muel_gemini_batch_runs
@@ -75,7 +88,7 @@ END;
 $$;
 
 CREATE FUNCTION public.muel_batch_reserve(p_id uuid,p_state jsonb)
-RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $$
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE saved jsonb; inserted boolean;
 BEGIN
  IF p_state->>'phase' IS DISTINCT FROM 'reserved' THEN RAISE EXCEPTION 'invalid initial batch phase'; END IF;
@@ -87,8 +100,32 @@ BEGIN
 END;
 $$;
 CREATE FUNCTION public.muel_batch_transition(p_id uuid,p_revision integer,p_state jsonb)
-RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $$
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE previous jsonb; old_phase text; next_phase text;
 BEGIN
+ SELECT state INTO previous FROM public.muel_gemini_batch_runs WHERE id=p_id AND revision=p_revision FOR UPDATE;
+ IF NOT FOUND THEN RETURN false; END IF;
+ old_phase := previous->>'phase';
+ next_phase := p_state->>'phase';
+ IF NOT public.muel_batch_state_valid(p_id,p_revision+1,p_state)
+   OR p_state->'model' IS DISTINCT FROM previous->'model'
+   OR p_state->'fixtures' IS DISTINCT FROM previous->'fixtures'
+   OR p_state->'deadline' IS DISTINCT FROM previous->'deadline'
+   OR (previous ? 'providerName' AND p_state->'providerName' IS DISTINCT FROM previous->'providerName')
+   OR (NOT previous ? 'providerName' AND p_state ? 'providerName' AND NOT (old_phase = 'submitting' AND next_phase = 'submitted'))
+   OR NOT COALESCE(CASE old_phase
+     WHEN 'reserved' THEN next_phase IN ('submitting','failed','quarantined')
+     WHEN 'submitting' THEN next_phase IN ('submitting','submitted','quarantined')
+     WHEN 'submitted' THEN next_phase IN ('submitted','ready','failed','canceling','quarantined')
+     WHEN 'ready' THEN next_phase IN ('applied','quarantined')
+     WHEN 'canceling' THEN next_phase IN ('cancel_requested','quarantined')
+     ELSE false END,false)
+   OR (next_phase = 'applied' AND p_state->'outcomes' IS DISTINCT FROM previous->'outcomes')
+   OR (old_phase = next_phase AND (p_state->>'tries')::integer <> (previous->>'tries')::integer + 1)
+   OR (old_phase = 'submitting' AND next_phase = 'submitted' AND (p_state->>'tries')::integer <> 0)
+   OR (old_phase <> next_phase AND NOT (old_phase = 'submitting' AND next_phase = 'submitted') AND p_state->'tries' IS DISTINCT FROM previous->'tries')
+ THEN RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='invalid or non-forward batch transition';
+ END IF;
  UPDATE public.muel_gemini_batch_runs SET revision=p_revision+1,state=p_state WHERE id=p_id AND revision=p_revision;
  IF NOT FOUND THEN RETURN false; END IF;
  PERFORM public.muel_batch_schedule(p_id,p_revision+1);

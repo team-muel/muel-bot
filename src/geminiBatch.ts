@@ -60,6 +60,21 @@ const validOutcome = (x: unknown): x is Outcome => {
   return v.status === 'success' ? keys === 'key,passed,status' && typeof v.passed === 'boolean'
     : v.status === 'failed' && keys === 'key,reason,status' && ['provider_error','missing_result','invalid_result'].includes(v.reason ?? '');
 };
+const validPhase = (row: BatchState): boolean => {
+  const hasProvider = row.providerName !== undefined, hasOutcomes = row.outcomes !== undefined, hasReason = row.reason !== undefined;
+  switch (row.phase) {
+    case 'reserved': return row.tries === 0 && !hasProvider && !hasOutcomes && !hasReason;
+    case 'submitting': return !hasProvider && !hasOutcomes && !hasReason;
+    case 'submitted': return hasProvider && !hasOutcomes && !hasReason;
+    case 'ready': case 'applied': return hasProvider && row.outcomes?.length === row.fixtures.length && !hasReason;
+    case 'canceling': case 'cancel_requested': return hasProvider && !hasOutcomes && row.reason === 'poll_budget_exhausted';
+    case 'failed': return row.reason === 'reservation_expired' ? !hasProvider && !hasOutcomes : hasProvider
+      && (row.reason === 'provider_failed' || row.reason === 'provider_canceled')
+      && row.outcomes !== undefined && row.outcomes.length === row.fixtures.length && row.outcomes.every(x => x.status === 'failed' && x.reason === 'provider_error');
+    case 'quarantined': return hasReason;
+    default: return false;
+  }
+};
 const validRow = (row: BatchState | null, id: string): row is BatchState => Boolean(row && row.id === id && row.model === BATCH_MODEL && validFixtures(row.fixtures)
   && Object.keys(row).every(k => ['id','revision','phase','model','fixtures','deadline','tries','providerName','outcomes','reason'].includes(k))
   && Number.isSafeInteger(row.revision) && row.revision >= 0 && Number.isSafeInteger(row.tries) && row.tries >= 0
@@ -68,7 +83,8 @@ const validRow = (row: BatchState | null, id: string): row is BatchState => Bool
   && (row.providerName === undefined || providerName(row.providerName))
   && (row.reason === undefined || reasons.includes(row.reason))
   && (row.outcomes === undefined || Array.isArray(row.outcomes) && row.outcomes.every(validOutcome)
-    && (row.outcomes.length === 0 || row.outcomes.length === row.fixtures.length && row.outcomes.every((x,i) => x.key === row.fixtures[i]))));
+    && (row.outcomes.length === 0 || row.outcomes.length === row.fixtures.length && row.outcomes.every((x,i) => x.key === row.fixtures[i])))
+  && validPhase(row));
 
 // Only code-owned synthetic fixtures are accepted, never caller-supplied prompts.
 // Even an asserted 'public' source is rejected until an independent provenance adapter exists.
