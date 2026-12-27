@@ -4,7 +4,10 @@ const SNOWFLAKE = /^\d{17,20}$/;
 // A narrowly scoped request for this alert's status/reason, not a general
 // conversation continuation. Never look up an implicit "latest" message.
 export const isDeliveryAlertQuestion = (text: string): boolean =>
-  text.length <= 160 && /(?:상태|정지|막혔|풀렸|해결|재시도|재발송|왜|이유|status|why|retry)/i.test(text);
+  text.length <= 160
+    && /(?:상태|정지|막혔|풀렸|해결|재시도|재발송|왜|이유|status|why|retry)/i.test(text)
+    // Require an explicit alert referent, not any ordinary "why?" reply.
+    && /(?:(?:이|그|해당|방금|아까|직전|위의)\s*(?:(?:유튜브|youtube)\s*)?알림|(?:유튜브|youtube)\s*(?:전달|발송)\s*(?:알림|오류|정지|상태|큐)|(?:this|that)\s+(?:youtube\s+)?(?:delivery\s+)?alert)/i.test(text);
 
 export type DeliveryAlertReference = {
   owner: boolean;
@@ -13,9 +16,14 @@ export type DeliveryAlertReference = {
   referenceMessageId?: string | null;
   text: string;
 };
+export const isOperatorDeliveryAlertQuestion = (input: DeliveryAlertReference): boolean =>
+  input.owner && isDeliveryAlertQuestion(input.text);
+
+export const DELIVERY_ALERT_NOT_FOUND = '그 YouTube 전달 알림을 정확히 확인하지 못했어. 해당 전달 알림에 직접 답장으로 상태를 물어봐줘. 확인되지 않은 내용은 추측하거나 다시 보내지 않았어.';
+
 export const deliveryAlertReferenceId = (input: DeliveryAlertReference): string | null =>
-  input.owner && input.channelId === input.referenceChannelId
-    && SNOWFLAKE.test(input.referenceMessageId ?? '') && isDeliveryAlertQuestion(input.text)
+  isOperatorDeliveryAlertQuestion(input) && input.channelId === input.referenceChannelId
+    && SNOWFLAKE.test(input.referenceMessageId ?? '')
     ? input.referenceMessageId! : null;
 
 const safeStatus: Record<string, string> = {
