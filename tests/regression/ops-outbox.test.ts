@@ -377,6 +377,15 @@ test('HTTP mailbox adapter verifies fresh Muel signatures, BOT_DM, replay, and c
   assert.match(JSON.stringify((await send(command(REV(41), 'ping'))).response), /다른 명령은 실행하지 않아/);
   assert.match(JSON.stringify((await send(command(REV(42), 'ping', { context: undefined }))).response), /다른 명령은 실행하지 않아/);
   const before = memory.writes();
+  const readsBeforePrivate = memory.reads();
+  // Missing context does not make an explicitly signed Group DM an operator DM.
+  for (const context of [undefined, 1, 2]) {
+    assert.match(JSON.stringify((await send(command(REV(43), 'ping', { context, channel: { type: 3 } }))).response), /연결 확인/);
+    assert.match(JSON.stringify((await send(command(REV(43), '편지함', { context, channel: { type: 3 } }))).response), /운영자와 Muel/);
+  }
+  assert.equal(memory.reads(), readsBeforePrivate);
+  assert.match(JSON.stringify((await send(command(REV(43), '편지함', { channel: { type: 1, recipient_id: MAILBOX_OTHER } }))).response), /운영자와 Muel/);
+  assert.match(JSON.stringify((await send(command(REV(43), 'ping', { channel: { type: 1, recipient_id: MAILBOX_OTHER } }))).response), /다른 명령은 실행하지 않아/);
   assert.match(JSON.stringify((await send(command(REV(43)), gomdori.privateKey)).response), /운영자와 Muel/);
   assert.match(JSON.stringify((await send(command(REV(44), '편지함', { context: 2 }))).response), /운영자와 Muel/);
   assert.match(JSON.stringify((await send(command(REV(45), '편지함', { guild_id: 'guild' }))).response), /운영자와 Muel/);

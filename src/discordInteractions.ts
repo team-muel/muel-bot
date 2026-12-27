@@ -99,7 +99,7 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
   }
 
   const scope = httpMailboxScope(config.opsOperatorDiscordUserId, interaction.user?.id,
-    interaction.guild_id, interaction.context, signer === 'muel', signer === 'ambiguous');
+    interaction.guild_id, interaction.context, signer === 'muel', signer === 'ambiguous', interaction.channel);
   const commandName = interaction.data?.name;
   if (interaction.type === INTERACTION_APPLICATION_COMMAND && commandName === MAILBOX_COMMAND) {
     const off = Array.isArray(interaction.data?.options) && interaction.data.options.some(

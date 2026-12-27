@@ -41,11 +41,18 @@ export const gatewayMailboxScope = (operatorId: Scope['operatorId'], userId: Sco
 
 // The HTTP adapter must additionally authenticate the Muel application signature.
 export const httpMailboxScope = (operatorId: Scope['operatorId'], userId: Scope['userId'],
-  guildId: unknown, context: unknown, signedByMuel: boolean, ambiguous = false): Scope => ({
-    operatorId, userId, botDm: signedByMuel && !guildId && context === 1,
-    uncertainDm: !guildId && ((signedByMuel && context == null)
-      || (ambiguous && (context == null || context === 1))),
-  });
+  guildId: unknown, context: unknown, signedByMuel: boolean, ambiguous = false,
+  channel?: { type?: unknown; recipient_id?: unknown } | null): Scope => {
+  const excluded = Boolean(guildId) || context === 0 || context === 2
+    || (channel?.type != null && channel.type !== ChannelType.DM);
+  const mismatch = channel?.recipient_id != null && channel.recipient_id !== userId;
+  const botDm = signedByMuel && !excluded && context === 1 && !mismatch;
+  return {
+    operatorId, userId, botDm,
+    uncertainDm: !excluded && !botDm && (signedByMuel || ambiguous)
+      && (context === 1 || (context == null && !mismatch)),
+  };
+};
 
 const configuredOwner = (scope: Scope): string | null =>
   isValidOperatorId(scope.operatorId) && scope.operatorId === scope.userId ? scope.operatorId : null;
