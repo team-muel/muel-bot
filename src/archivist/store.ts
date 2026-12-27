@@ -1,3 +1,4 @@
+import { isPrivateArchiveMessage } from './privacyIngress.js';
 import { isOwnMemberLeftLog } from '../memberLeft.js';
 import { richPayload } from './richPayload.js';
 import {
@@ -169,7 +170,7 @@ export class ArchiveStore {
   }
 
   async ingestMessage(message: Message<true>, source: ArchiveSource): Promise<void> {
-    if (!this.owns(message.guildId) || isOwnMemberLeftLog(message)) return;
+    if (!this.owns(message.guildId) || isPrivateArchiveMessage(message) || isOwnMemberLeftLog(message)) return;
     await this.upsertChannel(message.channel);
     const authorRef = await this.upsertAuthor(message, source);
     const { data: existing, error: existingError } = await this.db
@@ -201,7 +202,7 @@ export class ArchiveStore {
    */
   async ingestBackfillPage(messages: Message<true>[]): Promise<void> {
     if (messages.length === 0) return;
-    const owned = [...new Map(messages.filter(m => this.owns(m.guildId) && !isOwnMemberLeftLog(m)).map(m => [m.id, m])).values()];
+    const owned = [...new Map(messages.filter(m => this.owns(m.guildId) && !isPrivateArchiveMessage(m) && !isOwnMemberLeftLog(m)).map(m => [m.id, m])).values()];
     if (owned.length === 0) return;
     await this.upsertChannel(owned[0].channel);
 
@@ -255,7 +256,7 @@ export class ArchiveStore {
   }
 
   private async replaceRichPayloads(messages: Message<true>[]): Promise<{ embeds: number; components: number }> {
-    const owned = new Map(messages.filter(m => this.owns(m.guildId) && !isOwnMemberLeftLog(m)).map(m => [m.id, m]));
+    const owned = new Map(messages.filter(m => this.owns(m.guildId) && !isPrivateArchiveMessage(m) && !isOwnMemberLeftLog(m)).map(m => [m.id, m]));
     if (!owned.size) return { embeds: 0, components: 0 };
     const { data, error } = await this.db.rpc('replace_rich_payloads', {
       p_guild_id: this.guildId,
@@ -269,7 +270,7 @@ export class ArchiveStore {
   }
 
   async ingestEmbedBackfillPage(messages: Message<true>[]): Promise<{ embeds: number; components: number }> {
-    const owned = messages.filter((message) => this.owns(message.guildId) && !isOwnMemberLeftLog(message));
+    const owned = messages.filter((message) => this.owns(message.guildId) && !isPrivateArchiveMessage(message) && !isOwnMemberLeftLog(message));
     if (owned.length === 0) return { embeds: 0, components: 0 };
     return this.replaceRichPayloads(owned);
   }
@@ -351,7 +352,7 @@ export class ArchiveStore {
   }
 
   captureMessageUpdate(message: Message<true>): Promise<void> {
-    if (!this.owns(message.guildId) || isOwnMemberLeftLog(message)) return Promise.resolve();
+    if (!this.owns(message.guildId) || isPrivateArchiveMessage(message) || isOwnMemberLeftLog(message)) return Promise.resolve();
     const previous = this.editQueues.get(message.id) ?? Promise.resolve();
     const next = previous.catch(() => { /* original event reports its failure */ }).then(async () => {
       const { data: current, error } = await this.db

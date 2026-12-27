@@ -1,3 +1,4 @@
+import { isPrivateArchiveMessage } from '../../src/archivist/privacyIngress.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PermissionFlagsBits } from 'discord.js';
@@ -41,4 +42,11 @@ test('modal actor and time bound, reporting data cannot ping and manifests have 
   const manifest=buildSupportCommand();
   assert.equal(manifest.name,'지원');
   assert.deepEqual(manifest.options?.map(o=>o.name),['신고','문의','상태','철회','목록','열기','종료']);
+});
+
+test('ephemeral response is explicitly excluded from archive ingress',()=>{
+  assert.equal(isPrivateArchiveMessage({flags:{bitfield:64}}),true);
+  assert.equal(isPrivateArchiveMessage({flags:{bitfield:32832n}}),true);
+  assert.equal(isPrivateArchiveMessage({flags:{bitfield:32768}}),false);
+  assert.equal(isPrivateArchiveMessage({flags:undefined}),false);
 });
