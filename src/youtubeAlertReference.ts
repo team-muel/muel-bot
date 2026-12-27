@@ -57,3 +57,17 @@ export async function explainDeliveryAlert(supabase: SupabaseClient, id: string)
     ? safeStatus[status] : '현재 상태를 확인하지 못했어. 자동 재발송은 하지 않았어.';
   return `네가 답장한 YouTube 알림(소스 ${source} · ${item})의 현재 장부를 확인했어.\n${explanation}\n이 답변은 해당 알림 번호와 전달 상태만 확인한 거야. 과거 대화나 알림 본문을 AI에 전달하지 않았어.`;
 }
+
+/** Null means ordinary conversation, not a failed lookup. Explicit alert
+ * requests fail closed locally even if the reference is absent or ambiguous. */
+export async function operatorDeliveryAlertResponse(input: DeliveryAlertReference,
+  lookup: (id: string) => Promise<string | null>): Promise<string | null> {
+  if (!isOperatorDeliveryAlertQuestion(input)) return null;
+  const id = deliveryAlertReferenceId(input);
+  if (!id) return DELIVERY_ALERT_NOT_FOUND;
+  try {
+    return await lookup(id) ?? DELIVERY_ALERT_NOT_FOUND;
+  } catch {
+    return '지금은 알림의 전달 상태를 확인할 수 없어. 자동 재발송은 하지 않았어.';
+  }
+}
