@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { BATCH_MODEL, syntheticPromptForFixture, type BatchIdentity, type BatchMatch, type BatchProvider, type BatchResult, type Fixture } from './geminiBatch.js';
 import { withDeadline } from './utils/deadline.js';
 import { isPrivacyHoldActive } from './privacyHold.js';
@@ -36,6 +37,7 @@ const isDisplay = (v: unknown): v is string => typeof v === 'string' && DISPLAY.
 const isKey = (v: unknown): v is Fixture => syntheticPromptForFixture(v) !== null;
 const exactModel = (model: unknown): boolean => model === MODEL_RESOURCE || model === BATCH_MODEL;
 const validKeys = (keys: unknown): keys is Fixture[] => Array.isArray(keys) && keys.length >= 1 && keys.length <= 2 && keys.every(isKey) && new Set(keys).size === keys.length;
+export const syntheticBatchFingerprint = (displayName:string,key:Fixture): string => createHash('sha256').update(JSON.stringify([displayName,BATCH_MODEL,key,syntheticPromptForFixture(key)])).digest('hex');
 const sameKeys = (actual: readonly string[], expected: readonly string[]) => actual.length === expected.length && new Set(actual).size === actual.length && expected.every(k => actual.includes(k));
 const checkIdentity = (expected: BatchIdentity) => {
   if (!isDisplay(expected.displayName) || !validKeys(expected.keys)) throw invalid();
@@ -47,8 +49,9 @@ function parseMatch(operation: Obj): BatchMatch {
   const input = object(meta.inputConfig);
   const rows = object(input.requests).requests;
   if (input.fileName !== undefined || !Array.isArray(rows)) throw invalid();
-  const keys = rows.map(x => object(object(x).metadata).key);
-  if (!validKeys(keys)) throw invalid();
+  const metadata = rows.map(x => object(object(x).metadata));
+  const keys=metadata.map(m=>m.key);
+  if (!validKeys(keys) || metadata.some((m,i)=>m.fingerprint!==syntheticBatchFingerprint(meta.displayName as string,keys[i]!))) throw invalid();
   return { name: operation.name, displayName: meta.displayName, model: MODEL_RESOURCE, keys };
 }
 function verifyMatch(operation: Obj, expected: BatchIdentity, name?: string): BatchMatch {
@@ -68,7 +71,7 @@ function getPhase(operation: Obj): 'pending' | 'success' | 'failed' | 'canceled'
   if (state === 'CANCELLED') return 'canceled';
   throw invalid();
 }
-function parseResultRows(operation: Obj): BatchResult[] {
+function parseResultRows(operation: Obj,expected:BatchIdentity): BatchResult[] {
   const response = object(operation.response);
   // Current method reference wraps output; the guide also documents direct
   // response.inlinedResponses, both with the nested repeated response field.
@@ -78,9 +81,10 @@ function parseResultRows(operation: Obj): BatchResult[] {
   const rows = object(output.inlinedResponses).inlinedResponses;
   if (!Array.isArray(rows) || rows.length > 4) throw invalid();
   return rows.map(raw => {
-    const row = object(raw), rawKey = object(row.metadata).key;
+    const row = object(raw), metadata=object(row.metadata), rawKey = metadata.key;
     if (typeof rawKey !== 'string') throw invalid();
     const key = isKey(rawKey) ? rawKey : '__unexpected__';
+    if (key !== '__unexpected__' && metadata.fingerprint!==syntheticBatchFingerprint(expected.displayName,key)) return {key,failed:true};
     // The engine will quarantine an unexpected key rather than applying a subset.
     if (row.error !== undefined && row.response === undefined) return {key, failed:true};
     if (row.error !== undefined || row.response === undefined) return {key, failed:true};
@@ -158,7 +162,7 @@ function createProvider(options: Options, mode:'live'|'fixture'): BatchProvider 
         || !validKeys(input.items.map(x=>x.key)) || input.items.some(x=>Object.keys(x).sort().join(',')!=='key,prompt' || x.prompt!==syntheticPromptForFixture(x.key))) throw invalid();
       const expected={displayName:input.displayName,keys:input.items.map(x=>x.key)};
       const body={batch:{model:MODEL_RESOURCE,displayName:input.displayName,inputConfig:{requests:{requests:input.items.map(item=>({
-        metadata:{key:item.key},request:{contents:[{role:'user',parts:[{text:syntheticPromptForFixture(item.key)}]}],
+        metadata:{key:item.key,fingerprint:syntheticBatchFingerprint(input.displayName,item.key)},request:{contents:[{role:'user',parts:[{text:syntheticPromptForFixture(item.key)}]}],
           generationConfig:{candidateCount:1,maxOutputTokens:32,thinkingConfig:{thinkingLevel:'MINIMAL'}}}
       }))}}}};
       // One transport invocation, no retries, redirects, alternate model or fallback.
@@ -188,7 +192,7 @@ function createProvider(options: Options, mode:'live'|'fixture'): BatchProvider 
     },
     poll:async (name,expected,signal)=>{
       const op=await get(name,expected,signal,'poll'),phase=getPhase(op);
-      return phase==='success'?{phase,items:parseResultRows(op)}:{phase};
+      return phase==='success'?{phase,items:parseResultRows(op,expected)}:{phase};
     },
     cancel:async (name,expected,signal)=>{
       const op=await get(name,expected,signal,'cancel');

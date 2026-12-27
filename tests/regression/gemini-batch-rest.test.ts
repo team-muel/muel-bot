@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BATCH_MODEL, syntheticPromptForFixture, type BatchIdentity } from '../../src/geminiBatch.js';
-import { createGeminiBatchRestFixtureProvider, createGeminiBatchRestProvider } from '../../src/geminiBatchRest.js';
+import { createGeminiBatchRestFixtureProvider, createGeminiBatchRestProvider, syntheticBatchFingerprint } from '../../src/geminiBatchRest.js';
 
 const displayName='muel-synthetic-11111111-1111-4111-8111-111111111111';
 const name='batches/fixture';
 const expected:BatchIdentity={displayName,keys:['arithmetic','alphabet']};
 const input={model:BATCH_MODEL,displayName,items:expected.keys.map(key=>({key,prompt:syntheticPromptForFixture(key)!}))};
 const signal=()=>new AbortController().signal;
-const op=(state='BATCH_STATE_PENDING',extra:Record<string,unknown>={})=>({name,metadata:{name,displayName,model:'models/'+BATCH_MODEL,inputConfig:{requests:{requests:expected.keys.map(key=>({metadata:{key}}))}},state},...extra});
+const op=(state='BATCH_STATE_PENDING',extra:Record<string,unknown>={})=>({name,metadata:{name,displayName,model:'models/'+BATCH_MODEL,inputConfig:{requests:{requests:expected.keys.map(key=>({metadata:{key,fingerprint:syntheticBatchFingerprint(displayName,key)}}))}},state},...extra});
 const json=(v:unknown)=>Response.json(v);
 const harness=(responses:Array<Response|Error>,allow=true)=>{
   const calls:Array<{url:string;init:RequestInit|undefined}>=[];
@@ -39,7 +39,7 @@ test('wire create sends exact fixed model and keyed synthetic inline requests on
   assert.equal(c.url,'https://generativelanguage.googleapis.com/v1beta/models/'+BATCH_MODEL+':batchGenerateContent');
   assert.equal(c.init?.method,'POST');assert.equal(c.init?.redirect,'error');
   assert.deepEqual(new Headers(c.init?.headers).get('x-goog-api-key'),'synthetic-fixture-only');
-  assert.deepEqual(JSON.parse(String(c.init?.body)),{batch:{model:'models/'+BATCH_MODEL,displayName,inputConfig:{requests:{requests:input.items.map(item=>({metadata:{key:item.key},request:{contents:[{role:'user',parts:[{text:item.prompt}]}],generationConfig:{candidateCount:1,maxOutputTokens:32,thinkingConfig:{thinkingLevel:'MINIMAL'}}}}))}}}});
+  assert.deepEqual(JSON.parse(String(c.init?.body)),{batch:{model:'models/'+BATCH_MODEL,displayName,inputConfig:{requests:{requests:input.items.map(item=>({metadata:{key:item.key,fingerprint:syntheticBatchFingerprint(displayName,item.key)},request:{contents:[{role:'user',parts:[{text:item.prompt}]}],generationConfig:{candidateCount:1,maxOutputTokens:32,thinkingConfig:{thinkingLevel:'MINIMAL'}}}}))}}}});
   assert.equal(h.calls.length,1);
 });
 test('wire create never retries HTTP or network failure and never echoes response body',async()=>{
@@ -63,8 +63,8 @@ test('reconciliation exhausts all pages and never accepts partial or wrong model
 });
 test('poll checks name, model, expected keys, done status and keyed partial result',async()=>{
   const payload=op('JOB_STATE_SUCCEEDED',{done:true,response:{output:{inlinedResponses:{inlinedResponses:[
-    {metadata:{key:'arithmetic'},response:{modelVersion:BATCH_MODEL,candidates:[{finishReason:'STOP',content:{parts:[{text:'4'}]}}]}},
-    {metadata:{key:'alphabet'},error:{message:'private error'}},
+    {metadata:{key:'arithmetic',fingerprint:syntheticBatchFingerprint(displayName,'arithmetic')},response:{modelVersion:BATCH_MODEL,candidates:[{finishReason:'STOP',content:{parts:[{text:'4'}]}}]}},
+    {metadata:{key:'alphabet',fingerprint:syntheticBatchFingerprint(displayName,'alphabet')},error:{message:'private error'}},
   ]}}}});
   const h=harness([json(payload)]);
   assert.deepEqual(await h.provider.poll(name,expected,signal()),{phase:'success',items:[{key:'arithmetic',text:'4'},{key:'alphabet',failed:true}]});
@@ -86,4 +86,16 @@ test('oversized wire metadata fails closed without parsing or retry',async()=>{
   const h=harness([new Response('x'.repeat(256*1024+1))]);
   await assert.rejects(h.provider.submit(input,signal()),/invalid or incomplete/);
   assert.equal(h.calls.length,1);
+});
+
+test('reconciliation rejects keyed metadata with altered job/fixture fingerprint',async()=>{
+  const item=op();item.metadata.inputConfig.requests.requests[0]!.metadata.fingerprint='0'.repeat(64);
+  const h=harness([json({operations:[item]})]);
+  await assert.rejects(h.provider.reconcile(displayName,signal()),/invalid or incomplete/);
+  assert.equal(h.calls.length,1);
+});
+
+test('result with wrong fingerprint does not expose or grade text',async()=>{
+  const h=harness([json(op('BATCH_STATE_SUCCEEDED',{done:true,response:{inlinedResponses:{inlinedResponses:[{metadata:{key:'arithmetic',fingerprint:'bad'},response:{modelVersion:BATCH_MODEL,candidates:[{finishReason:'STOP',content:{parts:[{text:'4'}]}}]}}]}}}))]);
+  assert.deepEqual(await h.provider.poll(name,expected,signal()),{phase:'success',items:[{key:'arithmetic',failed:true}]});
 });
