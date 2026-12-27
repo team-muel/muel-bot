@@ -101,7 +101,7 @@ export const config = {
   // (2026-12: the stored key got 403 on every model, costing a failed call per turn.)
   nvidiaEnabled: booleanEnv('NVIDIA_ENABLED', false),
   nvidiaApiKey: booleanEnv('NVIDIA_ENABLED', false) ? optionalEnv('NVIDIA_API_KEY') : null,
-  nvidiaModel: optionalEnv('NVIDIA_MODEL') ?? 'deepseek-ai/deepseek-v4-pro',
+  nvidiaModel: optionalEnv('NVIDIA_MODEL') ?? 'z-ai/glm-5.3-flash',
   // After a 402 (e.g. Gemini "prepayment credits are depleted") skip the
   // primary and go straight to the fallback for this long. Google advises not
   // to retry 402s; retrying cost ~10s per call while credits were empty.
@@ -124,7 +124,7 @@ export const config = {
   enableSocialEval: booleanEnv('ENABLE_SOCIAL_EVAL', false),
   // P4 social-read 전처리 — 잡담 턴 생성 전 저가 판독 1홉(수신자/레지스터/확신도).
   enableSocialRead: booleanEnv('MUEL_SOCIAL_READ', true),
-  nvidiaHeavyModel: optionalEnv('NVIDIA_HEAVY_MODEL') ?? 'deepseek-ai/deepseek-v4-flash',
+  nvidiaHeavyModel: optionalEnv('NVIDIA_HEAVY_MODEL') ?? 'z-ai/glm-5.3-flash',
   hubUrl: optionalEnv('HUB_URL') ?? 'https://muel-tree.vercel.app',
   // Community posts go through the AI edit only when they need translation or
   // are longer than this; short Korean posts use the deterministic layout.

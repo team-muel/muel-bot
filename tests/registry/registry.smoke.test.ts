@@ -127,10 +127,10 @@ if (process.env.NVIDIA_ENABLED?.trim().toLowerCase() !== 'true') {
 // 6. Provider defaults match the production routing contract.
 assert('retired gateway key is not exposed to the runtime', !Object.hasOwn(config, 'mindlogicApiKey'));
 if (!process.env.NVIDIA_MODEL) {
-  assert('NVIDIA fallback defaults to DeepSeek V4 Pro', config.nvidiaModel === 'deepseek-ai/deepseek-v4-pro');
+  assert('NVIDIA fallback defaults to verified GLM-5.3-Flash candidate', config.nvidiaModel === 'z-ai/glm-5.3-flash');
 }
 if (!process.env.NVIDIA_HEAVY_MODEL) {
-  assert('NVIDIA heavy defaults to DeepSeek V4 Flash', config.nvidiaHeavyModel === 'deepseek-ai/deepseek-v4-flash');
+  assert('NVIDIA heavy defaults to verified GLM-5.3-Flash candidate', config.nvidiaHeavyModel === 'z-ai/glm-5.3-flash');
 }
 
 // 7. Provider-specific request options preserve tool compatibility.

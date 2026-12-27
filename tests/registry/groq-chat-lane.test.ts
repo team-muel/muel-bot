@@ -214,3 +214,26 @@ test('removing the retired gateway does not add any new fallback to the Gemini s
   Object.assign(config, { nvidiaApiKey: null });
   assert.equal(getFallbackTextModel('summary'), null);
 });
+
+
+test('Gemini heavy with the existing GLM NVIDIA fallback probes the identical model once', async t => {
+  isolateConfig(t);
+  Object.assign(config, {
+    chatProvider: 'groq', heavyProvider: 'gemini', googleGenerativeAiApiKey: 'fixture',
+    nvidiaEnabled: true, nvidiaApiKey: 'fixture', nvidiaModel: 'z-ai/glm-5.3-flash',
+    nvidiaHeavyModel: 'z-ai/glm-5.3-flash', groqApiKey: null,
+  });
+  assert.equal(getLaneModel('heavy')?.provider, 'gemini');
+  assert.equal(getFallbackTextModel('heavy')?.modelId, 'nvidia:z-ai/glm-5.3-flash');
+  // Inspect only the NVIDIA probe to verify de-duplication; no provider call
+  // leaves the test process.
+  Object.assign(config, { googleGenerativeAiApiKey: null });
+  t.mock.method(console, 'log', () => {});
+  const models: Array<{ host: string; model: string }> = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    models.push({ host: hostOf(input), model: JSON.parse(String(init?.body)).model });
+    return groqSuccess();
+  });
+  await runProviderHealthcheck(null);
+  assert.deepEqual(models, [{ host: 'integrate.api.nvidia.com', model: 'z-ai/glm-5.3-flash' }]);
+});

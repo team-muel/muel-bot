@@ -44,11 +44,11 @@ Optional:
 - `MUEL_CHAT_PROVIDER=groq`, `GROQ_API_KEY` and `GROQ_CHAT_MODEL` — route the chat lane through Groq; defaults to `qwen/qwen3.8-27b`. A key alone sends no user text to Groq
 - `GROQ_DAILY_REQUEST_LIMIT` — local UTC-day dispatch budget, default 100; durable provider-wide quota is not measured. Every Groq HTTP dispatch attempt (including the boot probe, retry and failed request) logs only UTC day/count/limit; threshold warnings at 80% and 100%. Each process has its own counter, reset by a new UTC day or process restart. There is no persistent shared storage, DB migration or new external telemetry.
 - `GROQ_FALLBACK_ENABLED` — defaults to `true`; `false` disables fallback. The existing privacy hold remains hard-coded and fail-closed: Groq calls stay on the selected provider, with count-only measurement and no local-cap rerouting. After an independently authorized hold release, normal Groq chat only can use direct configured Gemini for a local budget rejection, HTTP 429, or explicit structured unavailable-model code (`model_not_found`/`model_decommissioned` with HTTP 400/404). Other errors, including 5xx, auth, payment, ambiguous 404 and transport errors, fail without cross-provider fallback. At cap, if Gemini is unavailable or fallback disabled, the normal lane fails without dispatching Groq. No changes to provider selection or actual credentials are required by this patch.
-- `MUEL_HEAVY_PROVIDER=nvidia` and `NVIDIA_HEAVY_MODEL` — route substantive turns through NVIDIA; production model `deepseek-ai/deepseek-v4-flash`
+- `MUEL_HEAVY_PROVIDER=nvidia` and `NVIDIA_HEAVY_MODEL` — optional explicit NVIDIA heavy route; production heavy primary is Gemini and the NVIDIA candidate is `z-ai/glm-5.3-flash`
 - `YOUTUBE_DATA_API_KEY` — optional. When set, Muel enriches detected videos with YouTube Data API metadata for better curation context and research prompts. Detection still uses `videos.xml`.
 - `MUEL_EMBEDDING_MODEL` — defaults to `gemini-embedding-001`
 - `MUEL_EMBEDDING_DIMENSIONS` — defaults to `768`
-- `NVIDIA_API_KEY` and `NVIDIA_MODEL` — optional fallback provider, default model `deepseek-ai/deepseek-v4-pro`
+- `NVIDIA_API_KEY` and `NVIDIA_MODEL` — optional fallback provider, default model `z-ai/glm-5.3-flash`; endpoint reachability is not a latency guarantee
 - `ENABLE_JOB_WORKER` — defaults to `true`; `ENABLE_MEMORY_WORKER` is still accepted as a legacy alias
 - `JOB_WORKER_CONCURRENCY` — maximum claimed jobs processed in parallel; defaults to `2`
 - `ENABLE_YOUTUBE_MONITOR` — defaults to `true`

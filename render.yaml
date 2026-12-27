@@ -50,7 +50,7 @@ services:
       - key: GROQ_FALLBACK_ENABLED
         value: "true"
       - key: MUEL_HEAVY_PROVIDER
-        value: nvidia
+        value: gemini
       - key: MUEL_EMBEDDING_MODEL
         value: gemini-embedding-001
       - key: MUEL_EMBEDDING_DIMENSIONS
@@ -60,9 +60,9 @@ services:
       - key: NVIDIA_API_KEY
         sync: false
       - key: NVIDIA_MODEL
-        value: deepseek-ai/deepseek-v4-pro
+        value: z-ai/glm-5.3-flash
       - key: NVIDIA_HEAVY_MODEL
-        value: deepseek-ai/deepseek-v4-flash
+        value: z-ai/glm-5.3-flash
       - key: GOMDORI_BOT_TOKEN
         sync: false
       - key: GOMDORI_APPLICATION_PUBLIC_KEY

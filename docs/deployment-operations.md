@@ -92,6 +92,31 @@ Optional tuning variables:
 - `MENTION_REPLY_TIMEOUT_MS`
 - `GOMDORI_APPLICATION_PUBLIC_KEY`
 
+### NVIDIA model availability (2026-12-27)
+
+The previously listed DeepSeek V4 Flash hosted free endpoint is deprecated
+([NVIDIA catalog](https://build.nvidia.com/deepseek-ai/deepseek-v4-flash?nim=hosted)).
+Both example/Blueprint model defaults now use the already configured
+NVIDIA fallback `z-ai/glm-5.3-flash` ([NVIDIA catalog](https://build.nvidia.com/z-ai/glm-5-3-flash/build)),
+which supports the free prototype endpoint, function calling and structured
+output. Actual Muel healthchecks: 13/13 GLM successes, 12.6–157s
+(mean 80.2s), vs 13/13 Not Found errors for the **live** explicitly configured
+heavy model `nvidia/nemotron-3-ultra-550b-a55b`. NVIDIA's catalog still
+lists that Nemotron endpoint as available; this is evidence of failure on
+Muel's runtime, not universal retirement.
+
+The operator approved direct Gemini as the heavy primary on 2026-12-27 KST,
+matching the previous effective NVIDIA-heavy-then-Gemini behavior but
+avoiding the failing Nemotron attempt. Align the Blueprint and live nonsecret
+settings narrowly: `MUEL_HEAVY_PROVIDER=gemini`,
+`NVIDIA_HEAVY_MODEL=z-ai/glm-5.3-flash`, preserving the already identical
+`NVIDIA_MODEL` value. Both NVIDIA model IDs are identical, so one ordinary
+GLM healthcheck suffices. GLM stays the existing optional NVIDIA fallback,
+not the user-facing heavy primary: the 15-second mention deadline is shorter
+than most observed GLM healthchecks. A healthcheck green does not prove
+interactive speed. No full Blueprint sync, paid endpoint, new provider,
+increased quota, secret change or privacy-hold release is implied.
+
 Never print raw token values in chat, docs, logs, or screenshots.
 
 Supabase Fair Use `402` responses activate a process-wide circuit breaker. Database-backed pollers and telemetry writes pause for 60 seconds initially and back off exponentially to 15 minutes; Discord mention replies degrade to stateless mode. The job worker, prompt overlay loader, and Archivist share recovery probes, and Archivist automatically retries initialization after the circuit closes. Inspect `/ready` fields `supabaseRestriction.nextProbeAt`, `jobWorker.currentDelayMs`, and `archivist.retryScheduled`; restarts reset the in-memory backoff.
