@@ -1,5 +1,7 @@
 import { isPrivacyHoldActive } from './privacyHold.js';
 import { Client, Events } from 'discord.js';
+import { config } from './config.js';
+import { gatewayMailboxScope, mailboxGate, createSupabaseMailboxStore } from './mailboxMode.js';
 import { handleMuelMention, shouldMuelRespond } from './mentionHandler.js';
 import { pushMessage } from './channelBuffer.js';
 import { getSupabaseClient } from './supabase.js';
@@ -32,6 +34,11 @@ export const registerMuelMessageEvents = (client: Client): void => {
       console.warn('[archivist] messageCreate failed', { messageId: message.id, error });
     });
     if (message.author.bot) return;
+    const scope = gatewayMailboxScope(config.opsOperatorDiscordUserId, message.author.id,
+      message.guildId, message.channel);
+    // Operator-only mailbox mode suppresses conversational AI; the independent
+    // opsDmLog event listener and outbox remain unchanged.
+    if (await mailboxGate(scope, () => createSupabaseMailboxStore(getSupabaseClient())) !== 'pass') return;
 
     let mentionPathHandled = false;
     try {

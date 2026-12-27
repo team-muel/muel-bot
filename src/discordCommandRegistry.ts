@@ -6,6 +6,7 @@ import {
   type RESTPostAPIApplicationCommandsJSONBody,
 } from 'discord.js';
 import { config } from './config.js';
+import { buildMailboxCommand } from './mailboxMode.js';
 import {
   OPTION_ACTION,
   OPTION_KIND,
@@ -132,6 +133,7 @@ export const LEGACY_GUILD_HUB_COMMAND_NAMES = new Set([
 
 export const buildMuelGlobalCommands = (): ApplicationCommandPayload[] => [
   helpCommand.toJSON(),
+  buildMailboxCommand(),
   withEveryDiscordContext(new SlashCommandBuilder().setName('개인정보').setDescription('개인정보 처리와 제한 모드 안내').toJSON()),
   withEveryDiscordContext(subscribeCommand.toJSON()),
   pingCommand.toJSON(),

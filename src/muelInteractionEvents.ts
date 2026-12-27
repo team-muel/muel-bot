@@ -1,6 +1,6 @@
 import { commandHelp } from './commandHelp.js';
 import { privacyCard } from './privacyCard.js';
-import { Client, Events, MessageFlags } from 'discord.js';
+import { Client, Events, MessageFlags, type Interaction } from 'discord.js';
 import { commandCard, failCard, respondCard } from './commandReply.js';
 import { getSupabaseClient } from './supabase.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
@@ -55,6 +55,8 @@ import {
 } from './archivist/policy.js';
 import { onSafeDiscordEvent } from './discordEventSafety.js';
 import { config } from './config.js';
+import { MAILBOX_COMMAND, MAILBOX_OFF_OPTION, mailboxOwner, gatewayMailboxScope, mailboxGate,
+  mailboxBlockedCard, updateMailboxMode, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
 
 const buildHelpMessage = () => renderDiscordMessage([{
   type: 'info-card',
@@ -64,10 +66,32 @@ const buildHelpMessage = () => renderDiscordMessage([{
   footer: 'Muel은 AI이며 인물 등에 관한 정보 제공 시 실수를 할 수 있어요.',
 }]);
 
+/** Returns true when an interaction was handled/refused by the mailbox. */
+export const handleMailboxGatewayInteraction = async (interaction: Interaction,
+  store: StoreFactory = () => createSupabaseMailboxStore(getSupabaseClient()),
+  operatorId = config.opsOperatorDiscordUserId): Promise<boolean> => {
+  const scope = gatewayMailboxScope(operatorId, interaction.user.id,
+    interaction.guildId, interaction.channel, interaction.context);
+  // The escape command must remain available even when the mode is on or
+  // its state cannot be read. Reject non-owners before touching storage.
+  if (interaction.isChatInputCommand() && interaction.commandName === MAILBOX_COMMAND) {
+    if (mailboxOwner(scope)) await interaction.deferReply();
+    await respondCard(interaction, await updateMailboxMode(scope,
+      interaction.options.getBoolean(MAILBOX_OFF_OPTION) === true, interaction.id, store));
+    return true;
+  }
+  const gate = await mailboxGate(scope, store);
+  if (gate === 'pass') return false;
+  if (interaction.isAutocomplete()) await interaction.respond([]);
+  else if (interaction.isRepliable()) await respondCard(interaction, mailboxBlockedCard(gate));
+  return true;
+};
+
 export const registerMuelInteractionEvents = (client: Client): void => {
   if (config.enableHttpInteractions) return;
 
   onSafeDiscordEvent(client, Events.InteractionCreate, async (interaction) => {
+    if (await handleMailboxGatewayInteraction(interaction)) return;
     if (interaction.isButton()) {
       if (isResearchEnrichButton(interaction.customId)) {
         await handleResearchEnrichButton(client as Client<true>, interaction);
