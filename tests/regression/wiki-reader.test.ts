@@ -1,3 +1,5 @@
+import { inflateSync } from 'node:zlib';
+import { previewWikiTable, renderWikiTable, wikiTableAlt } from '../../src/wikiTable.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MessageFlags } from 'discord.js';
@@ -136,4 +138,48 @@ test('authorized fallback and next/select edit same ephemeral original; stale an
  assert.equal(requests.at(-1)?.searchParams.get('oldid'),'41809720');assert.equal(requests.at(-1)?.searchParams.get('section'),'1');
  await act(id('select'),'2');assert.equal(edits,4);assert.match(wire(current),/안전하게 표시할 수 없어/);
  assert.equal(requests.at(-1)?.searchParams.get('section'),'2');assert.equal(refusals,2);
+});
+
+test('actual-shaped Stellaris infobox yields a bounded factual excerpt and real PNG, no images or full table',()=>{
+ const html='<table class="infobox"><tbody><tr><th colspan="2">스텔라리스</th></tr>'+
+  '<tr><th scope="row">개발사</th><td><a href="/wiki/패러독스">패러독스 개발 스튜디오</a></td></tr>'+
+  '<tr><th>배급사</th><td>패러독스 인터랙티브<img src="https://external.invalid/secret"></td></tr>'+
+  '<tr><th>엔진</th><td>클라우제비츠 엔진<sup>1</sup></td></tr>'+
+  '<tr><th>출시일</th><td>2016년 5월 9일</td></tr><tr><th>장르</th><td>4X</td></tr>'+
+  '<tr><th>모드</th><td>싱글 플레이</td></tr></tbody></table><p>게임 소개에 관하여 짧고 충분한 문단으로 구성된 내용이다.</p>';
+ const table=previewWikiTable(html)!;assert.equal(table.totalRows,6);assert.equal(table.rows.length,3);
+ assert.deepEqual(table.rows[0],['개발사','패러독스 개발 스튜디오']);
+ assert.ok(!wikiTableAlt(table).includes('external.invalid'));assert.ok(!wikiTableAlt(table).includes('출시일'));
+ const png=renderWikiTable(table,41809720)!;assert.deepEqual([...png.subarray(0,8)],[137,80,78,71,13,10,26,10]);
+ const width=png.readUInt32BE(16),height=png.readUInt32BE(20);assert.equal(width,1248);assert.equal(height,422);
+ const idatLength=png.readUInt32BE(33);assert.equal(png.toString('ascii',37,41),'IDAT');
+ assert.equal(inflateSync(png.subarray(41,41+idatLength)).length,(width*3+1)*height);
+ assert.ok(png.length<100000);
+ const excerpt=parseWikiExcerpt({pageid:page.pageId,revid:page.revision,text:html},page);
+ const s=new WikiSessions().create('owner',page.title,page,excerpt);
+ const payload=renderWiki(s);assert.equal(payload.files.length,1);assert.deepEqual(payload.attachments,[]);
+ const wire=JSON.stringify(payload.components.map(x=>x.toJSON()));
+ assert.match(wire,/attachment:\/\/wiki-table.png/);assert.match(wire,/개발사/);assert.match(wire,/CC BY-SA 4.0/);
+ s.excerpt=null;const clear=renderWiki(s);assert.equal(clear.files.length,0);assert.deepEqual(clear.attachments,[]);
+ assert.equal(previewWikiTable('<!--<table><tr><td>A</td><td>hidden</td></tr><tr><td>B</td><td>hidden</td></tr></table>-->'),null);
+ assert.equal(previewWikiTable('<script><table><tr><td>A</td><td>secret</td></tr><tr><td>B</td><td>secret</td></tr></table></script>'),null);
+ assert.equal(previewWikiTable('<table><tr><th>Header</th><th>Value</th></tr><tr><td>A</td><td>&lt;10</td></tr><tr><td>B</td><td>20</td></tr></table>'),null);
+ assert.equal(previewWikiTable('<table><tr><td>A</td><td colspan="2">B</td></tr><tr><td>C</td><td>D</td></tr></table>'),null);
+});
+test('explicit internal link and back stay one private message; footnote moves to source revision',async()=>{
+ const sessions=new WikiSessions();let current:any, edits=0, firstCalls=0, lastSection=-1;
+ const p={...page,sections:[{index:'0',label:'문서 소개',anchor:''},{index:'1',label:'1 각주',anchor:'각주'}]};
+ const target={...p,title:'초광속',pageId:77,revision:100};
+ const ex={text:'초광속 설명…',links:[{title:'초광속',url:wikiUrl('초광속')}],table:false,available:true};
+ const noLinks={text:'다른 공개 문서 내용…',links:[],table:false,available:true};
+ const deps={sessions,first:async(title:string)=>{firstCalls++;return {page:title==='초광속'?target:p,excerpt:title==='초광속'?noLinks:ex};},
+ section:async(_page:typeof p,index:number)=>{lastSection=index;return noLinks;}};
+ const edit=async(o:any)=>{assert.equal(o.flags,MessageFlags.IsComponentsV2);current=o;edits++;return{id:'msg'};};
+ await handleWikiCommand({user:{id:'owner'},options:{getString:(n:string)=>n==='문서'?'스텔라리스':'wikipedia'},deferReply:async(o:any)=>assert.equal(o.flags,MessageFlags.Ephemeral),editReply:edit} as any,deps);
+ const wire=()=>JSON.stringify(current.components.map((x:any)=>x.toJSON()));
+ const act=async(action:string)=>{const id=wire().match(new RegExp('wiki:v1:[a-f0-9-]+:[0-9]+:'+action))![0];
+  await handleWikiControl({customId:id,user:{id:'owner'},message:{id:'msg',flags:{has:()=>true}},isButton:()=>true,isStringSelectMenu:()=>false,deferUpdate:async()=>{},editReply:edit,followUp:async()=>assert.fail('unexpected followup')} as any,deps);};
+ await act('linka');assert.equal(edits,2);assert.match(wire(),/초광속/);assert.equal(firstCalls,2);
+ await act('back');assert.equal(edits,3);assert.match(wire(),/스텔라리스/);assert.equal(firstCalls,2);
+ await act('footnote');assert.equal(edits,4);assert.equal(lastSection,1);assert.match(wire(),/각주/);
 });
