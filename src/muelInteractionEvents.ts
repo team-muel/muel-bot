@@ -1,3 +1,4 @@
+import { SUPPORT_COMMAND, handleSupportInteraction, isSupportForm } from './supportInbox.js';
 import { handleWikiCommand, handleWikiControl, isWikiControl } from './wikiHandler.js';
 import { WIKI_COMMAND } from './wikiReader.js';
 import { commandHelp } from './commandHelp.js';
@@ -136,6 +137,7 @@ export const registerMuelInteractionEvents = (client: Client): void => {
     }
 
     if (interaction.isModalSubmit()) {
+      if (isSupportForm(interaction.customId)) { await handleSupportInteraction(interaction); return; }
       if (isFakeAiControl(interaction.customId)) { await handleFakeAiInteraction(client, interaction); return; }
       if (isAnnouncementControl(interaction.customId)) {
         await handleAnnouncementForm(interaction);
@@ -167,6 +169,8 @@ export const registerMuelInteractionEvents = (client: Client): void => {
 
     if (!interaction.isChatInputCommand()) return;
     if (interaction.commandName === FAKE_AI_COMMAND_NAME) { await handleFakeAiInteraction(client, interaction); return; }
+
+    if (interaction.commandName === SUPPORT_COMMAND) { await handleSupportInteraction(interaction); return; }
 
     if (interaction.commandName === WIKI_COMMAND) {
       await handleWikiCommand(interaction);
