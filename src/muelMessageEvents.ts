@@ -1,6 +1,8 @@
 import { isPrivacyHoldActive } from './privacyHold.js';
 import { Client, Events } from 'discord.js';
 import { config } from './config.js';
+import { createGameModeStore, gameModeGate, gameModeCard } from './fakeAiModeGate.js';
+import { ChannelType } from 'discord.js';
 import { gatewayMailboxScope, mailboxGate, createSupabaseMailboxStore } from './mailboxMode.js';
 import { handleMuelMention, shouldMuelRespond } from './mentionHandler.js';
 import { pushMessage } from './channelBuffer.js';
@@ -30,6 +32,18 @@ export const registerMuelMessageEvents = (client: Client): void => {
   onSafeDiscordEvent(client, Events.MessageCreate, async (message) => {
     if (!client.isReady()) return;
 
+    // Before any message content, AI, archive, buffer, or community observer.
+    if (!message.author.bot) {
+      const gameScope = gatewayMailboxScope(config.opsOperatorDiscordUserId, message.author.id, message.guildId, message.channel);
+      const game = await gameModeGate(gameScope, (actor,eventId)=>createGameModeStore(getSupabaseClient())(actor,eventId), undefined, message.id);
+      if (game !== 'pass') {
+        // Do not quote/reply-to the incoming message, include its content or attachment metadata.
+        if (gameScope.botDm && message.channel.type === ChannelType.DM) {
+          await message.channel.send(gameModeCard(game)).catch(()=>{});
+        }
+        return;
+      }
+    }
     void archiveMessageCreate(message).catch((error) => {
       console.warn('[archivist] messageCreate failed', { messageId: message.id, error });
     });
@@ -98,6 +112,8 @@ export const registerMuelMessageEvents = (client: Client): void => {
     if (isPrivacyHoldActive()) return;
     try {
       if (user.bot) return;
+      const dmScope=gatewayMailboxScope(config.opsOperatorDiscordUserId,user.id,reaction.message.guildId,reaction.message.channel);
+      if(await gameModeGate(dmScope,(actor,eventId)=>createGameModeStore(getSupabaseClient())(actor,eventId))!=='pass')return;
       if (reaction.partial) {
         try { await reaction.fetch(); } catch { return; }
       }

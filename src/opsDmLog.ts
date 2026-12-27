@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { isFakeAiCard } from './fakeAiSecurity.js';
+import { createGameModeStore, gameTranscriptGate, type GameModeStore } from './fakeAiModeGate.js';
 import { ChannelType, Events, type Client, type Message, type PartialMessage } from 'discord.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { config } from './config.js';
@@ -59,6 +60,21 @@ export const isOperatorDm = (
   isValidOperatorId(operatorId)
   && channel?.type === ChannelType.DM
   && channel.recipientId === operatorId;
+
+// Edited history has no original edit interaction snowflake. Check both ends
+// of the edit millisecond; any boundary crossing is private conservatively.
+export const editSnowflakeBounds=(ms:number|null|undefined):string[]=>{
+  if(ms==null)return [];
+  if(!Number.isSafeInteger(ms)||ms<1420070400000)return ['invalid'];
+  const lower=(BigInt(ms)-1420070400000n)<<22n;
+  return [lower.toString(),(lower+4194303n).toString()];
+};
+export async function canCaptureOperatorInput(message:Pick<MessageLike,'id'|'editedTimestamp'>,actor:string,store:GameModeStore):Promise<boolean>{
+  for(const event of [message.id,...editSnowflakeBounds(message.editedTimestamp)]){
+    if(await gameTranscriptGate(actor,event,store)!=='pass')return false;
+  }
+  return true;
+}
 
 const plain = (part: unknown): unknown => {
   const maybe = part as { toJSON?: () => unknown } | null;
@@ -269,6 +285,7 @@ export const backfillOperatorDm = async (
   store: DmLogStore,
   channel: HistoryChannel,
   ids: { botId: string; operatorId: string },
+  gameStore?: GameModeStore,
 ): Promise<number> => {
   if (!isOperatorDm(channel, ids.operatorId)) return 0;
   // First run starts from the beginning of the DM (snowflake 0), bounded by
@@ -281,6 +298,10 @@ export const backfillOperatorDm = async (
     let newest = after;
     for (const message of batch.values()) {
       if (BigInt(message.id) > BigInt(newest)) newest = message.id;
+      // Classify the historical event before reading text/attachments. Even after Off,
+      // key loss or cohort removal, previously private message IDs stay suppressed.
+      if (message.author?.id === ids.operatorId && gameStore &&
+          !await canCaptureOperatorInput(message,ids.operatorId,gameStore)) continue;
       const entry = toDmLogEntry(message, ids, 'backfill', channel);
       if (entry) entries.push(entry);
     }
@@ -299,6 +320,7 @@ export const startOpsDmLog = (client: Client<true>, supabase: SupabaseClient): v
   if (!isValidOperatorId(operatorId)) return;
   started = true;
   const store = createSupabaseDmLogStore(supabase);
+  const gameStore = createGameModeStore(supabase);
   const webhook: ReplyWebhookConfig = {
     url: config.opsDmWebhookUrl,
     secret: config.opsDmWebhookSecret,
@@ -309,7 +331,8 @@ export const startOpsDmLog = (client: Client<true>, supabase: SupabaseClient): v
   const ids = () => ({ botId: client.user.id, operatorId });
 
   onSafeDiscordEvent(client, Events.MessageCreate, async (message: Message) => {
-    if (isSupabaseDataApiRestricted()) return;
+    if (isSupabaseDataApiRestricted() || !isOperatorDm(message.channel,operatorId)) return;
+    if (message.author.id===operatorId && !await canCaptureOperatorInput(message,operatorId,gameStore)) return;
     const entry = toDmLogEntry(message, ids());
     if (!entry) return;
     await recordDmMessage(store, entry, webhook);
@@ -317,7 +340,12 @@ export const startOpsDmLog = (client: Client<true>, supabase: SupabaseClient): v
 
   onSafeDiscordEvent(client, Events.MessageUpdate, async (_old, updated: Message | PartialMessage) => {
     if (isSupabaseDataApiRestricted() || !isOperatorDm(updated.channel, operatorId)) return;
+    // For unknown authors in a partial update, do not fetch content until the
+    // event is classified. Exact bot-originated messages remain unaffected.
+    if (updated.author?.id!==client.user.id && (!await canCaptureOperatorInput(updated,operatorId,gameStore) ||
+        (updated.partial && updated.editedTimestamp==null))) return;
     const full = updated.partial ? await updated.fetch() : updated;
+    if (full.author.id===operatorId && !await canCaptureOperatorInput(full,operatorId,gameStore)) return;
     const entry = toDmLogEntry(full, ids());
     if (!entry || !entry.edited_at) return;
     await store.markEdited(entry.discord_message_id, entry.content, entry.payload, entry.edited_at);
@@ -325,6 +353,7 @@ export const startOpsDmLog = (client: Client<true>, supabase: SupabaseClient): v
 
   onSafeDiscordEvent(client, Events.MessageDelete, async (message: Message | PartialMessage) => {
     if (isSupabaseDataApiRestricted() || !isOperatorDm(message.channel, operatorId)) return;
+    if (message.author?.id!==client.user.id && await gameTranscriptGate(operatorId,message.id,gameStore)!=='pass') return;
     await store.markDeleted(message.id);
   });
 
@@ -332,7 +361,7 @@ export const startOpsDmLog = (client: Client<true>, supabase: SupabaseClient): v
     try {
       const user = await client.users.fetch(operatorId);
       const dm = await user.createDM();
-      const count = await backfillOperatorDm(store, dm as unknown as HistoryChannel, ids());
+      const count = await backfillOperatorDm(store, dm as unknown as HistoryChannel, ids(),gameStore);
       if (count > 0) console.log('[ops-dm-log] backfilled', count);
     } catch (error) {
       console.warn('[ops-dm-log] backfill skipped', error instanceof Error ? error.message : String(error));
