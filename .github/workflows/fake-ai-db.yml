@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'supabase/migrations/20261227003700_fake_ai_human_game.sql'
+      - 'supabase/migrations/20261227011000_fake_ai_mode_gate.sql'
       - 'tests/regression/fake-ai-db.sql'
       - '.github/workflows/fake-ai-db.yml'
 permissions:
@@ -31,13 +32,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Synthetic role setup
-        run: psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create role service_role; alter default privileges grant execute on functions to anon,authenticated,service_role; alter default privileges grant select,insert,update,delete on tables to anon,authenticated,service_role; alter default privileges grant usage,select,update on sequences to anon,authenticated,service_role;"
+        run: psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create role service_role bypassrls; alter default privileges grant execute on functions to anon,authenticated,service_role; alter default privileges grant select,insert,update,delete on tables to anon,authenticated,service_role; alter default privileges grant usage,select,update on sequences to anon,authenticated,service_role;"
       - name: Apply prerequisite operator outbox schema into isolated DB
         run: |
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261212090000_ops_outbox.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261212181800_ops_outbox_render_parts.sql
       - name: Apply isolated game schema only
-        run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227003700_fake_ai_human_game.sql
+        run: |
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227003700_fake_ai_human_game.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227004142_ops_mailbox_mode.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227011000_fake_ai_mode_gate.sql
       - name: Exercise synthetic lifecycle, replay and timeouts
         run: psql -v ON_ERROR_STOP=1 -f tests/regression/fake-ai-db.sql
 
@@ -71,3 +75,27 @@ jobs:
           wait "$a"; wait "$b"
           test "$(cat /tmp/fake-ai-cl13 /tmp/fake-ai-cl14 | grep -c '^claimed$')" = 1
           test "$(cat /tmp/fake-ai-cl13 /tmp/fake-ai-cl14 | grep -c '^unavailable$')" = 1
+
+      - name: Concurrent game and mailbox enable (one winner)
+        run: |
+          set -eu
+          # Hold game transaction open while mailbox races the same actor.
+          psql -v ON_ERROR_STOP=1 -Atc "begin; select public.fake_ai_action('100000000000000020','on','100000000000005001',null,null,null,'0'); select pg_sleep(0.5); commit;" >/tmp/fake-ai-game-mode &
+          g=$!
+          sleep 0.1
+          if psql -v ON_ERROR_STOP=1 -Atc "set role service_role; select public.set_ops_mailbox_mode('100000000000000020',true,'100000000000005002');" >/tmp/fake-ai-mailbox-mode 2>&1; then
+            echo "mailbox incorrectly enabled while game on"; exit 1
+          fi
+          wait "$g"
+          grep -F 'disable game before mailbox' /tmp/fake-ai-mailbox-mode
+          psql -v ON_ERROR_STOP=1 -Atc "select public.fake_ai_mode_active('100000000000000020',null);" | grep -Fx t
+          # Reverse order: mailbox obtains lock first; game must not enable.
+          psql -v ON_ERROR_STOP=1 -Atc "begin; set role service_role; select public.set_ops_mailbox_mode('100000000000000021',true,'100000000000005003'); select pg_sleep(0.5); commit;" >/tmp/fake-ai-mailbox-mode2 &
+          b=$!
+          sleep 0.1
+          if psql -v ON_ERROR_STOP=1 -Atc "set role service_role; select public.fake_ai_action('100000000000000021','on','100000000000005004',null,null,null,'0');" >/tmp/fake-ai-game-mode2 2>&1; then
+            echo "game incorrectly enabled while mailbox on"; exit 1
+          fi
+          wait "$b"
+          grep -F 'disable mailbox before game' /tmp/fake-ai-game-mode2
+          psql -v ON_ERROR_STOP=1 -Atc "select public.fake_ai_mode_active('100000000000000021',null);" | grep -Fx f

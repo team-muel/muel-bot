@@ -121,3 +121,61 @@ select public.fake_ai_action('100000000000000008','off','100000000000002002');
 select public.fake_ai_cleanup();
 reset role;
 do $$ begin assert (select not opted_in and credits=1 from public.fake_ai_accounts where user_id='100000000000000008'); end $$;
+
+-- Additional gate lifecycle is metadata-only; apply prior to first game usage.
+do $$
+declare actor text:='100000000000000018'; never text:='100000000000000019';
+begin
+  assert not has_function_privilege('anon','public.fake_ai_mode_active(text,text)','EXECUTE');
+  assert not has_function_privilege('authenticated','public.fake_ai_mode_active(text,text)','EXECUTE');
+  assert has_function_privilege('service_role','public.fake_ai_mode_active(text,text)','EXECUTE');
+  assert not has_table_privilege('service_role','public.fake_ai_mode_boundaries','SELECT,INSERT,UPDATE,DELETE');
+  assert not has_table_privilege('anon','public.fake_ai_mode_boundaries','SELECT,INSERT,UPDATE,DELETE');
+  assert not has_table_privilege('authenticated','public.fake_ai_mode_boundaries','SELECT,INSERT,UPDATE,DELETE');
+  assert not exists(select 1 from pg_proc p,aclexplode(p.proacl) a where p.oid='public.fake_ai_mode_active(text,text)'::regprocedure and a.grantee=0);
+  assert not exists(select 1 from pg_class c,aclexplode(c.relacl) a where c.relname='fake_ai_mode_boundaries' and a.grantee=0);
+  assert not public.fake_ai_mode_active(never,null);
+  perform pg_temp.act(actor,'on','100000000003538945');
+  assert public.fake_ai_mode_active(actor,null);
+  -- Current active also protects pre-On messages conservatively.
+  assert public.fake_ai_mode_active(actor,'99999999999344641');
+  begin
+    perform public.set_ops_mailbox_mode(actor,true,'100000000007733249');
+    raise exception 'mailbox should have been blocked';
+  exception when raise_exception then
+    if sqlerrm<>'disable game before mailbox' then raise; end if;
+  end;
+  perform pg_temp.act(actor,'off','100000000011927553');
+  assert not public.fake_ai_mode_active(actor,null);
+  assert not public.fake_ai_mode_active(actor,'99999999999344641');
+  assert public.fake_ai_mode_active(actor,'100000000003538945');
+  assert public.fake_ai_mode_active(actor,'100000000007733249');
+  assert public.fake_ai_mode_active(actor,'100000000011927553');
+  assert not public.fake_ai_mode_active(actor,'100000000016121857');
+  assert public.set_ops_mailbox_mode(actor,true,'100000000016121857');
+  begin
+    perform pg_temp.act(actor,'on','100000000020316161');
+    raise exception 'game should have been blocked';
+  exception when raise_exception then
+    if sqlerrm<>'disable mailbox before game' then raise; end if;
+  end;
+  assert not public.fake_ai_mode_active(actor,null);
+  assert public.set_ops_mailbox_mode(actor,false,'100000000024510465');
+  perform pg_temp.act(actor,'on','100000000028704769');
+  perform pg_temp.act(actor,'off','100000000037093377');
+  assert public.fake_ai_mode_active(actor,'100000000032899073');
+  assert not public.fake_ai_mode_active(actor,'100000000024510465');
+  assert (select count(*)=4 from public.fake_ai_mode_boundaries where actor_id=actor);
+  -- Both game on and off occur in a single snowflake millisecond; message
+  -- ordering within that millisecond cannot be proved, so suppress it all.
+  perform pg_temp.act(actor,'on','100000000090177537');
+  perform pg_temp.act(actor,'off','100000000090177538');
+  assert public.fake_ai_mode_active(actor,'100000000090177536');
+  assert public.fake_ai_mode_active(actor,'100000000090177539');
+end $$;
+set role service_role;
+do $$ begin
+  assert public.fake_ai_mode_active('100000000000000018','100000000007733249');
+  assert not public.fake_ai_mode_active('100000000000000018',null);
+end $$;
+reset role;

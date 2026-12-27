@@ -111,3 +111,63 @@ test('opaque report receipt uses existing owner embed renderer without identity,
   assert.match(raw,/가짜 AI 신고 접수/);assert.match(raw,/신고 접수 번호: 123/);
   assert.doesNotMatch(raw,/https?:|<@|10000000000000000/);
 });
+
+import { gameModeGate, gameTranscriptGate,gameGateInstalled,gameModeConfigured } from '../../src/fakeAiModeGate.js';
+import { canCaptureOperatorInput,editSnowflakeBounds } from '../../src/opsDmLog.js';
+test('active or uncertain private cohort gate blocks ordinary routes; other actors and guilds never query',async()=>{
+  const actor='100000000000000001',other='100000000000000002',configured=(id:string)=>id===actor;
+  let calls=0;const read=async()=>{calls++;return 'active' as const;};
+  assert.equal(await gameModeGate({userId:actor,botDm:true},read,configured),'block');
+  assert.equal(await gameModeGate({userId:actor,botDm:false,uncertainDm:true},read,configured),'block');
+  assert.equal(await gameModeGate({userId:actor,botDm:false},read,configured),'pass');
+  assert.equal(await gameModeGate({userId:other,botDm:true},read,configured),'pass');
+  assert.equal(calls,2);
+  assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'inactive',configured),'pass');
+  for(const state of ['absent','unknown'] as const)assert.equal(await gameModeGate({userId:actor,botDm:true},async()=>state,configured),'unavailable');
+  assert.equal(await gameModeGate({userId:actor,botDm:true},async()=>{throw Error('network')},configured),'unavailable');
+  assert.equal(await gameGateInstalled(actor,async()=> 'absent'),false);
+  assert.equal(await gameGateInstalled(actor,async()=> 'inactive'),true);
+});
+test('operator transcript checks game history including edits after Off and key/flag loss',async()=>{
+  const actor='100000000000000001',msg='100000000000000010';
+  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'active',()=>false),'block');
+  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'unknown',()=>false),'unavailable');
+  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'absent',()=>false),'pass');
+  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'absent',()=>true),'unavailable');
+  const age=Date.UTC(2026,11,27), bounds=editSnowflakeBounds(age);
+  assert.equal(bounds.length,2);assert.equal(BigInt(bounds[1]!)-BigInt(bounds[0]!),4194303n);
+  assert.equal(await canCaptureOperatorInput({id:msg,editedTimestamp:age},actor,async(_a,event)=>event===bounds[0]?'active':'inactive'),false);
+  assert.equal(await canCaptureOperatorInput({id:msg,editedTimestamp:age},actor,async()=> 'inactive'),true);
+  assert.equal(await canCaptureOperatorInput({id:msg,editedTimestamp:0},actor,async()=> 'inactive'),false);
+});
+test('mode gate before all independent ingress routes, not just game panel',()=>{
+  const message=readFileSync('src/muelMessageEvents.ts','utf8'),gateway=readFileSync('src/muelInteractionEvents.ts','utf8'),http=readFileSync('src/discordInteractions.ts','utf8'),ops=readFileSync('src/opsDmLog.ts','utf8');
+  assert.ok(message.indexOf('const game = await gameModeGate')<message.indexOf('void archiveMessageCreate(message)'));
+  assert.ok(message.indexOf('const game = await gameModeGate')<message.indexOf('mentionPathHandled = await shouldMuelRespond'));
+  assert.ok(gateway.indexOf('const gate = await gameModeGate')<gateway.indexOf('if (await handleMailboxGatewayInteraction(interaction)) return;'));
+  assert.ok(http.indexOf('const gate=await gameModeGate')<http.indexOf('commandName === MAILBOX_COMMAND'));
+  assert.ok(ops.indexOf('await canCaptureOperatorInput(message,ids.operatorId,gameStore)')<ops.indexOf("const entry = toDmLogEntry(message, ids, 'backfill', channel)"));
+  assert.match(ops,/await canCaptureOperatorInput\(full,operatorId,gameStore\)/);
+  assert.match(ops,/await gameTranscriptGate\(operatorId,message.id,gameStore\)/);
+});
+
+test('cohort privacy gate remains through feature pause; unconfigured users bypass',async()=>{
+  const actor='100000000000000001',other='100000000000000002';
+  const configured=(id:string)=>gameModeConfigured(id,actor);
+  assert.equal(configured(actor),true);assert.equal(configured(other),false);
+  assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'active',configured),'block');
+  assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'unknown',configured),'unavailable');
+  assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'inactive',configured),'pass');
+  assert.equal(await gameModeGate({userId:other,botDm:true},async()=>{throw Error('must not query')},configured),'pass');
+});
+
+test('delayed ordinary interaction replay is classified by authenticated event snowflake, not just current mode',async()=>{
+  const actor='100000000000000001',event='100000000000000123';let seen:string|undefined;
+  const lookup=async(_actor:string,eventId?:string)=>{seen=eventId;return eventId===event?'active' as const:'inactive' as const;};
+  assert.equal(await gameModeGate({userId:actor,botDm:true},lookup,()=>true,event),'block');
+  assert.equal(seen,event);
+  const gateway=readFileSync('src/muelInteractionEvents.ts','utf8'),http=readFileSync('src/discordInteractions.ts','utf8');
+  assert.match(gateway,/gameModeGate\(scope,[^\n]+undefined,interaction\.id\)/);
+  assert.match(http,/signer === 'muel' \|\| signer === 'ambiguous'/);
+  assert.match(http,/gameModeGate\(scope,[^\n]+typeof interaction\.id==='string'\?interaction\.id:'invalid'/);
+});

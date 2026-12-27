@@ -57,6 +57,7 @@ import {
 } from './archivist/policy.js';
 import { onSafeDiscordEvent } from './discordEventSafety.js';
 import { config } from './config.js';
+import { createGameModeStore, gameModeGate, gameModeCard } from './fakeAiModeGate.js';
 import { FAKE_AI_COMMAND_NAME, isFakeAiControl, handleFakeAiInteraction, isFakeAiOffInteraction } from './fakeAiGame.js';
 import { MAILBOX_COMMAND, MAILBOX_OFF_OPTION, mailboxOwner, gatewayMailboxScope, mailboxGate,
   mailboxBlockedCard, updateMailboxMode, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
@@ -98,6 +99,18 @@ export const registerMuelInteractionEvents = (client: Client): void => {
     if (isFakeAiOffInteraction(interaction)) {
       if (interaction.isChatInputCommand() || interaction.isButton()) await handleFakeAiInteraction(client, interaction);
       return;
+    }
+    const scopedGameControl =
+      (interaction.isChatInputCommand() && interaction.commandName===FAKE_AI_COMMAND_NAME)
+      || ((interaction.isButton() || interaction.isModalSubmit()) && isFakeAiControl(interaction.customId));
+    if (!scopedGameControl) {
+      const scope = gatewayMailboxScope(config.opsOperatorDiscordUserId, interaction.user.id, interaction.guildId, interaction.channel, interaction.context);
+      const gate = await gameModeGate(scope, (actor,eventId)=>createGameModeStore(getSupabaseClient())(actor,eventId),undefined,interaction.id);
+      if (gate !== 'pass') {
+        if (interaction.isAutocomplete()) await interaction.respond([]);
+        else if (interaction.isRepliable()) await respondCard(interaction,gameModeCard(gate));
+        return;
+      }
     }
     if (await handleMailboxGatewayInteraction(interaction)) return;
     if (interaction.isButton()) {

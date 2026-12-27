@@ -4,6 +4,7 @@ import { commandCard, commandCardJson, failCard, type CommandCardPayload } from 
 import { createPublicKey, verify } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from './config.js';
+import { createGameModeStore, gameModeGate, gameModeCard } from './fakeAiModeGate.js';
 import { MAILBOX_COMMAND, MAILBOX_OFF_OPTION, httpMailboxScope, mailboxGate,
   mailboxBlockedCard, updateMailboxMode, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
 import { getSupabaseClient } from './supabase.js';
@@ -101,6 +102,15 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
   const scope = httpMailboxScope(config.opsOperatorDiscordUserId, interaction.user?.id,
     interaction.guild_id, interaction.context, signer === 'muel', signer === 'ambiguous', interaction.channel);
   const commandName = interaction.data?.name;
+  // The game itself is gateway-only. Never let an active scoped Muel player
+  // reach HTTP commands or jobs; signed Gomdori and guild paths remain unchanged.
+  if (signer === 'muel' || signer === 'ambiguous') {
+    const gate=await gameModeGate(scope,(actor,eventId)=>createGameModeStore(getSupabaseClient())(actor,eventId),undefined,typeof interaction.id==='string'?interaction.id:'invalid');
+    if(gate!=='pass'){
+      json(response,200,interaction.type===4?{type:8,data:{choices:[]}}:{type:4,data:httpCard(gameModeCard(gate))});
+      return;
+    }
+  }
   if (interaction.type === INTERACTION_APPLICATION_COMMAND && commandName === MAILBOX_COMMAND) {
     const off = Array.isArray(interaction.data?.options) && interaction.data.options.some(
       (option: any) => option?.name === MAILBOX_OFF_OPTION && option?.value === true);
