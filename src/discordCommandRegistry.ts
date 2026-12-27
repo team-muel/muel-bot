@@ -1,3 +1,4 @@
+import { wikiManifest } from './wikiHandler.js';
 import {
   Client,
   REST,
@@ -136,6 +137,7 @@ export const buildMuelGlobalCommands = (): ApplicationCommandPayload[] => [
   helpCommand.toJSON(),
   buildFakeAiSlashCommand(),
   buildMailboxCommand(),
+  ...(config.enableHttpInteractions ? [] : [wikiManifest()]),
   withEveryDiscordContext(new SlashCommandBuilder().setName('개인정보').setDescription('개인정보 처리와 제한 모드 안내').toJSON()),
   withEveryDiscordContext(subscribeCommand.toJSON()),
   pingCommand.toJSON(),
@@ -333,6 +335,35 @@ export const registerMuelMailboxCommand = async (
   } catch {
     // Do not log raw API payloads/headers or credentials.
     registrationStatus.lastError = 'mailbox command registration failed or unverified';
+    throw new Error(registrationStatus.lastError);
+  }
+};
+
+/** Isolated Muel gateway-only upsert; no bulk PUT/cleanup or Gomdori changes. */
+export const wikiRegistrationRequested = (value: string | undefined): boolean => value?.trim() === 'true';
+export const registerMuelWikiCommand = async (
+  applicationId: string,
+  rest: Pick<REST, 'post'> = new REST({ version: '10' }).setToken(config.discordBotToken),
+): Promise<void> => {
+  try {
+    const manifest = wikiManifest();
+    const result = await rest.post(Routes.applicationCommands(applicationId), {body:manifest});
+    const row = result as {name?:unknown;type?:unknown;contexts?:unknown;integration_types?:unknown;
+      options?:Array<{name?:unknown;type?:unknown;required?:unknown;max_length?:unknown;choices?:Array<{value?:unknown}>}>}|null;
+    const c=row?.contexts, i=row?.integration_types, opts=row?.options;
+    if(row?.name!==manifest.name||row.type!==1||!Array.isArray(c)||c.length!==3||![0,1,2].every(x=>c.includes(x))
+      ||!Array.isArray(i)||i.length!==2||![0,1].every(x=>i.includes(x))||!Array.isArray(opts)||opts.length!==2
+      ||opts[0].name!=='문서'||opts[0].type!==3||opts[0].required===true||opts[0].max_length!==80
+      ||opts[1].name!=='출처'||opts[1].type!==3||opts[1].required===true
+      ||opts[1].choices?.length!==2||!['namu','wikipedia'].every(x=>opts[1].choices?.some(y=>y.value===x))) {
+      throw new Error('wiki registration response mismatch');
+    }
+    registrationStatus.lastRegisteredAt=new Date().toISOString();
+    registrationStatus.registered=[...new Set([...registrationStatus.registered,manifest.name])];
+    registrationStatus.lastError=null;
+    console.info('[discord] wiki command registered', {name:manifest.name,contexts:[0,1,2],integrationTypes:[0,1]});
+  }catch{
+    registrationStatus.lastError='wiki command registration failed or unverified';
     throw new Error(registrationStatus.lastError);
   }
 };

@@ -1,5 +1,4 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { enqueueJob } from './muelJobs.js';
 import { processGeminiBatchJob, type BatchState, type BatchStore, type BatchType } from './geminiBatch.js';
 
 // Service-role-only ledger; no provider prompt, output text, DM or user identity.
@@ -9,27 +8,29 @@ export const createGeminiBatchStore = (supabase: SupabaseClient): BatchStore => 
     const { data, error } = await table().select('id,revision,state').eq('id', id).maybeSingle();
     if (error) throw new Error('Gemini batch ledger read failed');
     if (!data) return null;
-    return { ...data.state, id: data.id, revision: data.revision } as BatchState;
+    // Keep original persisted JSON intact for runtime schema validation; check
+    // scalar columns match rather than masking a mismatched/corrupt state.
+    if (data.state?.id !== data.id || data.state?.revision !== data.revision) throw new Error('Gemini batch ledger identity mismatch');
+    return data.state as BatchState;
   };
   return {
     read,
     reserve: async (row) => {
-      const { error } = await table().insert({ id: row.id, revision: row.revision, state: row });
-      if (error && error.code !== '23505') throw new Error('Gemini batch reservation failed');
-      const saved = await read(row.id);
-      if (!saved) throw new Error('Gemini batch reservation missing');
-      return saved;
+      const { data, error } = await supabase.rpc('muel_batch_reserve', { p_id: row.id, p_state: row });
+      if (error || !data) throw new Error('Gemini batch reservation failed');
+      return data as BatchState;
     },
     cas: async (previous, next) => {
       if (previous.id !== next.id || next.revision !== previous.revision + 1) throw new Error('Invalid batch revision');
-      const { data, error } = await table().update({ revision: next.revision, state: next })
-        .eq('id', previous.id).eq('revision', previous.revision).select('id').maybeSingle();
-      if (error) throw new Error('Gemini batch ledger compare-and-set failed');
-      return Boolean(data);
+      const { data, error } = await supabase.rpc('muel_batch_transition', { p_id: previous.id, p_revision: previous.revision, p_state: next });
+      if (error || typeof data !== 'boolean') throw new Error('Gemini batch ledger compare-and-set failed');
+      return data;
     },
-    enqueue: async (type, id, revision, dedupeKey, runAfter) => {
-      const queued = await enqueueJob(supabase, type, { batchId: id, revision }, dedupeKey, runAfter);
-      if (!queued) throw new Error('Gemini batch follow-up queue failed');
+    enqueue: async (_type, id, revision, _dedupeKey, _runAfter) => {
+      // RPC derives queue values from locked current state. Replays are safe;
+      // existing dead/done is NOT revived. Manual recovery is required.
+      const { data, error } = await supabase.rpc('muel_batch_schedule', { p_id: id, p_revision: revision });
+      if (error || !['pending','running','failed','stale','terminal'].includes(data)) throw new Error('Gemini batch follow-up requires recovery');
     },
   };
 };

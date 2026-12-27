@@ -51,10 +51,24 @@ const MAX_AGE_MS = 24 * 60 * 60_000;
 const delay = (tries: number) => Math.min(60 * 60_000, 60_000 * 2 ** Math.min(tries, 6));
 type Deps = { enabled: boolean; provider?: BatchProvider; store: BatchStore; authorize(row: BatchState): Promise<boolean>; now?: () => number };
 const terminal = (phase: Phase) => ['applied', 'failed', 'quarantined', 'cancel_requested'].includes(phase);
+const reasons = ['scope_denied','reservation_expired','submit_unresolved','ambiguous_match','invalid_provider_name','poll_budget_exhausted','cancel_unresolved','provider_failed','provider_canceled','invalid_outcomes','unexpected_result_key'];
+const validOutcome = (x: unknown): x is Outcome => {
+  if (!x || typeof x !== 'object') return false;
+  const v = x as Outcome;
+  if (!isFixture(v.key)) return false;
+  const keys = Object.keys(v).sort().join(',');
+  return v.status === 'success' ? keys === 'key,passed,status' && typeof v.passed === 'boolean'
+    : v.status === 'failed' && keys === 'key,reason,status' && ['provider_error','missing_result','invalid_result'].includes(v.reason ?? '');
+};
 const validRow = (row: BatchState | null, id: string): row is BatchState => Boolean(row && row.id === id && row.model === BATCH_MODEL && validFixtures(row.fixtures)
+  && Object.keys(row).every(k => ['id','revision','phase','model','fixtures','deadline','tries','providerName','outcomes','reason'].includes(k))
   && Number.isSafeInteger(row.revision) && row.revision >= 0 && Number.isSafeInteger(row.tries) && row.tries >= 0
   && Number.isSafeInteger(row.deadline) && row.deadline > 0
-  && ['reserved','submitting','submitted','ready','applied','failed','quarantined','canceling','cancel_requested'].includes(row.phase));
+  && ['reserved','submitting','submitted','ready','applied','failed','quarantined','canceling','cancel_requested'].includes(row.phase)
+  && (row.providerName === undefined || providerName(row.providerName))
+  && (row.reason === undefined || reasons.includes(row.reason))
+  && (row.outcomes === undefined || Array.isArray(row.outcomes) && row.outcomes.every(validOutcome)
+    && (row.outcomes.length === 0 || row.outcomes.length === row.fixtures.length && row.outcomes.every((x,i) => x.key === row.fixtures[i]))));
 
 // Only code-owned synthetic fixtures are accepted, never caller-supplied prompts.
 // Even an asserted 'public' source is rejected until an independent provenance adapter exists.
@@ -145,6 +159,9 @@ export async function processGeminiBatchJob(deps: Deps, type: BatchType, payload
       const result = await call(signal => provider.poll(row!.providerName!, signal));
       if (result.phase === 'success') {
         if (!await allowed()) { await advance({ phase: 'quarantined', reason: 'scope_denied' }); return; }
+        if (result.items?.some(x => !row!.fixtures.some(key => key === x.key))) {
+          await advance({ phase: 'quarantined', reason: 'unexpected_result_key', outcomes: [] }); return;
+        }
         await advance({ phase: 'ready', outcomes: outcomes(row, result.items ?? []) });
       } else if (result.phase === 'failed' || result.phase === 'canceled') await advance({ phase: 'failed', reason: `provider_${result.phase}`, outcomes: row.fixtures.map(key => ({key, status:'failed', reason:'provider_error'})) });
       else await advance({ tries: row.tries + 1 });

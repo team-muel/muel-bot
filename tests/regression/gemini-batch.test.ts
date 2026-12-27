@@ -118,14 +118,31 @@ test('terminal failed provider job reports per-item failure, never applies', asy
   await f.run('gemini_batch_apply');assert.equal(f.current().phase,'failed');
   assert.deepEqual(f.current().outcomes,[{key:'arithmetic',status:'failed',reason:'provider_error'},{key:'alphabet',status:'failed',reason:'provider_error'}]);
 });
-test('production ledger compare-and-set matches both id and previous revision', async () => {
+test('production ledger CAS delegates atomic transition with expected revision', async () => {
   const { createGeminiBatchStore }=await import('../../src/geminiBatchStore.js');
-  let update:unknown;const filters:unknown[]=[];
-  const q={update:(v:unknown)=>{update=v;return q;},eq:(k:string,v:unknown)=>{filters.push([k,v]);return q;},select:()=>q,maybeSingle:async()=>({data:null,error:null})};
-  const db={from:(table:string)=>{assert.equal(table,'muel_gemini_batch_runs');return q;}} as never;
+  const calls:unknown[]=[];
+  const db={rpc:async (name:string,args:unknown)=>{calls.push([name,args]);return {data:false,error:null};}} as never;
   const prev:BatchState={id:ID,revision:5,phase:'reserved',model:BATCH_MODEL,fixtures:['arithmetic'],deadline:1_800_000_000_000,tries:0};
   const next:BatchState={...prev,revision:6,phase:'submitting'};
   assert.equal(await createGeminiBatchStore(db).cas(prev,next),false);
-  assert.deepEqual(filters,[['id',ID],['revision',5]]);
-  assert.deepEqual(update,{revision:6,state:next});
+  assert.deepEqual(calls,[['muel_batch_transition',{p_id:ID,p_revision:5,p_state:next}]]);
+});
+test('unexpected extra provider key quarantines instead of applying known subset', async () => {
+  const f=makeFixture();f.provider.poll=async()=>({phase:'success',items:[{key:'arithmetic',text:'4'},{key:'unexpected',text:'untrusted'}]});
+  await reserveSyntheticBatch(f.deps,ID,['arithmetic','alphabet']);await f.run('gemini_batch_submit');await f.run('gemini_batch_poll');
+  assert.equal(f.current().phase,'quarantined');assert.equal(f.current().reason,'unexpected_result_key');
+  assert.deepEqual(f.current().outcomes,[]);
+});
+test('corrupt stored state extra fields fail closed before provider use', async () => {
+  const f=makeFixture();await reserveSyntheticBatch(f.deps,ID,['arithmetic','alphabet']);
+  const read=f.store.read;f.store.read=async id=>({...await read(id),raw:'private'}) as BatchState;
+  await assert.rejects(f.run('gemini_batch_submit'),/Invalid stored synthetic batch scope/);
+  assert.equal(f.counts().posts,0);
+});
+test('dead followup is explicit recovery blocker, never revived', async () => {
+  const { createGeminiBatchStore }=await import('../../src/geminiBatchStore.js');
+  const calls:unknown[]=[];
+  const db={rpc:async (name:string,args:unknown)=>{calls.push([name,args]);return {data:'dead',error:null};}} as never;
+  await assert.rejects(createGeminiBatchStore(db).enqueue('gemini_batch_poll',ID,1,ID+':1',new Date(0).toISOString()),/requires recovery/);
+  assert.deepEqual(calls,[['muel_batch_schedule',{p_id:ID,p_revision:1}]]);
 });
