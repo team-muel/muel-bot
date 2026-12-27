@@ -1,6 +1,6 @@
 -- Synthetic identities only; run against isolated PostgreSQL, never production.
 -- Fixture helper reads the current epoch solely as local postgres test setup.
-create function pg_temp.act(a text,c text,i text,r uuid default null,p text default null,s text default null) returns jsonb language sql as $$ select public.fake_ai_action(a,c,i,r,p,s,coalesce((select mode_revision::text from public.fake_ai_accounts where user_id=a),'0')); $$;
+create function pg_temp.act(a text,c text,i text,r uuid default null,p text default null,s text default null,notify boolean default false) returns jsonb language sql as $$ select public.fake_ai_action(a,c,i,r,p,s,coalesce((select mode_revision::text from public.fake_ai_accounts where user_id=a),'0'),notify); $$;
 do $$
 declare a text:='100000000000000001'; b text:='100000000000000002'; c text:='100000000000000003';
   q uuid:='00000000-0000-4000-8000-000000000001'; q2 uuid:='00000000-0000-4000-8000-000000000002';
@@ -8,18 +8,18 @@ declare a text:='100000000000000001'; b text:='100000000000000002'; c text:='100
   q5 uuid:='00000000-0000-4000-8000-000000000005'; q6 uuid:='00000000-0000-4000-8000-000000000006';
   cipher text:=repeat('encrypted-synthetic-',3); r jsonb; before_count int;
 begin
-  assert not has_function_privilege('anon','public.fake_ai_action(text,text,text,uuid,text,text,text)','EXECUTE');
-  assert not has_function_privilege('authenticated','public.fake_ai_action(text,text,text,uuid,text,text,text)','EXECUTE');
+  assert not has_function_privilege('anon','public.fake_ai_action(text,text,text,uuid,text,text,text,boolean)','EXECUTE');
+  assert not has_function_privilege('authenticated','public.fake_ai_action(text,text,text,uuid,text,text,text,boolean)','EXECUTE');
   assert not has_table_privilege('anon','public.fake_ai_rounds','SELECT');
   assert not has_table_privilege('authenticated','public.fake_ai_rounds','SELECT');
   assert not has_table_privilege('service_role','public.fake_ai_rounds','SELECT');
   assert not has_sequence_privilege('anon','public.fake_ai_reports_id_seq','USAGE,SELECT,UPDATE');
   assert not has_sequence_privilege('authenticated','public.fake_ai_reports_id_seq','USAGE,SELECT,UPDATE');
   assert not has_sequence_privilege('service_role','public.fake_ai_reports_id_seq','USAGE,SELECT,UPDATE');
-  assert has_function_privilege('service_role','public.fake_ai_action(text,text,text,uuid,text,text,text)','EXECUTE');
+  assert has_function_privilege('service_role','public.fake_ai_action(text,text,text,uuid,text,text,text,boolean)','EXECUTE');
   assert not has_function_privilege('anon','public.fake_ai_cleanup()','EXECUTE');
   assert not has_function_privilege('authenticated','public.fake_ai_cleanup()','EXECUTE');
-  assert not exists(select 1 from pg_proc p,aclexplode(p.proacl) a where p.oid in('public.fake_ai_action(text,text,text,uuid,text,text,text)'::regprocedure,'public.fake_ai_cleanup()'::regprocedure) and a.grantee=0);
+  assert not exists(select 1 from pg_proc p,aclexplode(p.proacl) a where p.oid in('public.fake_ai_action(text,text,text,uuid,text,text,text,boolean)'::regprocedure,'public.fake_ai_cleanup()'::regprocedure) and a.grantee=0);
   assert not exists(select 1 from pg_class c,aclexplode(c.relacl) a where c.relname in ('fake_ai_accounts','fake_ai_rounds','fake_ai_receipts','fake_ai_reports') and a.grantee=0);
   assert pg_temp.act(a,'ask','before',q,null,cipher)->>'code'='consent_required';
   perform pg_temp.act(a,'on','100000000000000100');
@@ -91,9 +91,12 @@ begin
   assert pg_temp.act(c,'claim','c13',q5,b)->>'code'='claimed';
   assert pg_temp.act(c,'question','read-q5',q5,b)->>'cipher'=cipher;
   assert pg_temp.act(c,'confirm_question','q5-before-report',q5)->>'code'='content_allowed';
-  r:=pg_temp.act(c,'report','c14',q5); assert r->>'code'='report' and r->>'receipt' is not null;
-  assert pg_temp.act(c,'report','c14',q5)->>'code'='report';
+  r:=pg_temp.act(c,'report','c14',q5,null,null,true); assert r->>'code'='report' and r->>'receipt' is not null and r->>'report_queued'='true';
+  assert (select count(*) from public.ops_outbox where dedupe_key='fake_ai_report:'||(r->>'receipt') and title='가짜 AI 신고 접수' and body='신고 접수 번호: '||(r->>'receipt') and format='embed' and link is null and render_parts is null)=1;
+  assert pg_temp.act(c,'report','c14',q5,null,null,true)->>'code'='report';
   assert (select count(*) from public.fake_ai_reports where round_id=q5 and reporter_id=c)=1;
+  assert (select count(*) from public.ops_outbox where kind='fake_ai_report')=1;
+  assert not exists(select 1 from public.ops_outbox where kind='fake_ai_report' and (body like '%'||b||'%' or body like '%'||c||'%' or body like '%encrypted-synthetic%'));
   assert (select state='reported' and question_cipher is null and answer_cipher is null from public.fake_ai_rounds where id=q5);
   assert pg_temp.act(c,'confirm_question','q5-after-report',q5)->>'code'='unavailable';
   assert (select credits from public.fake_ai_accounts where user_id=b)=2;
@@ -105,6 +108,8 @@ begin
   perform public.fake_ai_cleanup();
   assert pg_temp.act(a,'confirm_result','q1-after-expiry',q)->>'code'='unavailable';
   assert pg_temp.act(a,'result','a4')->>'code'='result_expired';
+  assert pg_temp.act(a,'report','report-no-owner',q,null,null,false)->>'code'='report';
+  assert (select count(*) from public.ops_outbox where kind='fake_ai_report')=1;
   assert (select count(*) from public.fake_ai_rounds where question_cipher is not null or answer_cipher is not null)=0;
   raise notice 'PASS fake AI: consent, two actors, expiry, replay, refund, scope, retention';
 end $$;

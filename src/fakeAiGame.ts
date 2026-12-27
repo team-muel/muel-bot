@@ -27,10 +27,10 @@ export const buildFakeAiSlashCommand = (): RESTPostAPIApplicationCommandsJSONBod
 });
 
 type GameInteraction = ChatInputCommandInteraction | ButtonInteraction | ModalSubmitInteraction;
-type GameResult = { code: string; opted_in?: boolean; credits?: number; shift?: boolean; round?: string; partner?: string; cipher?: string; epoch?:string; cancel_round?:string|null; report_round?:string|null; answer_round?:string|null; receipt?:string };
+type GameResult = { code: string; opted_in?: boolean; credits?: number; shift?: boolean; round?: string; partner?: string; cipher?: string; epoch?:string; cancel_round?:string|null; report_round?:string|null; answer_round?:string|null; receipt?:string; report_queued?:boolean };
 type ActionInput = { round?: string; partner?: string; cipher?: string; epoch?:string };
 const NOTICE = '실제 사람이 질문과 답을 읽는 익명 놀이야. 다른 사람에게 보일 수 있으니 이름, 주소, 연락처, 비밀, 링크, 멘션은 보내지 마. 텍스트만, 가상 크레딧은 돈이 아니고 현금화·구매가 불가능해. 다른 사람에게 직접 DM을 보내지 않고 이 메뉴에서 질문/답변을 확인해. 게임은 언제든 끌 수 있어.';
-const SAFETY = '개인정보가 포함된 질문에는 답하지 말고 신고해 줘. 모든 개인정보를 필터링할 수는 없어. 완료 답변은 응답자가 끄더라도 질문자에게 15분 열람 가능하고, 신고 메타데이터는 최대 7일 보관돼. 이미 전달된 내용이나 명시적으로 Groq에 보낸 요청은 되돌릴 수 없지만 끄기로 이후 행동은 중지할 수 있어. 만료 후 명시적 Groq는 추가 가상 크레딧 차감이 없고, 새 인간 질문은 정상 예약돼. 결과를 재전송·공개하지 마.';
+const SAFETY = '개인정보가 포함된 질문에는 답하지 말고 신고해 줘. 모든 개인정보를 필터링할 수는 없어. 완료 답변은 응답자가 끄더라도 질문자에게 15분 열람 가능하고, 신고 메타데이터는 최대 7일 보관돼. 신고하면 등록된 운영자에게 접수 번호만 비공개 알림으로 남을 수 있고, 사람 식별자와 본문은 전달하지 않아. 이미 전달된 내용이나 명시적으로 Groq에 보낸 요청은 되돌릴 수 없지만 끄기로 이후 행동은 중지할 수 있어. 만료 후 명시적 Groq는 추가 가상 크레딧 차감이 없고, 새 인간 질문은 정상 예약돼. 결과를 재전송·공개하지 마.';
 const desc: Record<string,string> = {
   queued:'질문을 접수했어. 매칭은 최대 240초, 매칭 뒤 답변은 최대 240초야. 결과 버튼으로 확인해. 기한 만료 시 예약된 1 크레딧이 돌아와.',
   on:'게임 참여에 동의했어. 처음에는 가상 크레딧 1개가 제공돼.',
@@ -54,7 +54,7 @@ const desc: Record<string,string> = {
   unavailable:'지금 이 거래를 처리할 수 없어. 자격·시간을 다시 확인하거나 취소해.',
   invalid:'잘못된 요청이야.',
   state_unchanged:'더 최신 모드 전환이 있어 이 요청으로 상태를 바꾸지 않았어. 상태 버튼에서 다시 확인해 줘.',
-  fallback_used:'이 거래의 명시적 Groq AI 시도는 이미 처리됐어. 추가 비용·크레딧 차감 없이 새 인간 질문을 제출할 수 있어.',
+  fallback_used:'이 거래의 명시적 Groq AI 시도는 이미 처리됐어. 폴백 자체에 추가 가상 크레딧은 없지만, 새 인간 질문은 정상적으로 1 크레딧을 예약해.',
 };
 
 function controls(actor:string,active:boolean,allow:boolean,state?:GameResult,fallback=false) {
@@ -100,7 +100,7 @@ async function card(interaction:GameInteraction,text:string,_active=false,allow=
 }
 async function rpc(actor:string, action:string, request:string, input:ActionInput = {}):Promise<GameResult> {
   const {data,error} = await getSupabaseClient().rpc('fake_ai_action',{
-    p_actor:actor,p_action:action,p_request:request,p_round:input.round ?? null,p_partner:input.partner ?? null,p_cipher:input.cipher ?? null,p_epoch:input.epoch ?? null,
+    p_actor:actor,p_action:action,p_request:request,p_round:input.round ?? null,p_partner:input.partner ?? null,p_cipher:input.cipher ?? null,p_epoch:input.epoch ?? null,p_notify_report:action==='report'&&/^[1-9][0-9]{16,19}$/.test(config.opsOperatorDiscordUserId??''),
   });
   if(error || !data || typeof data !== 'object' || typeof (data as GameResult).code !== 'string') throw new Error('Game operation failed');
   return data as GameResult;
@@ -236,10 +236,10 @@ export async function handleFakeAiInteraction(client:Client, interaction:GameInt
       result=await rpc(actor,action,interaction.id,{epoch,round:control.round});
     } else {await card(interaction,'유효하지 않은 게임 메뉴야.',true);return;}
     const expired=result.code==='match_timeout'||result.code==='answer_timeout';
-    await card(interaction,(desc[result.code]??'요청을 처리하지 못했어. 상태를 확인해 줘.')+(result.receipt?'\n신고 접수 번호: '+result.receipt:'')+(expired&&!groqEnabled()?' 현재 Groq AI 옵션은 비활성 상태야.':''),true,enabled(),expired,epoch,result.round?{round:result.round,kind:expired?'timeout':result.code==='answered'?'answered':'queued'}:undefined);
+    await card(interaction,(desc[result.code]??'요청을 처리하지 못했어. 상태를 확인해 줘.')+(result.receipt?'\n신고 접수 번호: '+result.receipt+(result.report_queued?'\n운영자 알림 등록(실제 전송 미확인)':''):'')+(expired&&!groqEnabled()?' 현재 Groq AI 옵션은 비활성 상태야.':''),true,enabled(),expired,epoch,result.round?{round:result.round,kind:expired?'timeout':result.code==='answered'?'answered':'queued'}:undefined);
   } catch {
     // Deliberately do not log exception, option values, IDs, ciphertext or partner.
-    try { await card(interaction,'게임 요청 확인에 실패했어. 크레딧/동의 상태는 다시 확인해 줘. 실제 AI에는 전송하지 않았어.',false,false); } catch { /* no raw logging */ }
+    try { await card(interaction,'게임 요청의 최종 처리 상태를 확인하지 못했어. 크레딧/동의 상태를 다시 확인해 줘. 자동 재시도하거나 다른 AI 제공자로 전환하지 않아.',false,false); } catch { /* no raw logging */ }
   }
 }
 let maintenanceStarted=false;

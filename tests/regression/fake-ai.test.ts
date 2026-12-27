@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { buildOpsPayloads } from '../../src/opsOutboxRendering.js';
 import { encryptFakeAi,decryptFakeAi,validateFakeAiText,isFakeAiCard,requestFakeAiGroq,bindFakeAiControl,readFakeAiControl,probeFakeAiCleanup,fakeAiCohort,explicitGameBotDm,bindDisplayedGameRound,guardedFakeAiText } from '../../src/fakeAiSecurity.js';
 const key=Buffer.alloc(32,1), id='00000000-0000-4000-8000-000000000001';
 test('text-only: reject obvious personal identifiers, mentions and URLs',()=>{
@@ -99,4 +100,14 @@ test('Q1 body read must be suppressed after final authorization fails',()=>{
   const adapter=readFileSync('src/fakeAiGame.ts','utf8');
   assert.match(adapter,/shown\.kind==='question'\?'confirm_question':'confirm_result'/);
   assert.ok(adapter.indexOf('text=guardedFakeAiText(text,allowed)')<adapter.indexOf('await respondCard(interaction,commandCard(FAKE_AI_CARD_PREFIX'));
+});
+
+test('opaque report receipt uses existing owner embed renderer without identity, links, or mentions',()=>{
+  const parts=buildOpsPayloads({kind:'fake_ai_report',title:'가짜 AI 신고 접수',body:'신고 접수 번호: 123',format:'embed',link:null},'unused');
+  assert.equal(parts.length,1);
+  assert.equal(parts[0]?.embeds?.length,1);
+  assert.deepEqual(parts[0]?.allowedMentions,{parse:[],repliedUser:false});
+  const raw=JSON.stringify(parts);
+  assert.match(raw,/가짜 AI 신고 접수/);assert.match(raw,/신고 접수 번호: 123/);
+  assert.doesNotMatch(raw,/https?:|<@|10000000000000000/);
 });

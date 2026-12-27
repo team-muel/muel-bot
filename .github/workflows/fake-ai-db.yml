@@ -32,6 +32,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Synthetic role setup
         run: psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create role service_role; alter default privileges grant execute on functions to anon,authenticated,service_role; alter default privileges grant select,insert,update,delete on tables to anon,authenticated,service_role; alter default privileges grant usage,select,update on sequences to anon,authenticated,service_role;"
+      - name: Apply prerequisite operator outbox schema into isolated DB
+        run: |
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261212090000_ops_outbox.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261212181800_ops_outbox_render_parts.sql
       - name: Apply isolated game schema only
         run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227003700_fake_ai_human_game.sql
       - name: Exercise synthetic lifecycle, replay and timeouts

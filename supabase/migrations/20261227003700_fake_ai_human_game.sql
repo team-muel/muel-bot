@@ -68,12 +68,12 @@ grant execute on function public.fake_ai_cleanup() to service_role;
 
 create function public.fake_ai_action(
   p_actor text, p_action text, p_request text,
-  p_round uuid default null, p_partner text default null, p_cipher text default null, p_epoch text default null
+  p_round uuid default null, p_partner text default null, p_cipher text default null, p_epoch text default null, p_notify_report boolean default false
 ) returns jsonb
 language plpgsql security definer set search_path='' as $$
 declare
   t timestamptz; a public.fake_ai_accounts%rowtype; r public.fake_ai_rounds%rowtype;
-  prev public.fake_ai_receipts%rowtype; res jsonb; mutation boolean; report_id bigint; cancel_round uuid; report_round uuid; answer_round uuid; request_revision numeric;
+  prev public.fake_ai_receipts%rowtype; res jsonb; mutation boolean; report_id bigint; cancel_round uuid; report_round uuid; answer_round uuid; request_revision numeric; report_queued boolean := false;
 begin
   if p_actor is null or p_actor !~ '^[0-9]{17,20}$' or p_request is null or length(p_request)<1 or length(p_request)>100 then
     return jsonb_build_object('code','invalid');
@@ -215,6 +215,14 @@ begin
       if p_action='report' then
         insert into public.fake_ai_reports(round_id,reporter_id) values(r.id,p_actor) on conflict do nothing returning id into report_id;
         if report_id is null then select id into report_id from public.fake_ai_reports where round_id=r.id and reporter_id=p_actor; end if;
+        -- Fixed, owner-only existing outbox envelope. No game payload, identity,
+        -- arbitrary target or link. Atomic with the explicit report, deduped.
+        if p_notify_report and pg_catalog.to_regclass('public.ops_outbox') is not null then
+          insert into public.ops_outbox(kind,title,body,format,dedupe_key)
+          values('fake_ai_report','가짜 AI 신고 접수','신고 접수 번호: '||report_id::text,'embed','fake_ai_report:'||report_id::text)
+          on conflict(dedupe_key) do nothing;
+          report_queued:=true;
+        end if;
       end if;
       if r.state in ('waiting','claimed') then
         update public.fake_ai_rounds set state=case when p_action='report' then 'reported' else 'cancelled' end,
@@ -223,7 +231,7 @@ begin
       elsif p_action='report' then
         update public.fake_ai_rounds set answer_cipher=null where id=r.id;
       end if;
-      res := jsonb_build_object('code',p_action,'receipt',report_id::text);
+      res := jsonb_build_object('code',p_action,'receipt',report_id::text,'report_queued',report_queued);
     end if;
   else res := jsonb_build_object('code','invalid');
   end if;
@@ -231,6 +239,6 @@ begin
   return res;
 end;
 $$;
-revoke all on function public.fake_ai_action(text,text,text,uuid,text,text,text) from public, anon, authenticated, service_role;
-grant execute on function public.fake_ai_action(text,text,text,uuid,text,text,text) to service_role;
+revoke all on function public.fake_ai_action(text,text,text,uuid,text,text,text,boolean) from public, anon, authenticated, service_role;
+grant execute on function public.fake_ai_action(text,text,text,uuid,text,text,text,boolean) to service_role;
 commit;
