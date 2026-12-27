@@ -79,6 +79,54 @@ Do not use a real recipient ID in SQL or source code. The bot must retain
 the operator's already configured environment allowlist. Send only when the
 operator requests it or has explicitly authorized an automated notification.
 
+## Personal mailbox mode
+
+The configured operator can use `/편지함` in the one-to-one Muel bot DM to
+enable mailbox-only mode, or `/편지함 끄기:true` to disable it. The command is
+registered for BOT_DM only; a separate server-side gate requires the configured
+operator and prevents other handled commands/components and conversational AI
+in that DM while enabled. It never changes command access for other users or
+guilds. Discord's native command picker and auto-launched Activity entry points
+are controlled by Discord, not this mode; global command visibility cannot be
+toggled for just one user's DM. See [application command contexts/permissions](https://docs.discord.com/developers/interactions/application-commands#contexts).
+
+Apply the additive `20261227004142_ops_mailbox_mode.sql` migration before
+deploy. It stores only the operator ID, enabled boolean and numeric-ordered
+Discord interaction snowflake revision, with RLS enabled and service-role-only
+SELECT/INSERT/UPDATE. The service-role-only invoker RPC conditionally upserts
+only a strictly newer revision; a delayed or replayed earlier enable cannot
+overwrite a newer confirmed off. HTTP signatures expire after 5 minutes.
+State persists across restarts. Read
+failure blocks only that operator's other DM commands; the off command remains
+available to retry. Normal outbox delivery and separate operator DM logging
+continue unchanged whether the mode is on or off; no privacy hold release.
+Rollback: deploy the previous app first and retain the additive table/RPC and
+state (do not drop them or revert the migration during a rolling deployment).
+
+The slash confirmation is a local Muel card (MUEL / PRIVATE DELIVERY), not a
+test sent by ChatGPT. For an actual external connection test use the existing
+trusted Supabase outbox route. The two dedicated kinds are
+`private_delivery_chatgpt` and `private_delivery_irene`; both require
+`format='embed'` and no custom render_parts, so arbitrary payload text cannot
+override the connection-test attribution. The fixed card reads the declared
+label from that kind and explicitly marks it as a producer declaration, not
+authenticated individual agent identity. The existing DB role and service
+credentials authorize queue writes but do not prove an individual agent.
+
+Example for an **authorized** operator-requested connection test (do not run
+automatically on deployment or from the slash handler):
+
+```sql
+insert into public.ops_outbox (kind, title, body, format, dedupe_key)
+values ('private_delivery_chatgpt', 'Muel · 개인 채널 연결 확인', '', 'embed',
+        'private-delivery-chatgpt-unique-request-id')
+on conflict (dedupe_key) do nothing;
+```
+
+Irene can use the same queue with kind `private_delivery_irene` and its own
+dedupe key. Ordinary reports still use the existing embed/card render_parts
+format. No new public API or recipient field is introduced.
+
 ## Delivery states
 
 | delivered_at | claimed_at | last_error | Meaning |

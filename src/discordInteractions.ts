@@ -4,6 +4,8 @@ import { commandCard, commandCardJson, failCard, type CommandCardPayload } from 
 import { createPublicKey, verify } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from './config.js';
+import { MAILBOX_COMMAND, MAILBOX_OFF_OPTION, httpMailboxScope, mailboxGate,
+  mailboxBlockedCard, updateMailboxMode, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
 import { getSupabaseClient } from './supabase.js';
 import { enqueueJob } from './muelJobs.js';
 import {
@@ -37,21 +39,22 @@ const json = (response: ServerResponse, status: number, payload: Record<string, 
 const toEd25519SpkiDer = (hexKey: string): Buffer =>
   Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(hexKey, 'hex')]);
 
-const verifyDiscordSignature = (body: Buffer, signature: string, timestamp: string): boolean => {
-  const publicKeys = [config.discordApplicationPublicKey, config.gomdoriApplicationPublicKey].filter(Boolean) as string[];
-  if (publicKeys.length === 0) return false;
-
+const verifyDiscordSignature = (body: Buffer, signature: string, timestamp: string): 'muel' | 'gomdori' | 'ambiguous' | null => {
+  const seconds = Number(timestamp);
+  if (!/^[0-9]{1,12}$/.test(timestamp) || !Number.isSafeInteger(seconds)
+    || Math.abs(Date.now() / 1000 - seconds) > 300 || !/^[0-9a-f]{128}$/i.test(signature)) return null;
   const message = Buffer.concat([Buffer.from(timestamp, 'utf8'), body]);
   const signatureBytes = Buffer.from(signature, 'hex');
-
-  return publicKeys.some((publicKeyHex) => {
+  const verified = (publicKeyHex: string | null | undefined): boolean => {
+    if (!publicKeyHex || !/^[0-9a-f]{64}$/i.test(publicKeyHex)) return false;
     try {
       const keyObject = createPublicKey({ key: toEd25519SpkiDer(publicKeyHex), format: 'der', type: 'spki' });
       return verify(null, message, keyObject, signatureBytes);
-    } catch {
-      return false;
-    }
-  });
+    } catch { return false; }
+  };
+  const muel = verified(config.discordApplicationPublicKey);
+  const gomdori = verified(config.gomdoriApplicationPublicKey);
+  return muel && gomdori ? 'ambiguous' : muel ? 'muel' : gomdori ? 'gomdori' : null;
 };
 
 const getStringOption = (interaction: any, optionName: string): string | null => {
@@ -62,7 +65,8 @@ const getStringOption = (interaction: any, optionName: string): string | null =>
 
 const httpCard = (card: CommandCardPayload) => ({ ...commandCardJson(card), flags: EPHEMERAL_FLAG });
 
-export const handleDiscordInteractions = async (request: IncomingMessage, response: ServerResponse) => {
+export const handleDiscordInteractions = async (request: IncomingMessage, response: ServerResponse,
+  store: StoreFactory = () => createSupabaseMailboxStore(getSupabaseClient())) => {
   if (!config.enableHttpInteractions) {
     json(response, 404, { error: 'http_interactions_disabled' });
     return;
@@ -76,7 +80,8 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
   }
 
   const rawBody = await readRawBody(request);
-  if (!verifyDiscordSignature(rawBody, signature, timestamp)) {
+  const signer = verifyDiscordSignature(rawBody, signature, timestamp);
+  if (!signer) {
     json(response, 401, { error: 'invalid_signature' });
     return;
   }
@@ -93,6 +98,27 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
     return;
   }
 
+  const scope = httpMailboxScope(config.opsOperatorDiscordUserId, interaction.user?.id,
+    interaction.guild_id, interaction.context, signer === 'muel', signer === 'ambiguous', interaction.channel);
+  const commandName = interaction.data?.name;
+  if (interaction.type === INTERACTION_APPLICATION_COMMAND && commandName === MAILBOX_COMMAND) {
+    const off = Array.isArray(interaction.data?.options) && interaction.data.options.some(
+      (option: any) => option?.name === MAILBOX_OFF_OPTION && option?.value === true);
+    const card = await updateMailboxMode(scope, off, interaction.id, store);
+    json(response, 200, { type: 4, data: httpCard(card) });
+    return;
+  }
+  // Older signed DM payloads without context are uncertain: gate the owner if
+  // active, but do not authorize a mode toggle outside explicit BOT_DM.
+  const gate = await mailboxGate(scope, store);
+  if (gate !== 'pass') {
+    // Discord autocomplete has its own response type.
+    json(response, 200, interaction.type === 4
+      ? { type: 8, data: { choices: [] } }
+      : { type: 4, data: httpCard(mailboxBlockedCard(gate)) });
+    return;
+  }
+
   if (interaction.type !== INTERACTION_APPLICATION_COMMAND) {
     json(response, 200, {
       type: 4,
@@ -101,7 +127,6 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
     return;
   }
 
-  const commandName = interaction.data?.name;
   if (commandName === 'ping') {
     json(response, 200, { type: 4, data: httpCard(commandCard('연결 확인', '응, 여기 있어.')) });
     return;
