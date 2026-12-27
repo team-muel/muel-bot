@@ -11,6 +11,7 @@ import {
 import { config } from './config.js';
 import { commandCard, respondCard } from './commandReply.js';
 import { getSupabaseClient } from './supabase.js';
+import { createGameModeStore, gameGateInstalled } from './fakeAiModeGate.js';
 import { FAKE_AI_CARD_PREFIX, fakeAiKey, validateFakeAiText, encryptFakeAi, decryptFakeAi, requestFakeAiGroq, bindFakeAiControl, readFakeAiControl, probeFakeAiCleanup, fakeAiCohort, explicitGameBotDm, bindDisplayedGameRound, guardedFakeAiText } from './fakeAiSecurity.js';
 
 export const FAKE_AI_COMMAND_NAME = '가짜ai';
@@ -29,8 +30,8 @@ export const buildFakeAiSlashCommand = (): RESTPostAPIApplicationCommandsJSONBod
 type GameInteraction = ChatInputCommandInteraction | ButtonInteraction | ModalSubmitInteraction;
 type GameResult = { code: string; opted_in?: boolean; credits?: number; shift?: boolean; round?: string; partner?: string; cipher?: string; epoch?:string; cancel_round?:string|null; report_round?:string|null; answer_round?:string|null; receipt?:string; report_queued?:boolean };
 type ActionInput = { round?: string; partner?: string; cipher?: string; epoch?:string };
-const NOTICE = '실제 사람이 질문과 답을 읽는 익명 놀이야. 다른 사람에게 보일 수 있으니 이름, 주소, 연락처, 비밀, 링크, 멘션은 보내지 마. 텍스트만, 가상 크레딧은 돈이 아니고 현금화·구매가 불가능해. 다른 사람에게 직접 DM을 보내지 않고 이 메뉴에서 질문/답변을 확인해. 게임은 언제든 끌 수 있어.';
-const SAFETY = '개인정보가 포함된 질문에는 답하지 말고 신고해 줘. 모든 개인정보를 필터링할 수는 없어. 완료 답변은 응답자가 끄더라도 질문자에게 15분 열람 가능하고, 거래·신고 메타데이터는 최대 7일 보관돼(정리 지연 가능). 끈 뒤에도 계정 ID·크레딧·동의 변경 번호는 중복 지급 방지를 위해 보관돼. 상대는 계정 ID를 볼 수 없지만 권한 있는 DB 관리자는 제한된 기록을 열람할 수 있어. 신고하면 등록된 운영자에게 접수 번호만 비공개 알림으로 남을 수 있고, 그 접수 번호는 기존 운영자 기록에 7일보다 오래 남을 수 있어. 식별자와 본문은 알림에 포함하지 않아. 이미 전달된 내용이나 명시적으로 Groq에 보낸 요청은 되돌릴 수 없지만 끄기로 이후 행동은 중지할 수 있어. 만료 후 명시적 Groq는 추가 가상 크레딧 차감이 없고, 새 인간 질문은 정상 예약돼. 결과를 재전송·공개하지 마.';
+const NOTICE = '실제 사람이 질문과 답을 읽는 익명 놀이야. 다른 사람에게 보일 수 있으니 이름, 주소, 연락처, 비밀, 링크, 멘션은 보내지 마. 텍스트만, 가상 크레딧은 돈이 아니고 현금화·구매가 불가능해. 다른 사람에게 직접 DM을 보내지 않고 이 메뉴에서 질문/답변을 확인해. 참여 중 일반 DM과 다른 명령은 처리하지 않아. 게임은 언제든 끌 수 있어.';
+const SAFETY = '개인정보가 포함된 질문에는 답하지 말고 신고해 줘. 모든 개인정보를 필터링할 수는 없어. 완료 답변은 응답자가 끄더라도 질문자에게 15분 열람 가능하고, 거래·신고 메타데이터는 최대 7일 보관돼(정리 지연 가능). 끈 뒤에도 계정 ID·크레딧·동의 변경 번호는 중복 지급 방지를 위해 보관돼. 참여 중 일반 DM의 뒤늦은 기록을 막기 위해 동의 시작·종료 번호도 보관돼. 상대는 계정 ID를 볼 수 없지만 권한 있는 DB 관리자는 제한된 기록을 열람할 수 있어. 신고하면 등록된 운영자에게 접수 번호만 비공개 알림으로 남을 수 있고, 그 접수 번호는 기존 운영자 기록에 7일보다 오래 남을 수 있어. 식별자와 본문은 알림에 포함하지 않아. 이미 전달된 내용이나 명시적으로 Groq에 보낸 요청은 되돌릴 수 없지만 끄기로 이후 행동은 중지할 수 있어. 만료 후 명시적 Groq는 추가 가상 크레딧 차감이 없고, 새 인간 질문은 정상 예약돼. 결과를 재전송·공개하지 마.';
 const desc: Record<string,string> = {
   queued:'질문을 접수했어. 매칭은 최대 240초, 매칭 뒤 답변은 최대 240초야. 결과 버튼으로 확인해. 기한 만료 시 예약된 1 크레딧이 돌아와.',
   on:'게임 참여에 동의했어. 처음에는 가상 크레딧 1개가 제공돼.',
@@ -145,7 +146,7 @@ export async function handleFakeAiInteraction(client:Client, interaction:GameInt
       const r=await rpc(actor,'off',interaction.id);
       await card(interaction,desc[r.code] ?? '게임 해제를 확인하지 못했어.',false,false);return;
     }
-    if(!enabled()){
+    if(!enabled() || !await gameGateInstalled(actor,(id,eventId)=>createGameModeStore(getSupabaseClient())(id,eventId))){
       await card(interaction,'현재 이 게임은 비활성 상태야. '+NOTICE,false,false);return;
     }
     if(interaction.isButton() && ['ask','answer','groq'].includes(action)){

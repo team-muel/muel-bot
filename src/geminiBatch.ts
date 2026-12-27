@@ -8,7 +8,8 @@ const FIXTURES = {
   arithmetic: { prompt: 'Return only the digit for two plus two.', expected: '4' },
   alphabet: { prompt: 'Return only the letter after A in the English alphabet.', expected: 'B' },
 } as const;
-type Fixture = keyof typeof FIXTURES;
+export type Fixture = keyof typeof FIXTURES;
+export const syntheticPromptForFixture = (key: unknown): string | null => typeof key === 'string' && Object.hasOwn(FIXTURES,key) ? FIXTURES[key as Fixture].prompt : null;
 type Outcome = { key: Fixture; status: 'success' | 'failed'; passed?: boolean; reason?: 'provider_error' | 'missing_result' | 'invalid_result' };
 type Phase = 'reserved' | 'submitting' | 'submitted' | 'ready' | 'applied' | 'failed' | 'quarantined' | 'canceling' | 'cancel_requested';
 export type BatchState = {
@@ -23,14 +24,15 @@ export type BatchState = {
   outcomes?: Outcome[];
   reason?: string;
 };
-type Match = { name: string; displayName: string; model: string; keys: string[] };
-type Result = { key: string; text?: string; failed?: boolean };
+export type BatchMatch = { name: string; displayName: string; model: string; keys: string[] };
+export type BatchResult = { key: string; text?: string; failed?: boolean };
+export type BatchIdentity = { displayName: string; keys: readonly Fixture[] };
 export type BatchProvider = {
-  submit(input: { model: typeof BATCH_MODEL; displayName: string; items: { key: Fixture; prompt: string }[] }, signal: AbortSignal): Promise<Match>;
+  submit(input: { model: typeof BATCH_MODEL; displayName: string; items: { key: Fixture; prompt: string }[] }, signal: AbortSignal): Promise<BatchMatch>;
   // Complete, exact-match lookup only. If pagination/metadata is incomplete, throw.
-  reconcile(displayName: string, signal: AbortSignal): Promise<Match[]>;
-  poll(name: string, signal: AbortSignal): Promise<{ phase: 'pending' | 'success' | 'failed' | 'canceled'; items?: Result[] }>;
-  cancel(name: string, signal: AbortSignal): Promise<void>;
+  reconcile(displayName: string, signal: AbortSignal): Promise<BatchMatch[]>;
+  poll(name: string, expected: BatchIdentity, signal: AbortSignal): Promise<{ phase: 'pending' | 'success' | 'failed' | 'canceled'; items?: BatchResult[] }>;
+  cancel(name: string, expected: BatchIdentity, signal: AbortSignal): Promise<void>;
 };
 export type BatchStore = {
   reserve(row: BatchState): Promise<BatchState>;
@@ -45,7 +47,7 @@ const isFixture = (x: unknown): x is Fixture => typeof x === 'string' && Object.
 const validFixtures = (a: unknown): a is Fixture[] => Array.isArray(a) && a.length > 0 && a.length <= Object.keys(FIXTURES).length && a.every(isFixture) && new Set(a).size === a.length;
 const providerName = (x: unknown): x is string => typeof x === 'string' && /^batches\/[A-Za-z0-9_-]{1,128}$/.test(x);
 const display = (id: string) => `muel-synthetic-${id}`;
-const matches = (row: BatchState, m: Match): boolean => providerName(m.name) && m.displayName === display(row.id) && m.model.replace(/^models\//, '') === BATCH_MODEL && m.keys.length === row.fixtures.length && new Set(m.keys).size === m.keys.length && row.fixtures.every(k => m.keys.includes(k));
+const matches = (row: BatchState, m: BatchMatch): boolean => providerName(m.name) && m.displayName === display(row.id) && m.model.replace(/^models\//, '') === BATCH_MODEL && m.keys.length === row.fixtures.length && new Set(m.keys).size === m.keys.length && row.fixtures.every(k => m.keys.includes(k));
 const MAX_POLLS = 48;
 const MAX_AGE_MS = 24 * 60 * 60_000;
 const delay = (tries: number) => Math.min(60 * 60_000, 60_000 * 2 ** Math.min(tries, 6));
@@ -104,7 +106,7 @@ async function schedule(store: BatchStore, row: BatchState, now: number): Promis
   const runAfter = row.phase === 'reserved' || row.phase === 'ready' ? now : Math.min(now + delay(row.tries), row.deadline);
   await store.enqueue(type, row.id, row.revision, `${row.id}:${row.revision}`, new Date(runAfter).toISOString());
 }
-function outcomes(row: BatchState, items: Result[]): Outcome[] {
+function outcomes(row: BatchState, items: BatchResult[]): Outcome[] {
   return row.fixtures.map(key => {
     const hit = items.filter(x => x.key === key);
     if (!hit.length) return { key, status: 'failed', reason: 'missing_result' };
@@ -152,7 +154,7 @@ export async function processGeminiBatchJob(deps: Deps, type: BatchType, payload
   if (row.phase === 'submitting') {
     if (type !== 'gemini_batch_poll') return finish();
     if (now() >= row.deadline || row.tries >= MAX_POLLS) { await advance({ phase: 'quarantined', reason: 'submit_unresolved' }); return; }
-    let found: Match[] = [];
+    let found: BatchMatch[] = [];
     try { found = await call(signal => provider.reconcile(display(id), signal)); }
     catch { /* read failure, retry only reconciliation */ }
     if (found.length === 1 && matches(row, found[0]!)) await advance({ phase: 'submitted', providerName: found[0]!.name, tries: 0 });
@@ -166,13 +168,13 @@ export async function processGeminiBatchJob(deps: Deps, type: BatchType, payload
     if (now() >= row.deadline || row.tries >= MAX_POLLS) {
       if (!await advance({ phase: 'canceling', reason: 'poll_budget_exhausted' })) return finish();
       if (!await allowed()) { await advance({ phase: 'quarantined', reason: 'scope_denied' }); return; }
-      try { await call(signal => provider.cancel(row!.providerName!, signal)); await advance({ phase: 'cancel_requested' }); }
+      try { await call(signal => provider.cancel(row!.providerName!, { displayName: display(id), keys: row!.fixtures }, signal)); await advance({ phase: 'cancel_requested' }); }
       catch { await advance({ phase: 'quarantined', reason: 'cancel_unresolved' }); }
       // Async cancellation is not proof of provider termination.
       return;
     }
     try {
-      const result = await call(signal => provider.poll(row!.providerName!, signal));
+      const result = await call(signal => provider.poll(row!.providerName!, { displayName: display(id), keys: row!.fixtures }, signal));
       if (result.phase === 'success') {
         if (!await allowed()) { await advance({ phase: 'quarantined', reason: 'scope_denied' }); return; }
         if (result.items?.some(x => !row!.fixtures.some(key => key === x.key))) {

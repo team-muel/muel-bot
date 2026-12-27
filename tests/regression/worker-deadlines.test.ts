@@ -181,3 +181,5 @@ test('Gemini Batch scaffold is disabled before touching storage or network', asy
   const db = { from: () => { throw new Error('unexpected DB access'); } } as never;
   await assert.rejects(processGeminiBatchWorkerJob(db, 'gemini_batch_submit', { batchId: 'bad' }), /Batch disabled/);
 });
+
+import './gemini-batch-rest.test.js';
