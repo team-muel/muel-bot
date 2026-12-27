@@ -134,6 +134,24 @@ Verify a single note against Discord: its `message_ids` must appear in
 `ops_dm_log` as `out` lines; a reply to it carries one of those ids in
 `reply_to_message_id`.
 
+### Transcript ≠ AI conversation context (privacy hold)
+
+The operator transcript is a separately scoped operational record, not an AI
+memory. It does not feed `generateMuelReply`. While the fail-closed privacy
+hold is active, the direct reply path sends only the current request's minimized
+text to one configured provider; no archive/DB history, preceding outbox alert,
+referenced Discord message, card content, or image is loaded for that reply.
+A previous DM being recorded in `ops_dm_log` does not imply it is accessible to
+the responding model. The optional webhook's replied-note lookup enriches only
+the webhook, not the chat model.
+
+When asking about a prior alert, the operator can identify the minimum
+non-sensitive detail in the current message (for example an error code or
+approximate time). The bot should explain the restriction in its own casual
+voice and never request the full transcript, secrets, or personal data.
+Reintroducing previous message context requires a separate reviewed consent,
+retention and provider-processing policy; do not bypass the hold.
+
 ### Reply webhook (optional, event-driven)
 
 Set both `OPS_DM_WEBHOOK_URL` (https) and `OPS_DM_WEBHOOK_SECRET` on Render.
