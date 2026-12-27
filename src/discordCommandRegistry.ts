@@ -294,6 +294,47 @@ export const registerMuelCommands = async (readyClient: Client<true>): Promise<v
   }
 };
 
+/** Opt-in single-command rollout; never bulk overwrite or clean up other commands. */
+export const mailboxRegistrationRequested = (value: string | undefined): boolean => value?.trim() === 'true';
+
+export const registerMuelMailboxCommand = async (
+  applicationId: string,
+  rest: Pick<REST, 'post'> = new REST({ version: '10' }).setToken(config.discordBotToken),
+): Promise<void> => {
+  const manifest = buildMailboxCommand();
+  try {
+    // POST with an existing name/type is Discord's single global command upsert.
+    // No GET/PUT/DELETE, guild command cleanup, or Gomdori client/token involved.
+    const result = await rest.post(Routes.applicationCommands(applicationId), { body: manifest });
+    const row = result as {
+      name?: unknown; type?: unknown; contexts?: unknown; integration_types?: unknown;
+      options?: Array<{ name?: unknown; type?: unknown; required?: unknown }>;
+    } | null;
+    const contexts = row?.contexts;
+    const integrations = row?.integration_types;
+    const option = Array.isArray(row?.options) && row.options.length === 1 ? row.options[0] : null;
+    if (row?.name !== manifest.name || row.type !== 1
+      || !Array.isArray(contexts) || contexts.length !== 1 || contexts[0] !== 1
+      || !Array.isArray(integrations) || integrations.length !== 2
+      || !integrations.includes(0) || !integrations.includes(1)
+      || option?.name !== '끄기' || option.type !== 5
+      || (option.required !== undefined && option.required !== false)) {
+      throw new Error('mailbox registration response did not match the approved manifest');
+    }
+    registrationStatus.lastRegisteredAt = new Date().toISOString();
+    registrationStatus.registered = [...new Set([...registrationStatus.registered, manifest.name])];
+    registrationStatus.lastError = null;
+    console.info('[discord] mailbox command registered', {
+      name: manifest.name, contexts: [1], integrationTypes: [0, 1],
+      option: '끄기', optionType: 5, required: false,
+    });
+  } catch {
+    // Do not log raw API payloads/headers or credentials.
+    registrationStatus.lastError = 'mailbox command registration failed or unverified';
+    throw new Error(registrationStatus.lastError);
+  }
+};
+
 export const registerGomdoriCommands = async (
   readyClient: Client<true>,
   botToken: string,

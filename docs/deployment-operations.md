@@ -89,6 +89,7 @@ Optional tuning variables:
 - `ENABLE_YOUTUBE_MONITOR`
 - `ENABLE_HTTP_INTERACTIONS`
 - `REGISTER_DISCORD_COMMANDS_ON_READY` (default `false`; enable only for a deliberate command-definition rollout, then disable again)
+- `REGISTER_MUEL_MAILBOX_COMMAND_ON_READY` (default `false`; opt-in one-deploy Muel-only `/편지함` single global command POST/upsert; save `false` after verified registration)
 - `MENTION_REPLY_TIMEOUT_MS`
 - `GOMDORI_APPLICATION_PUBLIC_KEY`
 
@@ -154,6 +155,21 @@ The process stayed up with both clients at `wsStatus: 3`, no bot identity, and n
 Muel and Gomdori are small single-shard applications. Startup currently uses Discord's unauthenticated Get Gateway endpoint and a fixed single-shard adapter instead of Get Gateway Bot to avoid making the blocked authenticated discovery request during cold start. This is an operational workaround, not evidence that Discord session-start limits are irrelevant: the Identify allowance also applies to single-shard applications. Until the runtime preserves a real or deliberately conservative session budget, do not use repeated process restarts or reconnect cycles to bypass Gateway restrictions. The official `wss://gateway.discord.gg` URL remains the validated fallback. Other authenticated Discord REST routes are unchanged. Moving to a Render Pro workspace with dedicated outbound IPs is the infrastructure-level option if shared egress affects other Discord REST calls.
 
 Command registration is disabled during ordinary startup. Existing global commands remain registered at Discord, so re-uploading the same manifest on every cold start only consumes REST capacity and used to block all runtime services behind the request. For **Muel-only** command-definition changes, either set `REGISTER_DISCORD_COMMANDS_ON_READY=true` for one deployment or call `/admin/reregister-commands` with the configured admin token, verify registration, then turn automatic registration off. For **Gomdori** command-definition changes such as `/게임`, `/도감`, or the Primary Entry Point, `/admin/reregister-commands` is not a valid rollout path because that endpoint currently registers Muel commands only. Use `REGISTER_DISCORD_COMMANDS_ON_READY=true` for one deliberate deployment, verify the Gomdori manifest after the configured Gomdori client reaches ready, then disable automatic registration again. Note that this flag is not Gomdori-scoped: when both bot tokens are configured it also runs `registerMuelCommands` on the Muel client's ready event (`src/index.ts`), which re-uploads Muel's global and owned-guild manifests and runs legacy cleanup — a cross-product external write. A failure on that Muel side marks `/ready` degraded. Treat a "Gomdori-only" rollout as a rollout of both manifests and verify the Muel manifest as well; there is currently no registration path scoped to a single product. YouTube monitoring, jobs, and Archivist now start before any optional registration request.
+
+### Single-command Muel mailbox rollout
+
+For the approved `/편지함` command only, leave
+`REGISTER_DISCORD_COMMANDS_ON_READY=false` and set
+`REGISTER_MUEL_MAILBOX_COMMAND_ON_READY=true` for one deliberate deployment.
+The Muel ready hook posts exactly the approved BOT_DM manifest to Discord's
+global command endpoint (single command upsert), preserving all other commands
+and never touching Gomdori, guild commands or legacy cleanup. Verify the
+`[discord] mailbox command registered` log (name, BOT_DM context, optional
+boolean off option). A response mismatch is a failed/unverified registration.
+Save the narrow flag back to false after verification; no restart is needed to
+disable this one-time ready hook for future deployments. Never enable both flags
+for this narrow rollout. No secret values are read outside the existing client.
+This does not change operator preference, privacy hold, or send a test DM.
 
 ## Known 2026-05-14 Finding
 

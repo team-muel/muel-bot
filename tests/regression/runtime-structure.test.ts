@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildGomdoriGlobalCommands, buildMuelGlobalCommands } from '../../src/discordCommandRegistry.js';
+import { buildGomdoriGlobalCommands, buildMuelGlobalCommands, registerMuelMailboxCommand, mailboxRegistrationRequested } from '../../src/discordCommandRegistry.js';
 import { safeDiscordEvent } from '../../src/discordEventSafety.js';
 import {
   buildRuntimeStatus,
@@ -284,4 +284,38 @@ assert.match(
   'Archivist startup must launch the embed reconciliation worker',
 );
 
+assert.equal(mailboxRegistrationRequested(undefined), false);
+assert.equal(mailboxRegistrationRequested('false'), false);
+assert.equal(mailboxRegistrationRequested('1'), false);
+assert.equal(mailboxRegistrationRequested('true'), true);
+const applicationId = '100000000000000001';
+const mailboxManifest = muelCommands.find(c => c.name === '편지함')!;
+let mailboxPosts = 0;
+const registrationReply = {
+  name: '편지함', type: 1, contexts: [1], integration_types: [1, 0],
+  options: [{ name: '끄기', type: 5, required: false }],
+};
+const mailboxRest = {
+  async post(route: string, opts: { body: unknown }) {
+    mailboxPosts++;
+    assert.equal(route, `/applications/${applicationId}/commands`);
+    assert.deepEqual(opts.body, mailboxManifest);
+    return registrationReply;
+  },
+};
+await registerMuelMailboxCommand(applicationId, mailboxRest as any);
+assert.equal(mailboxPosts, 1, 'exactly one global command POST');
+for (const result of [
+  { ...registrationReply, contexts: [0, 1] },
+  { ...registrationReply, options: [{ name: '끄기', type: 3 }] },
+  { ...registrationReply, options: [{ name: '끄기', type: 5, required: true }] },
+  { ...registrationReply, name: '구독' },
+]) {
+  await assert.rejects(registerMuelMailboxCommand(applicationId, { post: async () => result } as any), /failed or unverified/);
+}
+const muelLifecycle = readFileSync(join(sourceRoot, 'muelClientLifecycle.ts'), 'utf8');
+const gomdoriLifecycle = readFileSync(join(sourceRoot, 'gomdoriClientRuntime.ts'), 'utf8');
+assert.match(muelLifecycle, /else if \(mailboxRegistrationRequested\(process\.env\.REGISTER_MUEL_MAILBOX_COMMAND_ON_READY\)\)/);
+assert.doesNotMatch(gomdoriLifecycle, /REGISTER_MUEL_MAILBOX_COMMAND_ON_READY|registerMuelMailboxCommand/);
+console.log('✅ scoped mailbox registration: one POST, manifest verification and default-off');
 console.log('✅ runtime structure, containment, and readiness contracts');

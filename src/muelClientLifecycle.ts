@@ -1,6 +1,6 @@
 import { Client, Events } from 'discord.js';
 import { config } from './config.js';
-import { registerMuelCommands } from './discordCommandRegistry.js';
+import { registerMuelCommands, registerMuelMailboxCommand, mailboxRegistrationRequested } from './discordCommandRegistry.js';
 import { startRuntimeServices } from './runtimeServices.js';
 import { onceSafeDiscordEvent } from './discordEventSafety.js';
 import type { DiscordConnectionState } from './discordRuntimeState.js';
@@ -20,6 +20,12 @@ export const registerMuelClientLifecycle = (
         await registerMuelCommands(readyClient);
       } catch (error) {
         console.error('[discord] command registration failed', error);
+      }
+    } else if (mailboxRegistrationRequested(process.env.REGISTER_MUEL_MAILBOX_COMMAND_ON_READY)) {
+      try {
+        await registerMuelMailboxCommand(readyClient.application.id);
+      } catch {
+        console.error('[discord] mailbox command registration failed or unverified');
       }
     } else {
       console.info('[discord] automatic command registration disabled');
