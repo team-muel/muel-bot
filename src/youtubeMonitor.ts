@@ -514,6 +514,25 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
       }),
     );
 
+    const intent: MuelRenderablePart[] = [{
+      type: 'video-card',
+      title: videoMetadata?.title ?? latest.title,
+      author: videoMetadata?.channelTitle ?? latest.author,
+      url: displayLink(latest),
+      isShorts,
+      videoId: latest.id,
+      publishedAt: videoMetadata?.publishedAt ?? latest.published,
+      actionButtons: config.aiqEnabled
+        ? [{
+            label: '이 소식 더 알아보기',
+            customId: `research:enrich:youtube_video:${latest.id}`,
+            style: 'secondary' as const,
+          }]
+        : undefined,
+    }];
+    // Rendering is entirely local. Finish it before reserving the delivery.
+    // If it throws, no send was invoked, no claim is created, and the next tick may retry.
+    const payload = renderDiscordMessage(intent);
     const claimed = await claimYouTubeDelivery(getSupabaseClient(), {
       sourceId: row.id,
       youtubeId: latest.id,
@@ -532,26 +551,10 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
       continue;
     }
 
-    const intent: MuelRenderablePart[] = [{
-      type: 'video-card',
-      title: videoMetadata?.title ?? latest.title,
-      author: videoMetadata?.channelTitle ?? latest.author,
-      url: displayLink(latest),
-      isShorts,
-      videoId: latest.id,
-      publishedAt: videoMetadata?.publishedAt ?? latest.published,
-      actionButtons: config.aiqEnabled
-        ? [{
-            label: '이 소식 더 알아보기',
-            customId: `research:enrich:youtube_video:${latest.id}`,
-            style: 'secondary' as const,
-          }]
-        : undefined,
-    }];
     const delivery = createYouTubeDeliveryRecorder(getSupabaseClient(), { sourceId: row.id, youtubeId: latest.id });
     let sentMessage: { id?: string };
     try {
-      sentMessage = await channel.send(renderDiscordMessage(intent));
+      sentMessage = await channel.send(payload);
       await delivery.record(sentMessage);
       await delivery.complete();
       onDelivered();
