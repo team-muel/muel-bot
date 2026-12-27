@@ -63,7 +63,7 @@ select created_at, channel_title, title, metadata->'layout' as layout
 
 Use server-only `DISCORD_ADAPTIVE_HOME_ENABLED=true` with the already provisioned
 `MUEL_MEMBER_LEFT_HOME_GUILD_ID` and `MUEL_MEMBER_LEFT_HOME_CHANNEL_ID`. Both
-must match the **actual** interaction/delivery destination. Missing/malformed IDs
+must match the previously approved Home constants and the **actual** interaction/delivery destination. An otherwise valid but unapproved configured pair fails closed. Missing/malformed IDs
 fail closed; a DM, other channel or other guild never enters this override.
 Keep the global `DISCORD_ADAPTIVE_LAYOUT=shadow`, `DISCORD_COLLAPSIBLE=false`
 and Components V2 enabled. With IDs configured but pilot disabled, wiki plans
@@ -82,5 +82,5 @@ Each community outcome is logged with mode, usable trials, component/text size
 and final verdict (counts/enums only), independent of the latest-item cache.
 Wiki logs distinguish planned usability, actual fixed/collapsible and definite
 refusal fallback vs uncertain edit. No raw search terms, text, IDs, or URLs are
-added to the logs. A successful API response does not prove client rendering:
+added to these new outcome logs; legacy community renderer warnings are unchanged. A successful API response does not prove client rendering:
 operator Home live verification is still required.

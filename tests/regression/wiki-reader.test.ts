@@ -249,16 +249,19 @@ test('obvious private identifiers never fetch, enter a source link, or appear in
 
 // Home pilot: explicit valid exact scope; no IDs or search data in telemetry.
 import { DiscordAPIError } from 'discord.js';
+import { APPROVED_HOME_GUILD, APPROVED_HOME_CHANNEL } from '../../src/memberLeft.js';
 import { deliverWikiLayout, homeLayoutMode, measureLayout } from '../../src/rendering/homeLayout.js';
 test('Home pilot fails closed outside the exact scoped channel, and shadow stays fixed', async()=>{
-  const guildId='111111111111111111',channelId='222222222222222222';
+  const guildId=APPROVED_HOME_GUILD,channelId=APPROVED_HOME_CHANNEL;
   const env={MUEL_MEMBER_LEFT_HOME_GUILD_ID:guildId,MUEL_MEMBER_LEFT_HOME_CHANNEL_ID:channelId,
     DISCORD_ADAPTIVE_HOME_ENABLED:'true',DISCORD_ADAPTIVE_LAYOUT:'shadow',DISCORD_COMPONENTS_V2:'cards'};
   assert.equal(homeLayoutMode({guildId,channelId},env),'on');
   assert.equal(homeLayoutMode({guildId,channelId:'333333333333333333'},env),'off');
   assert.equal(homeLayoutMode({guildId:null,channelId},env),'off');
+  assert.equal(homeLayoutMode({guildId:'111111111111111111',channelId:'222222222222222222'},{...env,MUEL_MEMBER_LEFT_HOME_GUILD_ID:'111111111111111111',MUEL_MEMBER_LEFT_HOME_CHANNEL_ID:'222222222222222222'}),'off');
   assert.equal(homeLayoutMode({guildId,channelId},{...env,MUEL_MEMBER_LEFT_HOME_CHANNEL_ID:''}),'off');
   assert.equal(homeLayoutMode({guildId,channelId},{...env,DISCORD_ADAPTIVE_LAYOUT:'off'}),'off');
+  assert.equal(homeLayoutMode({guildId,channelId},{...env,DISCORD_ADAPTIVE_LAYOUT:' OFF '}),'off');
   assert.equal(homeLayoutMode({guildId,channelId},{...env,DISCORD_COMPONENTS_V2:'off'}),'off');
   assert.equal(homeLayoutMode({guildId,channelId},{...env,DISCORD_ADAPTIVE_HOME_ENABLED:'false'}),'shadow');
   const s=new WikiSessions().create('owner',page.title,page,{text:'짧은 공개 발췌',links:[],table:false,available:true});
@@ -281,4 +284,35 @@ test('Home pilot fails closed outside the exact scoped channel, and shadow stays
     if(status===400){assert.equal(await result,'ok');assert.equal(calls,2);}
     else{await assert.rejects(result,error);assert.equal(calls,1);}
   }
+});
+
+test('Home command edits only its private original; uncertain new detail edit never replays old payload',async()=>{
+  const names=['DISCORD_ADAPTIVE_HOME_ENABLED','MUEL_MEMBER_LEFT_HOME_GUILD_ID','MUEL_MEMBER_LEFT_HOME_CHANNEL_ID','DISCORD_ADAPTIVE_LAYOUT','DISCORD_COMPONENTS_V2'] as const;
+  const prior=names.map(name=>process.env[name]);
+  const guildId=APPROVED_HOME_GUILD,channelId=APPROVED_HOME_CHANNEL;
+  Object.assign(process.env,{DISCORD_ADAPTIVE_HOME_ENABLED:'true',MUEL_MEMBER_LEFT_HOME_GUILD_ID:guildId,
+    MUEL_MEMBER_LEFT_HOME_CHANNEL_ID:channelId,DISCORD_ADAPTIVE_LAYOUT:'shadow',DISCORD_COMPONENTS_V2:'cards'});
+  try{
+    const sessions=new WikiSessions();
+    const excerpt={text:'검증용 공개 문단',available:true,table:false,links:[]};
+    const deps={sessions,first:async()=>({page,excerpt}),byId:async()=>({page,excerpt}),
+       section:async()=>excerpt,search:async()=>({query:'공개 주제',offset:0,total:1,nextOffset:null,
+          results:[{pageId:page.pageId,title:page.title,snippet:'검증용 공개 내용'}]})};
+    let current:any, edits=0, attempts=0, notifications=0;
+    const wire=(o:any)=>JSON.stringify(o.components.map((x:any)=>x.toJSON()));
+    const edit=async(o:any)=>{assert.equal(o.flags,MessageFlags.IsComponentsV2);current=o;edits++;return{id:'original'};};
+    await handleWikiCommand({guildId,channelId,user:{id:'owner'},options:{getString:(n:string)=>n==='문서'?'공개 주제':'wikipedia'},
+      deferReply:async(o:any)=>assert.equal(o.flags,MessageFlags.Ephemeral),editReply:edit} as any,deps);
+    assert.equal(edits,1);
+    const id=wire(current).match(/wiki:v1:[a-f0-9-]+:0:searchselect/)![0];
+    const select={guildId,channelId,user:{id:'owner'},customId:id,message:{id:'original',flags:{has:(flag:number)=>flag===MessageFlags.Ephemeral}},
+      isButton:()=>false,isStringSelectMenu:()=>true,values:['0'],deferUpdate:async()=>{},get deferred(){return true;},
+      followUp:async(o:any)=>{assert.ok(o.flags.includes(MessageFlags.Ephemeral));notifications++;},
+      reply:async()=>assert.fail('unexpected reply')};
+    await handleWikiControl({...select,editReply:async(o:any)=>{attempts++;assert.match(wire(o),/짧은 발췌 펼치기/);throw new Error('ambiguous transport error');}} as any,deps);
+    assert.equal(attempts,1);assert.equal(edits,1);assert.equal(notifications,1);
+    // Original control remains valid; a fresh user selection may retry.
+    await handleWikiControl({...select,editReply:async(o:any)=>{assert.match(wire(o),/짧은 발췌 펼치기/);return edit(o);}} as any,deps);
+    assert.equal(edits,2);
+  }finally{for(const [index,name] of names.entries()){const value=prior[index];if(value===undefined)delete process.env[name];else process.env[name]=value;}}
 });

@@ -1,4 +1,5 @@
 import { DiscordAPIError } from 'discord.js';
+import { APPROVED_HOME_GUILD, APPROVED_HOME_CHANNEL } from '../memberLeft.js';
 
 /** Explicit opt-in, exact Home destination. Never infer scope from a guild name. */
 type Env = Readonly<Record<string, string | undefined>>;
@@ -7,10 +8,10 @@ export type Destination = { guildId?: string | null; channelId?: string | null }
 const snowflake = (value: string | undefined): value is string => Boolean(value && /^[1-9][0-9]{16,19}$/.test(value));
 
 export function homeLayoutMode(destination: Destination, env: Env = process.env): LayoutMode {
-  if (env.DISCORD_COMPONENTS_V2 === 'off' || env.DISCORD_ADAPTIVE_LAYOUT === 'off') return 'off';
+  if (env.DISCORD_COMPONENTS_V2?.trim().toLowerCase() === 'off' || env.DISCORD_ADAPTIVE_LAYOUT?.trim().toLowerCase() === 'off') return 'off';
   const guildId = env.MUEL_MEMBER_LEFT_HOME_GUILD_ID?.trim();
   const channelId = env.MUEL_MEMBER_LEFT_HOME_CHANNEL_ID?.trim();
-  if (!snowflake(guildId) || !snowflake(channelId) || destination.guildId !== guildId || destination.channelId !== channelId) return 'off';
+  if (!snowflake(guildId) || !snowflake(channelId) || guildId !== APPROVED_HOME_GUILD || channelId !== APPROVED_HOME_CHANNEL || destination.guildId !== guildId || destination.channelId !== channelId) return 'off';
   return env.DISCORD_ADAPTIVE_HOME_ENABLED === 'true' ? 'on' : 'shadow';
 }
 
