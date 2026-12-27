@@ -20,7 +20,7 @@ export function previewWikiTable(html:string):WikiTablePreview|null{
   if(Buffer.byteLength(html,'utf8')>256*1024)return null;
   let depth=0, blocked:string[]=[], complex=false, rows:string[][]=[], row:string[]|null=null, cell:string|null=null, invalid=false, rowHasData=false;
   const blockedTags=new Set(['script','style','template','svg','math','iframe','object','noscript','sup','ul','ol','dl','figure']);
-  const inlineTags=new Set(['a','span','b','strong','i','em','small','br','code','s','del','ins','sub','abbr','cite','mark','img']);
+  const inlineTags=new Set(['a','span','b','strong','i','em','small','br','code','abbr','cite','mark','img']);
   const finalize=():WikiTablePreview|null=>{
     if(complex)return null;
     const width=rows[0]?.length;
@@ -50,25 +50,25 @@ export function previewWikiTable(html:string):WikiTablePreview|null{
     const m=/^<\s*(\/?)([a-z][a-z0-9-]*)(?:\s|\/?>)/i.exec(token);
     if(!m){if(cell!==null)invalid=true;continue;}
     const close=!!m[1], name=m[2].toLowerCase();
-    const hidden=/\shidden(?:\s|=|\/?>)|aria-hidden\s*=\s*['"]true['"]|display\s*:\s*none/i.test(token);
+    const hidden=/\shidden(?:\s|=|\/?>)|aria-hidden\s*=\s*['"]true['"]|display\s*:\s*none|visibility\s*:\s*hidden/i.test(token);
+    if(hidden)return null; // cannot establish surrounding/computed visibility
     // Exclude even a table-looking string inside blocked markup.
     if(blockedTags.has(name)){
       if(close){if(blocked.at(-1)===name)blocked.pop();else if(cell!==null)invalid=true;}
       else if(!token.endsWith('/>'))blocked.push(name);
-      if(cell!==null&&name!=='sup')invalid=true;
+      if(cell!==null)invalid=true;
       continue;
     }
     if(blocked.length)continue;
     if(name==='table'){
-      if(!close){if(depth++===0){complex=hidden;rows=[];row=null;cell=null;invalid=false;}else complex=true;}
+      if(!close){if(depth++===0){complex=false;rows=[];row=null;cell=null;invalid=false;}else complex=true;}
       else if(depth>0&&--depth===0){const preview=finalize();if(preview)return preview;}
       continue;
     }
     if(depth!==1||complex)continue;
-    if(row&&hidden)invalid=true;
     if(name==='tr'){
       if(close){if(row&&rowHasData&&!invalid&&cell===null&&row.length>=2&&row.length<=MAX_TABLE_COLS&&rows.length<100)rows.push(row);row=null;cell=null;}
-      else {row=[];cell=null;invalid=hidden;rowHasData=false;}
+      else {row=[];cell=null;invalid=false;rowHasData=false;}
       continue;
     }
     if(name==='td'||name==='th'){

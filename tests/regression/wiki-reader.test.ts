@@ -144,7 +144,7 @@ test('actual-shaped Stellaris infobox yields a bounded factual excerpt and real 
  const html='<table class="infobox"><tbody><tr><th colspan="2">스텔라리스</th></tr>'+
   '<tr><th scope="row">개발사</th><td><a href="/wiki/패러독스">패러독스 개발 스튜디오</a></td></tr>'+
   '<tr><th>배급사</th><td>패러독스 인터랙티브<img src="https://external.invalid/secret"></td></tr>'+
-  '<tr><th>엔진</th><td>클라우제비츠 엔진<sup>1</sup></td></tr>'+
+  '<tr><th>엔진</th><td>클라우제비츠 엔진</td></tr>'+
   '<tr><th>출시일</th><td>2016년 5월 9일</td></tr><tr><th>장르</th><td>4X</td></tr>'+
   '<tr><th>모드</th><td>싱글 플레이</td></tr></tbody></table><p>게임 소개에 관하여 짧고 충분한 문단으로 구성된 내용이다.</p>';
  const table=previewWikiTable(html)!;assert.equal(table.totalRows,6);assert.equal(table.rows.length,3);
@@ -163,6 +163,8 @@ test('actual-shaped Stellaris infobox yields a bounded factual excerpt and real 
  s.excerpt=null;const clear=renderWiki(s);assert.equal(clear.files.length,0);assert.deepEqual(clear.attachments,[]);
  assert.equal(previewWikiTable('<!--<table><tr><td>A</td><td>hidden</td></tr><tr><td>B</td><td>hidden</td></tr></table>-->'),null);
  assert.equal(previewWikiTable('<script><table><tr><td>A</td><td>secret</td></tr><tr><td>B</td><td>secret</td></tr></table></script>'),null);
+ assert.equal(previewWikiTable('<table><tbody hidden><tr><td>A</td><td>10</td></tr><tr><td>B</td><td>20</td></tr></tbody></table>'),null);
+ assert.equal(previewWikiTable('<table><tr><td>A</td><td><del>10</del>20</td></tr><tr><td>B</td><td>m<sup>2</sup></td></tr><tr><td>C</td><td>1</td></tr></table>'),null);
  assert.equal(previewWikiTable('<table><tr><th>Header</th><th>Value</th></tr><tr><td>A</td><td>&lt;10</td></tr><tr><td>B</td><td>20</td></tr></table>'),null);
  assert.equal(previewWikiTable('<table><tr><td>A</td><td colspan="2">B</td></tr><tr><td>C</td><td>D</td></tr></table>'),null);
 });
