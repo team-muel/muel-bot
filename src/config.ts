@@ -23,15 +23,15 @@ const positiveIntegerEnv = (key: string, fallback: number): number => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
-export type ChatProvider = 'gemini' | 'mindlogic' | 'groq' | 'unavailable';
+export type ChatProvider = 'gemini' | 'groq' | 'unavailable';
 
 // An unknown value must not fall back to a default provider: that would send user
 // text to a company the operator did not choose. It disables the chat lane instead.
 export const parseChatProvider = (raw: string | null | undefined): ChatProvider => {
   const value = raw?.trim().toLowerCase();
   if (!value) return 'gemini';
-  if (value === 'gemini' || value === 'mindlogic' || value === 'groq') return value;
-  console.error('[config] MUEL_CHAT_PROVIDER must be gemini, mindlogic or groq; private chat replies are off');
+  if (value === 'gemini' || value === 'groq') return value;
+  console.error('[config] MUEL_CHAT_PROVIDER must be gemini or groq; private chat replies are off');
   return 'unavailable';
 };
 
@@ -102,20 +102,12 @@ export const config = {
   nvidiaEnabled: booleanEnv('NVIDIA_ENABLED', false),
   nvidiaApiKey: booleanEnv('NVIDIA_ENABLED', false) ? optionalEnv('NVIDIA_API_KEY') : null,
   nvidiaModel: optionalEnv('NVIDIA_MODEL') ?? 'deepseek-ai/deepseek-v4-pro',
-  mindlogicApiKey: optionalEnv('MINDLOGIC_API_KEY'),
-  mindlogicModel: optionalEnv('MINDLOGIC_MODEL') ?? 'gemini-3.6-flash',
-  // MindLogic Chat Completions accepts response_format json_schema. Without it
-  // the AI SDK downgrades Output.object to json_object, the model guesses the
-  // keys, and summary/extract calls fail schema validation. Kill switch: false.
-  mindlogicStructuredOutputs: booleanEnv('MINDLOGIC_STRUCTURED_OUTPUTS', true),
   // After a 402 (e.g. Gemini "prepayment credits are depleted") skip the
   // primary and go straight to the fallback for this long. Google advises not
   // to retry 402s; retrying cost ~10s per call while credits were empty.
   aiPrimaryPaymentCooldownMs: positiveIntegerEnv('AI_PRIMARY_PAYMENT_COOLDOWN_MS', 10 * 60_000),
-  // chat 레인 프로바이더 스위치 — 잡담/lightweight 턴의 소셜 캘리브레이션(반어·드립·답장 문맥)
-  // 개선용. mindlogic 이면 chat 레인만 MindLogic 게이트웨이의 frontier 모델로 라우팅.
+  // Explicit chat provider selection; unsupported values disable the lane.
   chatProvider: parseChatProvider(process.env.MUEL_CHAT_PROVIDER),
-  mindlogicChatModel: optionalEnv('MINDLOGIC_CHAT_MODEL') ?? 'gpt-5.6-sol',
   // Groq serves the chat lane only, and only when MUEL_CHAT_PROVIDER=groq. A stored
   // key alone sends no user text there; it only adds the boot healthcheck probe.
   groqApiKey: optionalEnv('GROQ_API_KEY'),
@@ -125,7 +117,7 @@ export const config = {
   groqFallbackEnabled: !optionalEnv('GROQ_FALLBACK_ENABLED') || booleanEnv('GROQ_FALLBACK_ENABLED', false),
   // 부팅 시 프로바이더 도달성 프로브(muel_ai_events source='healthcheck'). 비용 무시 가능.
   enableProviderHealthcheck: booleanEnv('ENABLE_PROVIDER_HEALTHCHECK', true),
-  // 후보 모델 실측용 추가 프로브: "provider:modelId" 콤마 목록 (예: "mindlogic:gpt-5.6-terra,nvidia:z-ai/glm-5.2").
+  // 후보 모델 실측용 추가 프로브: "provider:modelId" 콤마 목록 (예: "groq:qwen/qwen3.8-27b,nvidia:z-ai/glm-5.2").
   // 코드 변경 없이 env 만으로 신규 모델의 도달성·레이턴시를 healthcheck 텔레메트리로 잰다.
   probeExtraModels: optionalEnv('PROBE_EXTRA_MODELS'),
   // 소셜 골든셋 eval — 모델/프롬프트 변경 직후 한 부팅만 켜서 회귀 확인(기본 off).

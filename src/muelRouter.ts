@@ -33,7 +33,7 @@ const isAllowedIntent = (v: unknown): v is MuelRouterIntent =>
 /**
  * 라우터 스키마 완화 (2026-06-09):
  * - enum 강제 + thinkingBudget:512 에도 router 가 *No-object schema* 에러 빈번 (1h 18+건).
- *   특히 mindlogic gateway 로 폴백된 경우 google providerOptions 미적용 → 모델이 enum 못 맞춤.
+ *   특히 cross-provider gateway 로 폴백된 경우 google providerOptions 미적용 → 모델이 enum 못 맞춤.
  * - z.enum → z.string + transform 으로 *어떤 응답도 허용*, 후처리에서 allowed 가 아니면 'other'.
  * - confidence/reason 도 누락 허용 + default. AI_NoObjectGeneratedError 빈도 ↓.
  */

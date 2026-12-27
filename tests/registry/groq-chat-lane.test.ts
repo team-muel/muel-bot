@@ -6,7 +6,7 @@ import { GroqRequestBudget, makeGroqFetch, withGroqFallback, groqFallbackReason 
 
 process.env.DISCORD_BOT_TOKEN ||= 'groq-chat-lane-test';
 const { config, parseChatProvider } = await import('../../src/config.js');
-const { anyTextProviderConfigured, getLaneModel } = await import('../../src/modelRegistry.js');
+const { anyTextProviderConfigured, getLaneModel, getGeminiTextModel, getFallbackTextModel } = await import('../../src/modelRegistry.js');
 const { runProviderHealthcheck } = await import('../../src/providerHealthcheck.js');
 const { generateText } = await import('ai');
 
@@ -15,7 +15,7 @@ const isolateConfig = (t: { after: (fn: () => void) => void }) => {
   t.after(() => { Object.assign(config, saved); });
   Object.assign(config, {
     chatProvider: 'groq', groqApiKey: 'fixture',
-    googleGenerativeAiApiKey: null, mindlogicApiKey: null, nvidiaApiKey: null,
+    googleGenerativeAiApiKey: null, nvidiaApiKey: null,
     probeExtraModels: null, enableProviderHealthcheck: true,
     groqDailyRequestLimit: 100, groqFallbackEnabled: true,
   });
@@ -26,18 +26,20 @@ test('MUEL_CHAT_PROVIDER ignores case and never maps a typo to a real provider',
   const error = t.mock.method(console, 'error', () => {});
   assert.equal(parseChatProvider(undefined), 'gemini');
   assert.equal(parseChatProvider(' Groq '), 'groq');
-  assert.equal(parseChatProvider('MINDLOGIC'), 'mindlogic');
   assert.equal(error.mock.callCount(), 0);
+  assert.equal(parseChatProvider('MINDLOGIC'), 'unavailable');
   assert.equal(parseChatProvider('grok'), 'unavailable');
-  assert.equal(error.mock.callCount(), 1);
+  assert.equal(error.mock.callCount(), 2);
 });
 
 test('a Groq key counts as configured only when chat is routed to Groq', t => {
   isolateConfig(t);
   assert.equal(anyTextProviderConfigured(), true);
-  Object.assign(config, { chatProvider: 'mindlogic' });
+  Object.assign(config, { chatProvider: 'unavailable' });
   assert.equal(anyTextProviderConfigured(), false);
-  Object.assign(config, { chatProvider: 'groq', groqApiKey: null });
+  Object.assign(config, { googleGenerativeAiApiKey: 'fixture' });
+  assert.equal(getLaneModel('chat'), null, 'an unavailable or retired explicit chat lane cannot silently become Gemini');
+  Object.assign(config, { chatProvider: 'groq', groqApiKey: null, googleGenerativeAiApiKey: null });
   assert.equal(anyTextProviderConfigured(), false);
 });
 
@@ -175,8 +177,9 @@ test('current registry keeps the hard-coded privacy hold, even with both provide
 
 test('the healthcheck probes Groq when its key is set, whichever chat provider is chosen', async t => {
   isolateConfig(t);
-  Object.assign(config, { chatProvider: 'mindlogic' });
+  Object.assign(config, { chatProvider: 'unavailable', probeExtraModels: 'mindlogic:retired-model' });
   t.mock.method(console, 'log', () => {});
+  const warn = t.mock.method(console, 'warn', () => {});
   const calls: Array<{ host: string; body: any }> = [];
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     calls.push({ host: hostOf(input), body: JSON.parse(String(init?.body)) });
@@ -187,7 +190,27 @@ test('the healthcheck probes Groq when its key is set, whichever chat provider i
   });
   await runProviderHealthcheck(null);
   assert.deepEqual(calls.map(c => [c.host, c.body.model, c.body.reasoning_effort]), [['api.groq.com', config.groqChatModel, 'none']]);
+  assert.equal(warn.mock.calls.some(call => String(call.arguments[0]).includes('unknown provider')), true);
   Object.assign(config, { groqApiKey: null });
   await runProviderHealthcheck(null);
   assert.equal(calls.length, 1);
+});
+
+
+test('removing the retired gateway does not add any new fallback to the Gemini summary lane', async t => {
+  isolateConfig(t);
+  Object.assign(config, { googleGenerativeAiApiKey: 'fixture', nvidiaEnabled: true, nvidiaApiKey: 'fixture' });
+  t.mock.method(console, 'warn', () => {});
+  const hosts: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    hosts.push(hostOf(input));
+    return errorResponse(503);
+  });
+  const primary = getGeminiTextModel('summary');
+  assert.equal(primary?.provider, 'gemini');
+  await assert.rejects(run(primary!.model));
+  assert.deepEqual(hosts, ['generativelanguage.googleapis.com']);
+  assert.equal(getFallbackTextModel('summary')?.provider, 'nvidia', 'existing explicit fallback remains available');
+  Object.assign(config, { nvidiaApiKey: null });
+  assert.equal(getFallbackTextModel('summary'), null);
 });

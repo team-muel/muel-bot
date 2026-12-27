@@ -137,7 +137,7 @@ export const classifyAiError = (
 
 /**
  * withFallback 미들웨어(modelRegistry)가 게이트웨이 복구 시 result.providerMetadata.muel 에
- * 심는 마커 판독. 1차(Gemini) 실패를 게이트웨이(MindLogic)가 구해낸 호출을 호출자가 식별.
+ * 심는 마커 판독. 1차(Gemini) 실패를 게이트웨이(the former gateway)가 구해낸 호출을 호출자가 식별.
  */
 export const readFallbackMeta = (
   providerMetadata: unknown,
@@ -160,7 +160,7 @@ export const readFallbackMeta = (
  *
  * `providerMetadata`(generateText 결과)를 넘기면, 게이트웨이가 1차 실패를
  * 구해낸 호출(호출자 시점엔 success)을 status='fallback' + 실제 서빙 provider 로 보정한다.
- * 없으면 게이트웨이 복구가 전부 success/provider=gemini 로 잡혀 폴백 발동·MindLogic 소진이
+ * 없으면 게이트웨이 복구가 전부 success/provider=gemini 로 잡혀 폴백 발동·the former gateway 소진이
  * 텔레메트리에서 안 보인다(= ADR-004 첫 run 제안 #1).
  */
 export const logMuelBackgroundAiEvent = (

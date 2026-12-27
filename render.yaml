@@ -39,8 +39,6 @@ services:
         value: gemini-3.6-flash
       - key: MUEL_VISION_MODEL
         value: gemini-3.6-flash
-      - key: MINDLOGIC_API_KEY
-        sync: false
       - key: MUEL_CHAT_PROVIDER
         value: groq
       - key: GROQ_API_KEY
@@ -51,10 +49,6 @@ services:
         value: "100"
       - key: GROQ_FALLBACK_ENABLED
         value: "true"
-      - key: MINDLOGIC_CHAT_MODEL
-        value: gpt-5.6-sol
-      - key: MINDLOGIC_MODEL
-        value: gemini-3.6-flash
       - key: MUEL_HEAVY_PROVIDER
         value: nvidia
       - key: MUEL_EMBEDDING_MODEL

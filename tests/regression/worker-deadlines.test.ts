@@ -134,7 +134,7 @@ test('a 402 from the primary opens the payment circuit and skips the primary', a
   t.mock.method(console, 'warn', () => {});
   resetPaymentCircuitForTests();
   assert.equal(primaryProviderKey('gemini-3.5-flash-lite'), 'gemini');
-  assert.equal(primaryProviderKey('mindlogic:gemini-3.6-flash'), 'mindlogic');
+  assert.equal(primaryProviderKey('nvidia:fixture'), 'nvidia');
   assert.ok(isPaymentRequiredError(Object.assign(new Error('x'), { statusCode: 402 })));
   assert.ok(isPaymentRequiredError(new Error('Your prepayment credits are depleted.')));
   assert.ok(!isPaymentRequiredError(Object.assign(new Error('rate'), { statusCode: 429 })));
@@ -158,11 +158,11 @@ test('a 402 from the primary opens the payment circuit and skips the primary', a
     doStream: async () => { throw new Error('unused'); },
   };
   const fallback = {
-    specificationVersion, provider: 'mindlogic', modelId: 'mindlogic-test', supportedUrls: {},
+    specificationVersion, provider: 'nvidia', modelId: 'nvidia-test', supportedUrls: {},
     doGenerate: async () => { fallbackCalls += 1; return result; },
     doStream: async () => { throw new Error('unused'); },
   };
-  const wrapped = withFallback(primary, fallback, { fromModelId: 'gemini-test', toModelId: 'mindlogic:test', paymentCooldownMs: 60_000 });
+  const wrapped = withFallback(primary, fallback, { fromModelId: 'gemini-test', toModelId: 'nvidia:test', paymentCooldownMs: 60_000 });
 
   const first = await wrapped.doGenerate({ prompt: [] });
   const second = await wrapped.doGenerate({ prompt: [] });

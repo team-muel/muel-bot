@@ -8,8 +8,8 @@ const INTERNAL_LINE_RE =
 /**
  * 인라인 함수 호출 형태의 tool 호출 syntax (2026-06-09 추가).
  *
- * 재발 시나리오: Gemini credits 고갈 → mindlogic gateway 폴백.
- * mindlogic 의 OpenAI 호환 모델이 *Gemini native googleSearch 같은 tool* 을 못 알고
+ * 재발 시나리오: Gemini credits 고갈 → cross-provider gateway 폴백.
+ * cross-provider 의 OpenAI 호환 모델이 *Gemini native googleSearch 같은 tool* 을 못 알고
  * Python/JS 함수 호출 *문자열*을 응답으로 emit:
  *   `tools.webSearch(query='...')`
  *   `default_api.search_semantic_memory(query='...')`
@@ -36,7 +36,7 @@ const looksInternal = (block: string): boolean =>
  * - <tool_*> XML 블록 (Anthropic 형식).
  * - 내부 신호가 섞인 fenced code 블록.
  * - stack trace / 내부 에러 라인.
- * - **인라인 tool call 함수 syntax** (`tools.webSearch(query='...')` 등) — mindlogic
+ * - **인라인 tool call 함수 syntax** (`tools.webSearch(query='...')` 등) — cross-provider
  *   fallback 시 모델이 텍스트로 emit 하는 패턴.
  *
  * 결과가 빈 문자열이면 호출자에서 *local fallback reply* 로 대체. 빈 답이 그대로
