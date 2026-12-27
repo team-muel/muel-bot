@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { deliveryAlertReferenceId, explainDeliveryAlert } from '../../src/youtubeAlertReference.js';
+import { deliveryAlertReferenceId, explainDeliveryAlert, operatorDeliveryAlertResponse, DELIVERY_ALERT_NOT_FOUND } from '../../src/youtubeAlertReference.js';
 
 const ID = '123456789012345678';
 const intent = { owner: true, channelId: 'dm', referenceChannelId: 'dm', referenceMessageId: ID, text: '이 알림 왜 정지된 거야?' };
@@ -69,4 +69,30 @@ test('video payload is constructed before ledger reservation; all remote sends s
   assert.ok(video.indexOf('const payload = renderDiscordMessage(intent)') < video.indexOf('const claimed = await claimYouTubeDelivery'));
   assert.match(video, /channel\.send\(payload\)/);
   assert.match(video, /await delivery\.uncertain\(error\)/);
+});
+
+test('eligible alert questions fail locally on missing or mismatched reference and do not open storage', async () => {
+  const forbidden = async () => { throw Error('unexpected lookup'); };
+  for (const patch of [{ referenceMessageId: null }, { referenceMessageId: 'invalid' },
+    { referenceChannelId: 'another-channel' }]) {
+    assert.equal(await operatorDeliveryAlertResponse({ ...intent, ...patch }, forbidden), DELIVERY_ALERT_NOT_FOUND);
+  }
+  for (const text of ['왜?', '오늘 상태 어때?', '알림 설정은 왜 바뀌었어?', '나랑 이야기해줘']) {
+    assert.equal(await operatorDeliveryAlertResponse({ ...intent, text }, forbidden), null);
+  }
+  assert.equal(await operatorDeliveryAlertResponse({ ...intent, owner: false }, forbidden), null);
+});
+test('eligible unresolved or ambiguous lookup cannot fall through to AI; success returns exact local text', async () => {
+  for (const alerts of [[], [row, row]]) {
+    const db = store(alerts, 'pending');
+    assert.equal(await operatorDeliveryAlertResponse(intent, id => explainDeliveryAlert(db.client as any, id)), DELIVERY_ALERT_NOT_FOUND);
+    assert.equal(db.calls.length, 1);
+  }
+  assert.match((await operatorDeliveryAlertResponse(intent, async () => { throw new Error('offline'); }))!, /확인할 수 없어/);
+  assert.equal(await operatorDeliveryAlertResponse(intent, async id => { assert.equal(id, ID); return '정확한 상태'; }), '정확한 상태');
+});
+test('privacy reply exits before model when exact alert handler gives a deterministic response', () => {
+  const source = readFileSync(new URL('../../src/mentionHandler.ts', import.meta.url), 'utf8');
+  const limited = source.slice(source.indexOf('const handlePrivacyLimitedMention'), source.indexOf('export const handleMuelMention'));
+  assert.match(limited, /await operatorDeliveryAlertResponse\([\s\S]*?if \(explanation !== null\) \{[\s\S]*?return;\s*\}[\s\S]*?generateMuelReply/);
 });
