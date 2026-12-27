@@ -204,7 +204,7 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
     return;
   }
 
-  if (['메모', '허브', '롤링페이퍼', '환영', '오늘의질문', '반복공지'].includes(commandName)) {
+  if (['메모', '허브', '롤링페이퍼', '환영', '오늘의질문', '반복공지', '가짜ai'].includes(commandName)) {
     // 메모/허브는 게이트웨이(InteractionCreate)에서 처리한다. HTTP 상호작용
     // 모드(enableHttpInteractions=true)에서는 아직 미구현이므로, 혼동을 주는
     // 일반 fallback 대신 명시적으로 안내한다.

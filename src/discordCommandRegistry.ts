@@ -27,6 +27,7 @@ import {
   buildArchivePolicyCommand,
 } from './archivist/policy.js';
 import { buildCodexSlashCommand } from './gomdoriCodexHandler.js';
+import { buildFakeAiSlashCommand } from './fakeAiGame.js';
 
 export type CommandRegistrationStatus = {
   lastRegisteredAt: string | null;
@@ -133,6 +134,7 @@ export const LEGACY_GUILD_HUB_COMMAND_NAMES = new Set([
 
 export const buildMuelGlobalCommands = (): ApplicationCommandPayload[] => [
   helpCommand.toJSON(),
+  buildFakeAiSlashCommand(),
   buildMailboxCommand(),
   withEveryDiscordContext(new SlashCommandBuilder().setName('개인정보').setDescription('개인정보 처리와 제한 모드 안내').toJSON()),
   withEveryDiscordContext(subscribeCommand.toJSON()),

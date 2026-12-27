@@ -55,6 +55,7 @@ import {
 } from './archivist/policy.js';
 import { onSafeDiscordEvent } from './discordEventSafety.js';
 import { config } from './config.js';
+import { FAKE_AI_COMMAND_NAME, isFakeAiControl, handleFakeAiInteraction, isFakeAiOffInteraction } from './fakeAiGame.js';
 import { MAILBOX_COMMAND, MAILBOX_OFF_OPTION, mailboxOwner, gatewayMailboxScope, mailboxGate,
   mailboxBlockedCard, updateMailboxMode, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
 
@@ -91,8 +92,14 @@ export const registerMuelInteractionEvents = (client: Client): void => {
   if (config.enableHttpInteractions) return;
 
   onSafeDiscordEvent(client, Events.InteractionCreate, async (interaction) => {
+    // Withdrawal is the only game operation allowed before the mailbox gate; never content.
+    if (isFakeAiOffInteraction(interaction)) {
+      if (interaction.isChatInputCommand() || interaction.isButton()) await handleFakeAiInteraction(client, interaction);
+      return;
+    }
     if (await handleMailboxGatewayInteraction(interaction)) return;
     if (interaction.isButton()) {
+      if (isFakeAiControl(interaction.customId)) { await handleFakeAiInteraction(client, interaction); return; }
       if (isResearchEnrichButton(interaction.customId)) {
         await handleResearchEnrichButton(client as Client<true>, interaction);
       } else if (isResearchDeepButton(interaction.customId)) {
@@ -112,6 +119,7 @@ export const registerMuelInteractionEvents = (client: Client): void => {
     }
 
     if (interaction.isModalSubmit()) {
+      if (isFakeAiControl(interaction.customId)) { await handleFakeAiInteraction(client, interaction); return; }
       if (isAnnouncementControl(interaction.customId)) {
         await handleAnnouncementForm(interaction);
       } else if (isQotdControl(interaction.customId)) {
@@ -139,6 +147,7 @@ export const registerMuelInteractionEvents = (client: Client): void => {
     }
 
     if (!interaction.isChatInputCommand()) return;
+    if (interaction.commandName === FAKE_AI_COMMAND_NAME) { await handleFakeAiInteraction(client, interaction); return; }
 
     if (interaction.commandName === '개인정보') {
       await respondCard(interaction, privacyCard(!!config.ownedGuildId && interaction.guildId === config.ownedGuildId));
