@@ -79,15 +79,43 @@ begin
   end if;
 end $$;
 
--- Service role cannot see another owner's pg_cron rows. Expose only a boolean
--- about the exact local retention job, not job contents or arbitrary queries.
-create function public.muel_support_retention_ready() returns boolean
-language plpgsql security definer set search_path=pg_catalog,public as $$
+-- The private query helper can be exercised against synthetic pg_cron tables
+-- in isolated CI. The public readiness gate additionally verifies the extension.
+create function public.muel_support_retention_state() returns boolean
+language plpgsql security invoker set search_path=pg_catalog,public as $$
 declare ready boolean;
 begin
-  if not exists(select 1 from pg_extension where extname='pg_cron') then return false; end if;
-  execute 'select exists(select 1 from cron.job where jobname=''muel-support-retention'' and active and schedule=''17 * * * *'' and command=''select public.muel_support_purge()'' and database=current_database())' into ready;
+  if to_regclass('cron.job') is null or to_regclass('cron.job_run_details') is null then return false; end if;
+  execute $query$
+    select exists (
+      select 1 from cron.job j
+      cross join lateral (
+        select r.status,r.end_time,r.command,r.database
+        from cron.job_run_details r where r.jobid=j.jobid order by r.runid desc limit 1
+      ) latest
+      where j.jobname='muel-support-retention' and j.active
+        and j.schedule='17 * * * *' and j.command='select public.muel_support_purge()'
+        and j.database=current_database()
+        and latest.command=j.command and latest.database=j.database
+        and latest.status='succeeded'
+        and latest.end_time between clock_timestamp()-interval '90 minutes' and clock_timestamp()
+    )
+  $query$ into ready;
   return coalesce(ready,false);
+exception when undefined_table or undefined_column or insufficient_privilege then
+  return false;
+end $$;
+revoke all on function public.muel_support_retention_state() from public,anon,authenticated,service_role;
+
+-- Service role cannot see another owner's pg_cron rows. Expose only a boolean
+-- about the exact local retention job, not job details or arbitrary queries.
+-- The first successful scheduled cleanup must precede admission. A later
+-- missing, failed, running or stale result stops admission until success.
+create function public.muel_support_retention_ready() returns boolean
+language plpgsql security definer set search_path=pg_catalog,public as $$
+begin
+  if not exists(select 1 from pg_extension where extname='pg_cron') then return false; end if;
+  return public.muel_support_retention_state();
 end $$;
 revoke all on function public.muel_support_retention_ready() from public,anon,authenticated;
 grant execute on function public.muel_support_retention_ready() to service_role;

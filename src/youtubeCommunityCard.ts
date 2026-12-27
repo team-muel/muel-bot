@@ -3,13 +3,14 @@ import type { DiscordAdaptiveLayoutMode, DiscordComponentsV2Mode } from './confi
 import { describeLayoutChoice, planCommunityLayout, type CommunityPostCard } from './rendering/adaptiveLayout.js';
 import { analyzeContent, type ContentSignals } from './rendering/contentSignals.js';
 import { renderDiscordComponentsV2WithFallback } from './rendering/discordComponentsV2.js';
+import { measureLayout, type LayoutSize } from './rendering/homeLayout.js';
 import { renderLayoutPlan } from './rendering/discordLayout.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
 
 export type LayoutName = 'collapsible' | 'adaptive' | 'fixed';
 
 /** Whether a layout could be built within Discord's limits, and why not. */
-export type LayoutTrial = { layout: LayoutName; usable: boolean; reason?: string };
+export type LayoutTrial = { layout: LayoutName; usable: boolean; reason?: string; size?: LayoutSize };
 
 export type CommunityMessage = {
   layout: LayoutName;
@@ -73,8 +74,9 @@ export const composeCommunityMessages = (
       const plan = planCommunityLayout(card, source.signals, {
         now: options.now, overflow: source.overflow, original: source.original, collapsible,
       });
-      adaptive.push({ layout, payload: renderLayoutPlan(plan), overflow: plan.absorbsOverflow ? '' : source.overflow });
-      trials.push({ layout, usable: true });
+      const payload = renderLayoutPlan(plan);
+      adaptive.push({ layout, payload, overflow: plan.absorbsOverflow ? '' : source.overflow });
+      trials.push({ layout, usable: true, size: measureLayout(payload.components) });
     } catch (error) {
       trials.push({ layout, usable: false, reason: reasonOf(error) });
       console.warn('[youtube] adaptive layout not usable', {

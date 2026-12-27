@@ -11,6 +11,7 @@ import { fetchWithTimeout } from './utils/network.js';
 import { isPrivacyHoldActive } from './privacyHold.js';
 import { cachePost } from './youtubePostCache.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
+import { homeLayoutMode } from './rendering/homeLayout.js';
 import type { CommunityPostCard } from './rendering/adaptiveLayout.js';
 import { buildCommunityLayoutRecord, composeCommunityMessages, deliverCommunityMessages, readCommunityPost, type CommunityDeliveryOutcome } from './youtubeCommunityCard.js';
 import { insertWeaveNode } from './weaveNodes.js';
@@ -623,7 +624,9 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
   const channel = await resolveDeliveryDestination(client, row);
   const privateRow = isPrivateRow(row);
 
-  const layoutMode = config.discordComponentsV2Mode === 'off' ? 'off' : config.discordAdaptiveLayoutMode;
+  const pilot = privateRow ? 'off' : homeLayoutMode({ guildId: row.guild_id, channelId: channel.id });
+  const layoutMode = config.discordComponentsV2Mode === 'off' ? 'off' :
+    pilot === 'on' ? 'on' : config.discordAdaptiveLayoutMode;
   const { signals, record: layoutRecord } = readCommunityPost({
     content: latest.content, imageCount: latest.images?.length ?? 0, sourceUrl: displayLink(latest),
   }, layoutMode);
@@ -712,7 +715,8 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     {
       v2Mode: config.discordComponentsV2Mode,
       layoutMode,
-      collapsible: config.discordCollapsibleEnabled,
+      // Home pilot enables non-collapsible adaptive cards only. Native Collapsible starts with /wiki.
+      collapsible: pilot === 'on' ? false : config.discordCollapsibleEnabled,
     },
   );
   // Reserve immediately before external delivery. Only a verified complete
@@ -735,6 +739,12 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
   // before sending, and only mark 'sent' after all receipts are committed.
   const recordLayoutOutcome = async (outcome: CommunityDeliveryOutcome) => {
     if (!layoutRecord) return;
+    // Log each delivery attempt even when a source item fans out to multiple
+    // destinations; never copy the title, source URL, content or raw errors.
+    console.info('[adaptive-layout] community outcome', {
+      mode: layoutMode, homePilot: pilot === 'on', analysis: layoutRecord.analysis,
+      trials: trials.map(({layout,usable,size}) => ({layout,usable,size})), outcome,
+    });
     await updateYouTubeItemMetadata(getSupabaseClient(), {
       kind: 'community_post',
       youtubeId: latest.id,
