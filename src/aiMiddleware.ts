@@ -111,7 +111,7 @@ export const withTelemetry = (model: WrappableLM, ctx: TelemetryContext): Wrappa
 /**
  * Fallback 호출 시 *Gemini native tools (googleSearch 등)* 를 params 에서 제거.
  *
- * 2026-06-09 (PR #103 후속): mindlogic gateway 의 OpenAI 호환 모델은 Gemini native
+ * 2026-06-09 (PR #103 후속): cross-provider gateway 의 OpenAI 호환 모델은 Gemini native
  * tool 형식을 못 알아 듣고, *함수 호출 syntax 만* 텍스트로 emit → 사용자 노출.
  * sanitizer (PR #103) 가 잡아주지만 root fix 는 *애초에 tools 안 넘기기*.
  *

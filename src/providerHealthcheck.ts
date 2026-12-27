@@ -2,9 +2,8 @@
  * 프로바이더 도달성 healthcheck — 부팅 시 각 설정된 프로바이더/모델에 초소형
  * generate 를 날려 muel_ai_events(source='healthcheck') 로 적재한다.
  *
- * Why: NVIDIA NIM 경로는 배선만 있고 실제 도달이 한 번도 검증된 적 없었고
- * ("key currently inactive" 시절 주석), MindLogic 게이트웨이 모델 ID 교체
- * (예: MINDLOGIC_CHAT_MODEL) 도 첫 실트래픽 전엔 유효성을 알 수 없었다.
+ * Why: a configured provider/model ID does not prove that the routed model is
+ * reachable. Check the concrete target with one small, independent probe.
  * 라우팅을 적극적으로 바꾸려면(heavy→NVIDIA 등) "이 경로로 답이 실제로
  * 돌아온다" 가 텔레메트리에 찍혀야 한다 — 추측 말고 관측.
  *
@@ -36,12 +35,6 @@ const buildProbes = (): Probe[] => {
   if (config.googleGenerativeAiApiKey) {
     probes.push({ provider: 'gemini', modelId: config.muelChatModel, note: 'lane-default' });
   }
-  if (config.mindlogicApiKey) {
-    probes.push({ provider: 'mindlogic', modelId: config.mindlogicChatModel, note: 'chat-lane' });
-    if (config.mindlogicModel !== config.mindlogicChatModel) {
-      probes.push({ provider: 'mindlogic', modelId: config.mindlogicModel, note: 'gateway-fallback' });
-    }
-  }
   if (config.groqApiKey) {
     probes.push({ provider: 'groq', modelId: config.groqChatModel, note: 'chat-lane' });
   }
@@ -63,7 +56,7 @@ const buildProbes = (): Probe[] => {
     }
     const provider = entry.slice(0, sep) as MuelModelProvider;
     const modelId = entry.slice(sep + 1);
-    if (provider !== 'gemini' && provider !== 'mindlogic' && provider !== 'nvidia' && provider !== 'groq') {
+    if (provider !== 'gemini' && provider !== 'nvidia' && provider !== 'groq') {
       console.warn('[provider-healthcheck] unknown provider in PROBE_EXTRA_MODELS, skipping:', entry);
       continue;
     }

@@ -45,13 +45,19 @@ For production-grade operation, use an always-on Render instance type.
 
 ### Switching the chat provider
 
-The running service has been configured with `MUEL_CHAT_PROVIDER=groq` since 2026-12-26, as confirmed by boot logs and Groq healthchecks, and `render.yaml` matches. This setting determines the provider for explicit chat requests; an actual explicit-question delivery must be separately verified before removing MindLogic code (#335). Change the live provider first, then align the Blueprint, in this order:
+The running service has been configured with `MUEL_CHAT_PROVIDER=groq`
+since 2026-12-26. Boot healthchecks and two linked, live explicit Discord
+DM responses on 2026-12-27 confirmed the operational prerequisite (#335);
+the hold deliberately does not record per-question provider identifiers.
+The deprecated MindLogic integration is no longer wired into the Node/Render
+runtime. Explicit retired or unknown provider values fail closed: set a
+supported provider before changing a deployment. Preserve the existing
+privacy hold and `GROQ_FALLBACK_ENABLED` semantics.
 
-1. Set `GROQ_API_KEY` and deploy. In `muel_ai_events` (`source='healthcheck'`), check that `groq:<GROQ_CHAT_MODEL>` succeeded.
-2. In one change, set `MUEL_CHAT_PROVIDER=groq` and, while MindLogic is unusable, remove `MINDLOGIC_API_KEY`. Without that key the MindLogic probes stop and the other lanes no longer fall back to it before NVIDIA.
-3. Update `MUEL_CHAT_PROVIDER` in `render.yaml` to match, so a later Blueprint sync does not undo the switch.
-
-To switch again, pick an available provider and update both places. This is not an authorization to release the privacy hold or enable cross-provider fallback during it.
+The separate Gomdori Supabase Edge Function uses its own provider environment
+and is outside this Render retirement. Do not infer removal of its credentials
+or deploy changes to it from this PR; its LLM path and heuristic fallback
+require separate review.
 
 Required environment variables:
 
@@ -61,16 +67,13 @@ Required environment variables:
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
 - `GOOGLE_GENERATIVE_AI_API_KEY` or `GEMINI_API_KEY`
-- `MINDLOGIC_API_KEY`
 - `HUB_URL=https://muel-tree.vercel.app`
 
 Optional tuning variables:
 
 - `MUEL_AI_MODEL`
 - `MUEL_CHAT_PROVIDER`
-- `MINDLOGIC_CHAT_MODEL`
 - `GROQ_API_KEY` and `GROQ_CHAT_MODEL` (chat replies use them only when `MUEL_CHAT_PROVIDER=groq`; the boot healthcheck probes them whenever the key is set)
-- `MINDLOGIC_MODEL`
 - `MUEL_HEAVY_PROVIDER`
 - `NVIDIA_ENABLED` (default `false`; NVIDIA NIM is skipped everywhere unless `true`, even with a key stored)
 - `NVIDIA_API_KEY` (only read when `NVIDIA_ENABLED=true`)

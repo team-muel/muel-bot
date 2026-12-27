@@ -1,11 +1,11 @@
 /**
- * Verifies the exact OpenAI-compatible JSON sent to MindLogic, NVIDIA and Groq.
+ * Verifies the exact OpenAI-compatible JSON sent to NVIDIA and Groq.
  * No network request is made: a fake fetch captures the request body and
  * returns a minimal Chat Completions response.
  */
 
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { generateText, tool } from 'ai';
+import { generateText } from 'ai';
 import { z } from 'zod';
 
 process.env.DISCORD_BOT_TOKEN ||= 'provider-contract-test';
@@ -47,31 +47,6 @@ const captureRequest = () => {
   };
   return { fetch, getBody: () => body };
 };
-
-const mindlogicCapture = captureRequest();
-const mindlogic = createOpenAICompatible({
-  name: 'mindlogic',
-  baseURL: 'https://example.invalid/v1/gateway',
-  apiKey: 'test',
-  fetch: mindlogicCapture.fetch,
-});
-await generateText({
-  model: mindlogic('gpt-5.6-sol'),
-  prompt: 'ping',
-  tools: {
-    noop: tool({
-      description: 'No-op test tool',
-      inputSchema: z.object({}),
-      execute: async () => 'ok',
-    }),
-  },
-  providerOptions: getGenerationProviderOptions('mindlogic', 'mindlogic:gpt-5.6-sol'),
-});
-assert(
-  'MindLogic GPT-5.6 emits explicit reasoning_effort=none with tools',
-  mindlogicCapture.getBody()?.reasoning_effort === 'none',
-  mindlogicCapture.getBody(),
-);
 
 const nvidiaCapture = captureRequest();
 const nvidia = createOpenAICompatible({

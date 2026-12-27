@@ -94,14 +94,9 @@ if (process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY) {
   );
 }
 
-// 4. Cross-provider fallback prefers MindLogic, then NVIDIA.
+// 4. The existing optional cross-provider fallback is NVIDIA.
 const fallback = getFallbackTextModel('chat');
-if (process.env.MINDLOGIC_API_KEY) {
-  assert(
-    'getFallbackTextModel prefers MindLogic when its key is present',
-    fallback !== null && fallback.provider === 'mindlogic',
-  );
-} else if (config.nvidiaApiKey) {
+if (config.nvidiaApiKey) {
   assert(
     'getFallbackTextModel returns NVIDIA model when key present',
     fallback !== null && fallback.provider === 'nvidia',
@@ -117,8 +112,6 @@ if (process.env.MINDLOGIC_API_KEY) {
 const primary = getPrimaryTextModel('chat');
 if (process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY) {
   assert('getPrimaryTextModel picks gemini when available', primary?.provider === 'gemini');
-} else if (process.env.MINDLOGIC_API_KEY) {
-  assert('getPrimaryTextModel picks mindlogic when only MindLogic is configured', primary?.provider === 'mindlogic');
 } else if (config.nvidiaApiKey) {
   assert('getPrimaryTextModel picks nvidia when only NVIDIA configured', primary?.provider === 'nvidia');
 } else {
@@ -132,12 +125,7 @@ if (process.env.NVIDIA_ENABLED?.trim().toLowerCase() !== 'true') {
 }
 
 // 6. Provider defaults match the production routing contract.
-if (!process.env.MINDLOGIC_MODEL) {
-  assert('MindLogic fallback defaults to Gemini 3.6 Flash', config.mindlogicModel === 'gemini-3.6-flash');
-}
-if (!process.env.MINDLOGIC_CHAT_MODEL) {
-  assert('MindLogic chat defaults to GPT-5.6 Sol', config.mindlogicChatModel === 'gpt-5.6-sol');
-}
+assert('retired gateway key is not exposed to the runtime', !Object.hasOwn(config, 'mindlogicApiKey'));
 if (!process.env.NVIDIA_MODEL) {
   assert('NVIDIA fallback defaults to DeepSeek V4 Pro', config.nvidiaModel === 'deepseek-ai/deepseek-v4-pro');
 }
@@ -146,14 +134,9 @@ if (!process.env.NVIDIA_HEAVY_MODEL) {
 }
 
 // 7. Provider-specific request options preserve tool compatibility.
-const gpt56Options = getGenerationProviderOptions('mindlogic', 'mindlogic:gpt-5.6-sol');
 assert(
-  'MindLogic GPT-5.6 disables Chat Completions reasoning for tool compatibility',
-  gpt56Options?.mindlogic?.reasoningEffort === 'none',
-);
-assert(
-  'MindLogic Gemini fallback does not receive GPT-only reasoning options',
-  getGenerationProviderOptions('mindlogic', 'mindlogic:gemini-3.6-flash') === undefined,
+  'Gemini does not receive other provider reasoning options',
+  getGenerationProviderOptions('gemini', 'gemini-3.6-flash') === undefined,
 );
 const deepseekOptions = getGenerationProviderOptions('nvidia', 'nvidia:deepseek-ai/deepseek-v4-flash');
 assert(

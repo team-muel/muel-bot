@@ -31,7 +31,7 @@ import { runSocialRead, formatSocialReadSection } from './socialRead.js';
 export type MuelAgentResult = {
   text: string;
   model: string;
-  provider: 'gemini' | 'nvidia' | 'mindlogic' | 'groq' | 'none';
+  provider: 'gemini' | 'nvidia' | 'groq' | 'none';
   metadata?: Record<string, unknown>;
 };
 
@@ -267,7 +267,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
 
   // P4 social-read: 잡담 턴에서 생성 전에 저가 판독 1홉 — 수신자/레지스터/확신도를
   // 명시 주입하고, 저확신이면 low-commit 정책. 실패·비활성 시 섹션 생략(동작 불변).
-  const socialRead = !privacyLimited && isLightweightTurn(userText)
+  const socialRead = !privacyLimited && config.chatProvider !== 'unavailable' && isLightweightTurn(userText)
     ? await runSocialRead({ userText, authorName, channelActivity })
     : null;
 
@@ -330,7 +330,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
 
   const tryGenerate = async (
     aiModel: any,
-    provider: 'gemini' | 'nvidia' | 'mindlogic' | 'groq',
+    provider: 'gemini' | 'nvidia' | 'groq',
     modelName: string,
     modelTools: Record<string, any>,
     // 실제 라우팅된 레인 — telemetry 의 model_lane 이 'chat' 으로 고정되면
@@ -400,8 +400,8 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     };
   };
 
-  // 1. Primary lane: provider switches choose MindLogic chat, NVIDIA heavy, or
-  // Gemini. Casual/lightweight turns stay on chat; substantive turns use heavy.
+  // 1. Primary lane: explicit Groq chat, NVIDIA heavy, or Gemini.
+  // Casual/lightweight turns stay on chat; substantive turns use heavy.
   // During the hold, all explicit text stays on the configured chat lane.
   // The length of a question must not change the provider receiving it.
   const chatLane: MuelModelTask = privacyLimited ? CHAT_MODEL_TASK : hasImage
@@ -410,6 +410,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
       ? CHAT_MODEL_TASK
       : 'heavy';
   const groqChatLane = chatLane === 'chat' && config.chatProvider === 'groq';
+  const unavailableChatLane = chatLane === 'chat' && config.chatProvider === 'unavailable';
   const primary = privacyLimited ? getPrivateChatModel() : getLaneModel(chatLane);
   if (primary) {
     try {
@@ -443,8 +444,9 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     providerFailures.push(`${chatLane}:provider-unavailable`);
   }
 
-  // 2. Cross-provider fallback: MindLogic gateway first, then NVIDIA NIM.
-  if (!privacyLimited && !groqChatLane && (config.mindlogicApiKey || config.nvidiaApiKey)) {
+  // 2. Preserve the existing NVIDIA fallback outside the hold, but never
+  // send a chat configured for an unsupported provider anywhere else.
+  if (!privacyLimited && !groqChatLane && !unavailableChatLane && config.nvidiaApiKey) {
     const fallback = getFallbackTextModel(CHAT_MODEL_TASK);
     if (fallback) {
       try {
@@ -462,7 +464,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
     }
   } else {
     providerFailures.push(privacyLimited ? 'fallback:privacy-disabled'
-      : groqChatLane ? 'fallback:groq-policy' : 'fallback:not-configured');
+      : groqChatLane ? 'fallback:groq-policy' : unavailableChatLane ? 'fallback:provider-unavailable' : 'fallback:not-configured');
   }
 
   console.error('[muel-agent] all providers failed', {
