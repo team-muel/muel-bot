@@ -13,6 +13,7 @@ const muelCommands = buildMuelGlobalCommands();
 const muelNames = muelCommands.map((command) => command.name);
 assert.deepEqual(muelNames, [
   '도움말',
+  '편지함',
   '개인정보',
   '구독',
   'ping',
@@ -25,6 +26,7 @@ assert.deepEqual(muelNames, [
   '뮤엘',
 ]);
 assert.equal(new Set(muelNames).size, muelNames.length, 'Muel command names must be unique');
+assert.deepEqual(muelCommands.find(command => command.name === '편지함')?.contexts, [1], 'mailbox registration is BOT_DM only');
 
 const gomdoriNames = buildGomdoriGlobalCommands().map((command) => command.name);
 assert.deepEqual(gomdoriNames, ['ping', '게임', '도감']);

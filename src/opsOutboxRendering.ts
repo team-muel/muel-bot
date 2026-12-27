@@ -1,5 +1,6 @@
 import { AttachmentBuilder, type MessageCreateOptions } from 'discord.js';
 import { z } from 'zod';
+import { mailboxConnectionPart, mailboxConnectionSender } from './mailboxDelivery.js';
 import { renderDiscordComponentsV2 } from './rendering/discordComponentsV2.js';
 import { renderDiscordMessage } from './rendering/discordRenderer.js';
 import { splitForDiscord } from './rendering/discordText.js';
@@ -90,7 +91,15 @@ const noMentions = { parse: [] as [], repliedUser: false };
 /** Build and validate the complete DM plan before the first network send. */
 export function buildOpsPayloads(row: Row, legacyText: string): MessageCreateOptions[] {
   const format = formatSchema.parse(row.format ?? 'text');
-  const parts = row.render_parts == null ? null : partsSchema.parse(row.render_parts);
+  const connectionSender = mailboxConnectionSender(row.kind);
+  // Dedicated connection tests derive their declared source from a fixed kind,
+  // not untrusted arbitrary title/body/render parts. Ordinary reports keep the
+  // existing renderer and producer contract.
+  if (connectionSender && (format !== 'embed' || row.render_parts != null)) {
+    throw new Error('private delivery connection test requires embed without custom render_parts');
+  }
+  const parts = connectionSender ? [mailboxConnectionPart(connectionSender)]
+    : row.render_parts == null ? null : partsSchema.parse(row.render_parts);
   if (parts && (format === 'text' || format === 'file')) {
     throw new Error('render_parts requires auto, card or embed');
   }
