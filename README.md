@@ -71,7 +71,7 @@ Archivist (optional; setting `OWNED_GUILD_ID` enables it):
 - `OWNED_GUILD_ID` — the single operator-owned guild accepted by every archive handler
 - `ARCHIVE_SALT` — stable HMAC secret for pseudonymous author grouping; never rotate it
 - `ARCHIVE_ENC_KEY` — AES-256-GCM key (32 bytes as hex, base64, or UTF-8)
-- `ARCHIVE_POLICY_URL` — Notion transparency page linked by the guild-only `/정책` command
+- `ARCHIVE_POLICY_URL` — public archive policy at `https://muel-tree.vercel.app/privacy/archive`, linked by the guild-only `/정책` command; set explicitly in Render
 - `ARCHIVE_PERSONAL_TOKEN` — separate bearer token for owner-only, read-only REST/MCP access; rotate without changing archive encryption keys
 - `ENABLE_ARCHIVE_BACKFILL` — defaults to `true`; walks every message-capable channel to its first API-visible message and records the full channel/category registry
 - `ARCHIVE_OBJECT_ACCESS_KEY`, `ARCHIVE_OBJECT_SECRET_KEY`, `ARCHIVE_OBJECT_ENDPOINT`, `ARCHIVE_OBJECT_BUCKET`, `ARCHIVE_OBJECT_REGION`, `ARCHIVE_OBJECT_FORCE_PATH_STYLE` — optional S3-compatible attachment mirror. This is provider-neutral (for example R2/B2/S3/MinIO); legacy `NCP_*` variables remain accepted only as migration aliases.
