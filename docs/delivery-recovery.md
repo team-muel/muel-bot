@@ -171,10 +171,15 @@ A Discord send can wait inside discord.js for a rate limit for hours; the row
 deadline does not cancel it. If the process restarts first, the claim stays
 `pending` with no receipt. Once a new process has run for 5 minutes, each tick
 scans a rotating page of up to 5 pending claims made before this process
-started, excluding rows with receipts from recovery. A process-local offset
+started, excluding rows with receipts from recovery. A process-local keyset cursor (claim time, source ID, item ID)
 wraps to the start so oldest inconclusive/partial claims do not permanently
-hide later ones. It checks each eligible claim by reading the real delivery channel for the bot's own message that
-carries the item, from one minute before the claim, up to 500 messages:
+hide later ones, even as previously scanned rows settle. It checks each eligible claim by reading the real delivery channel for the bot's own message that
+carries the item, from one minute before the claim, up to 500 messages.
+Reconciliation uses the immutable claim channel ID, refuses missing or changed
+destinations and mismatched guild/DM owner scope, and never creates a DM to look
+for old receipts. Future claims save the actual resolved channel ID. Updates
+condition on the original claim, target and still-empty receipt array; a late
+receipt wins over an orphan release:
 
 - found: `delivered` with those receipts and a `last_error` note; not resent;
 - not found: `released` with a note; the next tick may claim and send it once;

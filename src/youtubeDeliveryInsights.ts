@@ -113,7 +113,7 @@ export const staleAlertKey = (row: Pick<StaleRow, 'source_id' | 'youtube_id'>): 
  * were never alerted. On a lookup error, keep every row: enqueue's dedupe
  * still stops a second DM.
  */
-export const dropAlreadyAlerted = async (supabase: SupabaseClient, rows: StaleRow[]): Promise<StaleRow[]> => {
+export const dropAlreadyAlerted = async <T extends Pick<StaleRow, 'source_id' | 'youtube_id'>>(supabase: SupabaseClient, rows: T[]): Promise<T[]> => {
   const keys = [...new Set(rows.map(staleAlertKey))];
   const existing = new Set<string>();
   for (let i = 0; i < keys.length; i += DEDUPE_LOOKUP_CHUNK) {
@@ -161,26 +161,30 @@ export const alertStaleYouTubeDeliveries = async (
   if (blocked.error) {
     console.warn('[youtube] blocked source scan failed', blocked.error.message);
   } else {
-    for (const source of (blocked.data ?? []) as Array<{ id: number; last_check_error: string | null }>) {
+    const candidates = ((blocked.data ?? []) as Array<{ id: number; last_check_error: string | null }>).flatMap((source) => {
       const parsed = parseBlockedSourceError(source.last_check_error);
-      // Pending/uncertain rows are handled by the age-filtered ledger scan
-      // above, not a possibly stale source error. Only legacy rows need this
-      // lookup, and even then the authoritative claim must still be old and
-      // unresolved. Never fabricate an age, kind or channel from error text.
-      if (parsed?.status !== 'legacy_claimed' || rows.some((row) => row.source_id === source.id && row.youtube_id === parsed.youtubeId)) continue;
-      const { data: claim, error: lookupError } = await supabase
+      // Pending/uncertain rows already have an age-filtered ledger scan.
+      return parsed?.status === 'legacy_claimed' ? [{ source_id: source.id, youtube_id: parsed.youtubeId }] : [];
+    });
+    const unresolved = await dropAlreadyAlerted(supabase, candidates);
+    // Exact pairs are matched locally after a bounded cross-product query.
+    // 20 unique source IDs x 20 item IDs <= 400 rows (below the API row limit).
+    const BATCH = 20;
+    for (let i = 0; i < unresolved.length; i += BATCH) {
+      const batch = unresolved.slice(i, i + BATCH);
+      const keys = new Set(batch.map(staleAlertKey));
+      const { data: claims, error: lookupError } = await supabase
         .from('muel_youtube_deliveries')
         .select('source_id,youtube_id,kind,status,channel_id,claimed_at')
-        .eq('source_id', source.id)
-        .eq('youtube_id', parsed.youtubeId)
+        .in('source_id', batch.map((claim) => claim.source_id))
+        .in('youtube_id', batch.map((claim) => claim.youtube_id))
         .eq('status', 'legacy_claimed')
-        .lt('claimed_at', cutoff)
-        .maybeSingle();
+        .lt('claimed_at', cutoff);
       if (lookupError) {
         console.warn('[youtube] blocked legacy claim lookup failed', lookupError.message);
         continue;
       }
-      if (claim) rows.push(claim as StaleRow);
+      rows.push(...((claims ?? []) as StaleRow[]).filter((claim) => keys.has(staleAlertKey(claim))));
     }
   }
 

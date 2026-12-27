@@ -33,6 +33,7 @@ export type OrphanRow = {
   source_id: number;
   youtube_id: string;
   kind: string;
+  channel_id: string | null;
   claimed_at: string;
   message_receipts: unknown;
 };
@@ -48,7 +49,9 @@ export type FindDeliveredMessages = (row: OrphanRow, sinceIso: string) => Promis
 
 export type ReconcileOutcome = { delivered: number; released: number; untouched: number };
 
-const hasReceipts = (value: unknown): boolean => Array.isArray(value) && value.length > 0;
+const hasNoReceipts = (value: unknown): boolean => Array.isArray(value) && value.length === 0;
+
+export type OrphanScanCursor = { after: Pick<OrphanRow, 'claimed_at' | 'source_id' | 'youtube_id'> | null };
 
 export const processStartedAtMs = (now = Date.now(), uptimeSeconds = process.uptime()): number =>
   now - uptimeSeconds * 1000;
@@ -63,35 +66,52 @@ export const RECOVERED_NOTE = 'auto-reconciled: claim orphaned by a restart; the
 export const reconcileOrphanedYouTubeDeliveries = async (
   supabase: SupabaseClient,
   findDeliveredMessages: FindDeliveredMessages,
-  options: { now?: number; startedAtMs?: number; scanCursor?: { offset: number } } = {},
+  options: { now?: number; startedAtMs?: number; scanCursor?: OrphanScanCursor } = {},
 ): Promise<ReconcileOutcome> => {
   const now = options.now ?? Date.now();
   const startedAtMs = options.startedAtMs ?? processStartedAtMs(now);
   const outcome: ReconcileOutcome = { delivered: 0, released: 0, untouched: 0 };
   if (now - startedAtMs < ORPHAN_MIN_UPTIME_MS) return outcome;
 
-  const offset = options.scanCursor?.offset ?? 0;
-  const { data, error } = await supabase
-    .from('muel_youtube_deliveries')
-    .select('source_id,youtube_id,kind,claimed_at,message_receipts')
+  const baseQuery = () => supabase.from('muel_youtube_deliveries')
+    .select('source_id,youtube_id,kind,channel_id,claimed_at,message_receipts')
     .eq('status', 'pending')
     .lt('claimed_at', new Date(startedAtMs).toISOString())
     .order('claimed_at', { ascending: true })
     .order('source_id', { ascending: true })
-    .order('youtube_id', { ascending: true })
-    .range(offset, offset + ORPHAN_PER_TICK - 1);
-  if (error) {
-    console.warn('[youtube] orphan claim scan failed', error.message);
-    return outcome;
+    .order('youtube_id', { ascending: true });
+  const after = options.scanCursor?.after;
+  // Read the lexicographic successor in three bounded, parameterized queries
+  // rather than an offset that moves when earlier claims settle or disappear.
+  const builders = after ? [
+    () => baseQuery().eq('claimed_at', after.claimed_at).eq('source_id', after.source_id).gt('youtube_id', after.youtube_id),
+    () => baseQuery().eq('claimed_at', after.claimed_at).gt('source_id', after.source_id),
+    () => baseQuery().gt('claimed_at', after.claimed_at),
+  ] : [baseQuery];
+  const page: OrphanRow[] = [];
+  for (const build of builders) {
+    const { data, error } = await build().limit(ORPHAN_PER_TICK - page.length);
+    if (error) {
+      console.warn('[youtube] orphan claim scan failed', error.message);
+      return outcome;
+    }
+    page.push(...((data ?? []) as OrphanRow[]));
+    if (page.length === ORPHAN_PER_TICK) break;
   }
-  const page = (data ?? []) as OrphanRow[];
-  // Do not scan the same oldest inconclusive/partial claims forever. The
-  // cursor is process-local and wraps; no claim is skipped permanently.
-  // Increment before external reads, even if the caller's deadline fires.
-  if (options.scanCursor) options.scanCursor.offset = page.length === ORPHAN_PER_TICK ? offset + page.length : 0;
-  const rows = page.filter((row) => !hasReceipts(row.message_receipts));
+  // Advance before external reads so an inconclusive claim does not monopolize
+  // the next tick. Once the end of the ordered scan is reached, wrap to the start.
+  if (options.scanCursor) {
+    const last = page.at(-1);
+    options.scanCursor.after = page.length === ORPHAN_PER_TICK && last
+      ? { claimed_at: last.claimed_at, source_id: last.source_id, youtube_id: last.youtube_id }
+      : null;
+  }
+  const rows = page.filter((row) => hasNoReceipts(row.message_receipts));
 
   for (const row of rows) {
+    // A historical claim without a recorded destination cannot safely be
+    // matched to Discord or proved absent.
+    if (!row.channel_id) { outcome.untouched += 1; continue; }
     let found: FoundReceipt[];
     try {
       const since = new Date(Date.parse(row.claimed_at) - ORPHAN_SEARCH_SKEW_MS).toISOString();
@@ -118,6 +138,8 @@ export const reconcileOrphanedYouTubeDeliveries = async (
       .eq('youtube_id', row.youtube_id)
       .eq('status', 'pending')
       .eq('claimed_at', row.claimed_at)
+      .eq('channel_id', row.channel_id)
+      .eq('message_receipts', '[]')
       .select('youtube_id');
     if (updateError || !Array.isArray(updated) || updated.length !== 1) {
       outcome.untouched += 1;

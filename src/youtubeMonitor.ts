@@ -38,6 +38,7 @@ import {
   serializedMessageMentions,
   type FindDeliveredMessages,
   type FoundReceipt,
+  type OrphanScanCursor,
 } from './youtubeOrphanReconcile.js';
 import {
   alertStaleYouTubeDeliveries,
@@ -73,7 +74,7 @@ let lifecycleRunning = false;
 let insightsTimer: NodeJS.Timeout | null = null;
 let insightsRunning = false;
 let running = false;
-const orphanScanCursor = { offset: 0 };
+const orphanScanCursor: OrphanScanCursor = { after: null };
 let lastTickStartedAt: string | null = null;
 let lastTickFinishedAt: string | null = null;
 let lastTickStatus: 'idle' | 'success' | 'error' | 'restricted' = 'idle';
@@ -467,7 +468,7 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
     return 0;
   }
 
-  const channel = await resolveDeliveryDestination(client, row);
+  let channel: SendableChannel | null = null;
   const privateRow = isPrivateRow(row);
 
   let sent = 0;
@@ -489,6 +490,7 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
       continue;
     }
 
+    channel ??= await resolveDeliveryDestination(client, row);
     let videoMetadata: YouTubeVideoMetadata | null = null;
     if (config.youtubeDataApiKey) {
       try {
@@ -516,7 +518,7 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
       sourceId: row.id,
       youtubeId: latest.id,
       kind: isShorts ? 'shorts' : 'video',
-      channelId: row.channel_id,
+      channelId: channel.id,
       insight: insightColumns({
         editMode: 'none',
         editModel: null,
@@ -720,7 +722,7 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     sourceId: row.id,
     youtubeId: latest.id,
     kind: 'community_post',
-    channelId: row.channel_id,
+    channelId: channel.id,
     insight: editInsight,
   });
   if (!claimed) {
@@ -836,6 +838,35 @@ type HistoryReader = {
  * an orphaned claim's item. Throws when the window can't be read in full, so
  * the reconciler leaves the claim alone instead of guessing.
  */
+/**
+ * The persisted claim target is the only channel that may be examined. A
+ * changed source target, unprovable scope, or missing channel is inconclusive.
+ * Unlike normal private delivery, reconciliation must never create or switch DMs.
+ */
+export const resolveOrphanClaimChannel = async (
+  client: Pick<Client, 'channels'>,
+  source: Pick<SourceRow, 'id' | 'user_id' | 'guild_id' | 'channel_id'>,
+  claimedChannelId: string | null,
+): Promise<SendableChannel> => {
+  if (!claimedChannelId || source.channel_id !== claimedChannelId) {
+    throw new Error('orphan delivery channel is absent or differs from the current source');
+  }
+  const channel = await client.channels.fetch(claimedChannelId);
+  if (!isSendable(channel) || channel.id !== claimedChannelId) {
+    throw new Error('orphan delivery channel is not readable');
+  }
+  if (source.guild_id !== null) {
+    if (!('guildId' in channel) || channel.guildId !== source.guild_id) {
+      throw new Error('orphan delivery guild scope changed');
+    }
+  } else {
+    if (!source.user_id || channel.type !== ChannelType.DM || !('recipientId' in channel) || channel.recipientId !== source.user_id) {
+      throw new Error('orphan delivery owner DM scope cannot be established');
+    }
+  }
+  return channel;
+};
+
 export const findDeliveredYouTubeMessages = (client: Client): FindDeliveredMessages => async (row, sinceIso) => {
   const botId = client.user?.id;
   if (!botId) throw new Error('bot user is not ready');
@@ -845,8 +876,8 @@ export const findDeliveredYouTubeMessages = (client: Client): FindDeliveredMessa
     .eq('id', row.source_id)
     .maybeSingle();
   if (error) throw new Error(`source lookup failed: ${error.message}`);
-  if (!source?.channel_id) throw new Error(`source ${row.source_id} has no delivery channel`);
-  const channel = await resolveDeliveryDestination(client, source as Pick<SourceRow, 'id' | 'user_id' | 'guild_id' | 'channel_id'>);
+  if (!source) throw new Error(`source ${row.source_id} does not exist`);
+  const channel = await resolveOrphanClaimChannel(client, source as Pick<SourceRow, 'id' | 'user_id' | 'guild_id' | 'channel_id'>, row.channel_id);
   const history = (channel as unknown as { messages?: Partial<HistoryReader> }).messages;
   if (typeof history?.fetch !== 'function') throw new Error('delivery channel history is not readable');
   const reader = history as HistoryReader;

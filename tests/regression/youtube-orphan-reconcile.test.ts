@@ -26,12 +26,17 @@ function store(initial: Row[]) {
           eq: (field: string, value: unknown) => { filter[`eq:${field}`] = value; return chain; },
           lt: (field: string, value: unknown) => { filter[`lt:${field}`] = value; return chain; },
           order: () => chain,
-          range: async (from: number, to: number) => {
+          gt: (field: string, value: unknown) => { filter[`gt:${field}`] = value; return chain; },
+          limit: async (n: number) => {
             queries.push(filter);
             const data = rows
-              .filter((row) => row.status === filter['eq:status'] && row.claimed_at < String(filter['lt:claimed_at']))
-              .slice(from, to + 1)
-              .map((row) => ({ ...row }));
+              .filter((row) => Object.entries(filter).every(([key, value]) => {
+                const [op, field] = key.split(':');
+                const actual = (row as unknown as Record<string, any>)[field!];
+                return op === 'eq' ? actual === value : op === 'lt' ? actual < value! : actual > value!;
+              }))
+              .sort((a, b) => a.claimed_at.localeCompare(b.claimed_at) || a.source_id - b.source_id || a.youtube_id.localeCompare(b.youtube_id))
+              .slice(0, n).map((row) => ({ ...row }));
             return { data, error: null };
           },
         };
@@ -42,7 +47,7 @@ function store(initial: Row[]) {
         const chain = {
           eq: (field: string, value: unknown) => { match[field] = value; return chain; },
           select: async () => {
-            const hit = rows.filter((row) => Object.entries(match).every(([k, v]) => (row as Record<string, unknown>)[k] === v));
+            const hit = rows.filter((row) => Object.entries(match).every(([k, v]) => k === 'message_receipts' ? JSON.stringify(row.message_receipts) === v : (row as Record<string, unknown>)[k] === v));
             for (const row of hit) Object.assign(row, patch);
             return { data: hit.map((row) => ({ youtube_id: row.youtube_id })), error: null };
           },
@@ -58,6 +63,7 @@ const orphan = (over: Partial<Row> = {}): Row => ({
   source_id: 16,
   youtube_id: 'UgkxOrphanedPost123',
   kind: 'community_post',
+  channel_id: '9',
   claimed_at: '2026-12-11T23:17:39.000Z',
   message_receipts: [],
   status: 'pending',
@@ -152,15 +158,50 @@ test('bounded rotation reaches a later source even when the oldest rows have rec
     orphan({ youtube_id: `old${i}`, message_receipts: i < ORPHAN_PER_TICK ? [{ message_id: '1' }] : [] }));
   const later = orphan({ source_id: 4, youtube_id: 'source4', claimed_at: '2026-12-12T00:00:00Z' });
   const db = store([...first, later]);
-  const scanCursor = { offset: 0 };
+  const scanCursor = { after: null };
   const seen: string[] = [];
   const finder = async (row: OrphanRow) => { seen.push(row.youtube_id); if (row.source_id !== 4) throw new Error('inconclusive'); return [{ message_id: 'proof', channel_id: '9' }]; };
   assert.deepEqual(await reconcileOrphanedYouTubeDeliveries(db.client, finder, { now: NOW, startedAtMs: START, scanCursor }), { delivered: 0, released: 0, untouched: 0 });
-  assert.equal(scanCursor.offset, ORPHAN_PER_TICK);
+  assert.equal((scanCursor.after as { youtube_id: string } | null)?.youtube_id, 'old4');
   assert.equal((await reconcileOrphanedYouTubeDeliveries(db.client, finder, { now: NOW, startedAtMs: START, scanCursor })).untouched, ORPHAN_PER_TICK);
   assert.equal((await reconcileOrphanedYouTubeDeliveries(db.client, finder, { now: NOW, startedAtMs: START, scanCursor })).delivered, 1);
-  assert.equal(scanCursor.offset, 0);
+  assert.equal(scanCursor.after, null);
   assert.equal(db.rows.at(-1)?.status, 'delivered');
   assert.ok(db.rows.slice(0, -1).every(row => row.status === 'pending'));
   assert.equal(seen.filter(id => id === 'source4').length, 1);
+});
+
+
+test('a newly checkpointed receipt wins over a concurrent orphan release', async () => {
+  const db = store([orphan()]);
+  const out = await reconcileOrphanedYouTubeDeliveries(db.client, async () => {
+    db.rows[0]!.message_receipts = [{ message_id: 'late-receipt', channel_id: '9' }];
+    return [];
+  }, { now: NOW, startedAtMs: START });
+  assert.equal(out.released, 0);
+  assert.equal(out.untouched, 1);
+  assert.equal(db.rows[0]!.status, 'pending');
+  assert.deepEqual(db.rows[0]!.message_receipts, [{ message_id: 'late-receipt', channel_id: '9' }]);
+});
+
+test('missing immutable delivery destination leaves the claim untouched', async () => {
+  const db = store([orphan({ channel_id: null })]);
+  const out = await reconcileOrphanedYouTubeDeliveries(db.client, async () => { assert.fail('must not look in an unprovable channel'); }, { now: NOW, startedAtMs: START });
+  assert.deepEqual(out, { delivered: 0, released: 0, untouched: 1 });
+  assert.equal(db.rows[0]!.status, 'pending');
+});
+
+test('keyset rotation does not skip successors when the first page settles, including equal timestamps', async () => {
+  const rows = Array.from({ length: ORPHAN_PER_TICK * 2 }, (_, i) =>
+    orphan({ source_id: i < ORPHAN_PER_TICK + 2 ? 4 : 5, youtube_id: `item${String(i).padStart(2, '0')}` }));
+  const db = store(rows);
+  const scanCursor = { after: null };
+  const seen: string[] = [];
+  const finder = async (row: OrphanRow) => { seen.push(row.youtube_id); return [{ message_id: 'proof', channel_id: '9' }]; };
+  assert.equal((await reconcileOrphanedYouTubeDeliveries(db.client, finder, { now: NOW, startedAtMs: START, scanCursor })).delivered, ORPHAN_PER_TICK);
+  // The first page is no longer in the pending result. The next page must
+  // begin after its key, not jump forward by the old positional offset.
+  assert.equal((await reconcileOrphanedYouTubeDeliveries(db.client, finder, { now: NOW, startedAtMs: START, scanCursor })).delivered, ORPHAN_PER_TICK);
+  assert.deepEqual(seen, rows.map(r => r.youtube_id));
+  assert.equal(db.rows.filter(r => r.status === 'pending').length, 0);
 });

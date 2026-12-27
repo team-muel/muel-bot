@@ -5,7 +5,7 @@ process.env.SUPABASE_URL = 'https://example.supabase.co';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-key';
 process.env.YOUTUBE_COMMUNITY_ENABLED = 'false';
 const { recordSupabaseDataApiSuccess } = await import('../../src/serviceRestriction.js');
-const { runYouTubeMonitorTick, getYouTubeMonitorStatus } = await import('../../src/youtubeMonitor.js');
+const { runYouTubeMonitorTick, getYouTubeMonitorStatus, resolveOrphanClaimChannel } = await import('../../src/youtubeMonitor.js');
 
 test('row failures produce an error tick and disabled community is distinct from an empty result', async (t) => {
   const patches: any[] = [];
@@ -165,4 +165,23 @@ test('source 4 pending claim blocks only its own ambiguous item, then resumes at
   assert.equal(deliveries.get('4:next').status, 'delivered');
   assert.equal(watchRequests, 3, 'only the new item needs another probe');
   assert.equal(getYouTubeMonitorStatus().lastTickFailed, 0);
+});
+
+
+test('orphan history cannot be searched in a changed or unproven destination', async () => {
+  let fetches = 0;
+  const source = { id: 4, channel_id: 'A', guild_id: 'guild', user_id: null };
+  const channel = { id: 'A', guildId: 'guild', type: 0, send: async () => {} };
+  const client = { channels: { fetch: async () => { fetches++; return channel; } } } as never;
+  await assert.rejects(resolveOrphanClaimChannel(client, { ...source, channel_id: 'B' }, 'A'), /differs/);
+  await assert.rejects(resolveOrphanClaimChannel(client, source, null), /absent/);
+  assert.equal(fetches, 0, 'do not inspect a changed or unrecorded channel');
+  assert.equal(await resolveOrphanClaimChannel(client, source, 'A'), channel);
+  await assert.rejects(resolveOrphanClaimChannel(client, { ...source, guild_id: 'other' }, 'A'), /scope changed/);
+  const privateSource = { id: 5, guild_id: null, channel_id: 'D', user_id: 'owner' };
+  const dm = { id: 'D', recipientId: 'different', type: 1, send: async () => {} };
+  const dmClient = { channels: { fetch: async () => dm } } as never;
+  await assert.rejects(resolveOrphanClaimChannel(dmClient, privateSource, 'D'), /scope cannot/);
+  dm.recipientId = 'owner';
+  assert.equal(await resolveOrphanClaimChannel(dmClient, privateSource, 'D'), dm);
 });
