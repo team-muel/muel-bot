@@ -22,7 +22,3 @@ create index if not exists muel_jobs_running_locked_idx
 --        on archive.messages (guild_id, channel_id, created_at desc);
 drop index if exists archive.archive_messages_content_trgm_idx;
 drop index if exists archive.archive_messages_guild_channel_created_idx;
-
--- 3. On-demand index suggestions. It runs no background worker and depends on
---    hypopg, which is already installed.
-create extension if not exists index_advisor with schema extensions;
