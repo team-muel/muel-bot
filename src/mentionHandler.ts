@@ -1,3 +1,6 @@
+import {
+  getConversationWindows, handleWindowCommand, loadDmExchanges, REPLY_FAILED_TEXT, windowScopeOf, type WindowTicket,
+} from './conversationWindow.js';
 import { withDeadline } from './utils/deadline.js';
 import { isPrivacyHoldActive, isExplicitPrivacyRequest, minimizeDiscordPrompt, privacyNotice } from './privacyHold.js';
 import crypto from 'node:crypto';
@@ -138,7 +141,7 @@ const pickUnknownField = (record: Record<string, unknown> | undefined, key: stri
 const BARE_MENTION_PROMPT =
   '(사용자가 본문 없이 나를 불렀어. 최근 대화 맥락을 보고 짧게 자연스럽게 먼저 말을 걸거나, 도울 게 있는지 캐릭터답게 물어봐. 맥락이 마땅치 않으면 가볍게 인사만.)';
 
-/** No channel history, persistent chat, personalization, or telemetry on this path. An explicit operator delivery-alert reply can read exact bookkeeping locally without AI. */
+/** No persistent chat, personalization, or telemetry on this path. The short conversation window applies only where its privacy stage is released. An explicit operator delivery-alert reply can read exact bookkeeping locally without AI. */
 const handlePrivacyLimitedMention = async (client: Client<true>, message: Message): Promise<void> => {
   const text = minimizeDiscordPrompt(stripBotMention(message.content, client.user.id).replace(/^[!/]muel(?:\s+|$)/, ''));
   if (text === '개인정보' || text === '/개인정보') {
@@ -148,9 +151,18 @@ const handlePrivacyLimitedMention = async (client: Client<true>, message: Messag
     });
     return;
   }
+  const windows = getConversationWindows();
+  const scope = windowScopeOf(message);
+  const control = await handleWindowCommand(windows, {
+    scope, userId: message.author.id, text, at: message.createdTimestamp,
+  });
+  if (control) {
+    await message.reply({ content: control, allowedMentions: { parse: [], repliedUser: false } });
+    return;
+  }
   if (!text) {
     await message.reply({
-      content: message.attachments.size > 0 ? '개인정보 보호 모드에서는 첨부 분석이 잠시 중단됐어. 질문을 텍스트로 보내줘.' : '어떤 도움이 필요해? 예를 들어 “이 문장을 두 줄로 줄여줘”처럼 질문과 내용을 함께 보내줘. 지금은 이번 메시지만 읽어. 자세한 안내는 /개인정보에서 볼 수 있어.',
+      content: message.attachments.size > 0 ? '개인정보 보호 모드에서는 첨부 분석이 잠시 중단됐어. 질문을 텍스트로 보내줘.' : '어떤 도움이 필요해? 예를 들어 “이 문장을 두 줄로 줄여줘”처럼 질문과 내용을 함께 보내줘. ' + (windows.isReleased(scope) ? '이 대화는 짧게만 기억해.' : '지금은 이번 메시지만 읽어.') + ' 자세한 안내는 /개인정보에서 볼 수 있어.',
       allowedMentions: { parse: [], repliedUser: false },
     });
     return;
@@ -160,6 +172,7 @@ const handlePrivacyLimitedMention = async (client: Client<true>, message: Messag
     await message.reply({ content: formatLimitReplyMessage(limit), allowedMentions: { parse: [], repliedUser: false } });
     return;
   }
+  let ticket: WindowTicket | null = null;
   try {
     const explanation = await operatorDeliveryAlertResponse({
       owner: Boolean(mailboxOwner(gatewayMailboxScope(config.opsOperatorDiscordUserId,
@@ -176,15 +189,23 @@ const handlePrivacyLimitedMention = async (client: Client<true>, message: Messag
       await message.reply({ content: explanation, allowedMentions: { parse: [], repliedUser: false } });
       return;
     }
+    // Null while the scope's privacy stage is held, after an opt-out, or when the
+    // opt-out record cannot be read. The reply then uses the current text only.
+    ticket = await windows.prepare({
+      scope, userId: message.author.id, messageId: message.id, text, at: message.createdTimestamp,
+      loadHistory: () => loadDmExchanges(message, client.user.id),
+    });
     const reply = await withDeadline(generateMuelReply({
-      mode: 'text-only', userText: text,
+      mode: 'text-only', userText: text, window: ticket?.context ?? null,
     }), config.mentionReplyTimeoutMs, 'privacyLimitedReply');
     const chunks = toDiscordReplyChunks(reply.text);
     const sent = await message.reply({ content: chunks[0]!, allowedMentions: { parse: [], repliedUser: false } });
     if (chunks.length > 1) await deliverOverflowChunks(message, sent, chunks.slice(1), { threadName: '이어서 말할게' });
+    if (ticket) windows.commit(ticket, { text: reply.text, messageId: sent.id, at: sent.createdTimestamp });
   } catch {
+    if (ticket) windows.abandon(ticket);
     console.warn('[muel-privacy] direct reply failed');
-    await message.reply({ content: '지금은 답변을 생성하지 못했어. 나중에 다시 물어봐줘.', allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+    await message.reply({ content: REPLY_FAILED_TEXT, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
   } finally {
     limit.release();
   }
