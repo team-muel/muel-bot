@@ -57,10 +57,6 @@ services:
         value: "768"
       - key: HUB_URL
         value: https://muel-tree.vercel.app
-      # NVIDIA NIM stays off unless this is "true" (config.ts gates the key on
-      # it; while off, the heavy lane and boot healthcheck never call NVIDIA).
-      - key: NVIDIA_ENABLED
-        value: "false"
       - key: NVIDIA_API_KEY
         sync: false
       - key: NVIDIA_MODEL

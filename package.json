@@ -49,7 +49,7 @@
     "test:regression:wiki": "node --import tsx --test tests/regression/wiki-reader.test.ts",
     "test:regression:support": "node --import tsx --test tests/regression/support-inbox.test.ts",
     "test:regression:member-left": "node --import tsx --test tests/regression/member-left.test.ts",
-    "test:regression:memory-window": "node --import tsx --test tests/regression/memory-window.test.ts"
+    "test:regression:memory-window": "node --import tsx --test tests/regression/memory-window.test.ts tests/regression/conversation-window.test.ts"
   },
   "engines": {
     "node": ">=24"

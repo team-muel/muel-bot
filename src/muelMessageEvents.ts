@@ -5,6 +5,7 @@ import { createGameModeStore, gameModeGate, gameModeCard } from './fakeAiModeGat
 import { ChannelType } from 'discord.js';
 import { gatewayMailboxScope, mailboxGate, createSupabaseMailboxStore } from './mailboxMode.js';
 import { handleMuelMention, shouldMuelRespond } from './mentionHandler.js';
+import { getConversationWindows } from './conversationWindow.js';
 import { pushMessage } from './channelBuffer.js';
 import { getSupabaseClient } from './supabase.js';
 import { isNegativeEmoji, recordFeedbackSignal } from './feedbackSignals.js';
@@ -94,6 +95,8 @@ export const registerMuelMessageEvents = (client: Client): void => {
   });
 
   onSafeDiscordEvent(client, Events.MessageUpdate, async (oldMessage, newMessage) => {
+    // Link previews also fire updates; only a real edit makes the kept text stale.
+    if (newMessage.editedTimestamp) getConversationWindows().forgetMessage(newMessage.id);
     try {
       await archiveMessageUpdate(oldMessage, newMessage);
     } catch (error) {
@@ -102,11 +105,16 @@ export const registerMuelMessageEvents = (client: Client): void => {
   });
 
   onSafeDiscordEvent(client, Events.MessageDelete, async (message) => {
+    getConversationWindows().forgetMessage(message.id);
     try {
       await archiveMessageDelete(message);
     } catch (error) {
       console.warn('[archivist] messageDelete failed', { messageId: message.id, error });
     }
+  });
+
+  onSafeDiscordEvent(client, Events.MessageBulkDelete, async (messages) => {
+    for (const id of messages.keys()) getConversationWindows().forgetMessage(id);
   });
 
   onSafeDiscordEvent(client, Events.MessageReactionAdd, async (reaction, user) => {

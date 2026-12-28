@@ -1,7 +1,11 @@
+import { isPrivacyStageReleased } from './privacyHold.js';
+
 export const commandHelp = (hubUrl: string, http = false): string => [
     '**질문하기**',
     '예시 · @Muel 이 공지를 세 줄로 요약해 줘. 공지 내용을 같은 메시지에 붙여 줘.',
-    '현재 질문만 읽어. 민감한 정보와 개인 연락처는 빼 줘.',
+    isPrivacyStageReleased('L2')
+      ? 'DM에서는 최근 대화를 짧게 기억하고, 서버에서는 현재 질문만 읽어. 민감한 정보와 개인 연락처는 빼 줘. DM에 “맥락 끄기”라고 보내면 꺼져.'
+      : '현재 질문만 읽어. 민감한 정보와 개인 연락처는 빼 줘.',
     '',
     '**유튜브 알림 받기**',
     '`/구독`에서 추가를 고르고 종류와 채널 링크를 넣어.',

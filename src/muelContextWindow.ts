@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { CAPABILITY_BOUNDARIES_COMPACT, formatCapabilityRegistryForPrompt } from './capabilities.js';
 import { retrieveRelevantMemories, retrieveDirectMemoText } from './memoryRetriever.js';
 import { fetchSocialProfileText } from './socialProfile.js';
+import { formatWindowBackground, type ConversationWindowContext } from './conversationWindow.js';
 import type { UIMessage, UserHistorySummary } from './muelConversationStore.js';
 
 export type MentionedUserContext = {
@@ -51,6 +52,8 @@ export type BuildMuelContextWindowOptions = {
   /** Skip every database-backed personalization read during a known DB outage. */
   skipDatabaseContext?: boolean;
   privacyLimited?: boolean;
+  /** Released conversation window (conversationWindow.ts). Only read on the privacy path. */
+  privacyWindow?: ConversationWindowContext | null;
 };
 
 const LIGHTWEIGHT_TURN_MAX_CHARS = 24;
@@ -250,7 +253,10 @@ export const buildMuelContextWindow = async (
     pushSection('capabilities', formatCapabilityRegistryForPrompt(), false);
   }
 
-  if (opts.privacyLimited) {
+  if (opts.privacyLimited && opts.privacyWindow) {
+    pushSection('privacyWindow', 'Privacy mode: answer from the current question and this conversation window only. No stored profile, other channels, server data, or browsing.');
+    pushSection('windowBackground', formatWindowBackground(opts.privacyWindow));
+  } else if (opts.privacyLimited) {
     pushSection('privacyLimited', 'Privacy mode: answer only the current question. No stored memory, channel history, server data, browsing, or personalization. Do not claim these are available.');
   } else if (opts.skipDatabaseContext || !opts.supabase) {
     pushSection('databaseDegraded', [
@@ -319,7 +325,15 @@ export const buildMuelContextWindow = async (
   }
 
   const { messages, hasImage } = opts.privacyLimited
-    ? { messages: [{ role: 'user', content: [{ type: 'text', text: opts.userText }] }], hasImage: false }
+    ? {
+      messages: [
+        ...(opts.privacyWindow?.recent ?? []).map((turn) => ({
+          role: turn.role, content: [{ type: 'text', text: turn.text }],
+        })),
+        { role: 'user', content: [{ type: 'text', text: opts.userText }] },
+      ],
+      hasImage: false,
+    }
     : buildConversationMessages(opts.history, maxMessages, opts.authorName);
 
   if (hasImage) {
