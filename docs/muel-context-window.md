@@ -14,6 +14,9 @@ current turn.
 - Keep channel/thread catch-up behind explicit intent and read-only tools.
 - Log safe diagnostics about what was included without storing raw prompt text.
 
+The short-term, summary and topic windows for live conversations are described in
+[conversation-window.md](conversation-window.md).
+
 ## Current Builder
 
 `src/muelContextWindow.ts` owns the context-window policy used by

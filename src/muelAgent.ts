@@ -1,6 +1,6 @@
 import { generateText, isStepCount } from 'ai';
 import { config } from './config.js';
-import { PRIVACY_LIMITED_SYSTEM_PROMPT } from './privacyHold.js';
+import { PRIVACY_LIMITED_SYSTEM_PROMPT, PRIVACY_WINDOW_SYSTEM_PROMPT } from './privacyHold.js';
 import { describeGroqFailure } from './groqRouting.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { UserHistorySummary, UIMessage } from './muelConversationStore.js';
@@ -26,6 +26,7 @@ import {
   isLightweightTurn,
   type MentionedUserContext,
 } from './muelContextWindow.js';
+import type { ConversationWindowContext } from './conversationWindow.js';
 import { runSocialRead, formatSocialReadSection } from './socialRead.js';
 
 export type MuelAgentResult = {
@@ -213,15 +214,17 @@ type Conversation = {
   databaseAvailable: boolean;
 };
 
-// A limited request carries no Discord identity, images or conversation data.
+// A limited request carries no Discord identity, images or stored conversation.
+// `window` is set only where the matching privacy stage has been released.
 type ReplyRequest = { userText: string } & (
   | (Conversation & { supabase: SupabaseClient })
-  | { mode: 'text-only'; supabase?: never }
+  | { mode: 'text-only'; supabase?: never; window?: ConversationWindowContext | null }
 );
 
 export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgentResult> => {
   const { userText, supabase } = request;
   const privacyLimited = request.mode === 'text-only';
+  const privacyWindow = request.mode === 'text-only' ? request.window ?? null : null;
   const context: Conversation = request.mode === 'conversation' ? request : {
     mode: 'conversation', chatId: '', authorName: '이용자', history: [],
     guildId: null, relevantUserIds: [], currentChannelId: null, databaseAvailable: false,
@@ -273,7 +276,8 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
 
   const contextWindow = await buildMuelContextWindow({
     supabase: supabase ?? null,
-    baseSystemPrompt: privacyLimited ? PRIVACY_LIMITED_SYSTEM_PROMPT : composeSystemPrompt(),
+    baseSystemPrompt: privacyWindow ? PRIVACY_WINDOW_SYSTEM_PROMPT
+      : privacyLimited ? PRIVACY_LIMITED_SYSTEM_PROMPT : composeSystemPrompt(),
     userText,
     authorName,
     history,
@@ -287,6 +291,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
       : undefined,
     skipDatabaseContext: !databaseAvailable,
     privacyLimited,
+    privacyWindow,
   });
   const {
     system,
