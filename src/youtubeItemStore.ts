@@ -205,8 +205,9 @@ export async function claimYouTubeDelivery(
 }
 
 /**
- * A claim the reconciler proved absent from Discord after the process that
- * owned it restarted. It may be claimed again; it never advances a cursor.
+ * A claim whose message is proven never to have been accepted by Discord: every
+ * attempt was refused with HTTP 429 (or, historically, the reconciler proved it
+ * absent). It may be claimed again; it never advances a cursor.
  */
 export const RELEASED_STATE = 'released';
 
@@ -306,6 +307,12 @@ export function createYouTubeDeliveryRecorder(
     async complete() {
       if (receipts.length === 0) throw new Error('Cannot complete delivery without a Discord receipt');
       await update({ status: 'delivered', delivered_at: new Date().toISOString(), message_receipts: [...receipts], last_error: null });
+    },
+    /** Give the claim back after Discord refused every attempt. */
+    async release(error: unknown) {
+      if (receipts.length > 0) throw new Error('Cannot release a delivery with a Discord receipt');
+      await update({ status: RELEASED_STATE,
+        last_error: (error instanceof Error ? error.message : String(error)).slice(0, 1000) });
     },
     async uncertain(error: unknown) {
       await update({ status: 'uncertain', message_receipts: [...receipts],

@@ -34,6 +34,7 @@ import { renewYouTubeWebSubSubscriptions } from './youtubeWebSub.js';
 import { runYouTubeApiDataLifecycle } from './youtubeLifecycle.js';
 import { mapWithConcurrency } from './utils/concurrency.js';
 import { withDeadline } from './utils/deadline.js';
+import { assertDiscordNotBlocked, DiscordSendDeferredError, getDiscordBlockedUntil, sendOrDefer } from './discordHostBlock.js';
 import {
   reconcileOrphanedYouTubeDeliveries,
   type FindDeliveredMessages,
@@ -74,6 +75,7 @@ let lifecycleRunning = false;
 let insightsTimer: NodeJS.Timeout | null = null;
 let insightsRunning = false;
 let running = false;
+let resumeTimer: NodeJS.Timeout | null = null;
 const orphanScanCursor: OrphanScanCursor = { after: null };
 let lastTickStartedAt: string | null = null;
 let lastTickFinishedAt: string | null = null;
@@ -481,6 +483,8 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
       await updateRow(row, candidate);
       continue;
     }
+    // Nothing can be sent during a host-level block. Leave the item unclaimed.
+    assertDiscordNotBlocked();
     // Shorts remain a discovery by-product. Probe only a genuinely new upload,
     // then advance the source cursor without caching or delivering it.
     const isShorts = await detectShortsVideo(candidate.id);
@@ -554,12 +558,18 @@ const processVideoRow = async (client: Client, row: SourceRow, onDelivered: () =
     const delivery = createYouTubeDeliveryRecorder(getSupabaseClient(), { sourceId: row.id, youtubeId: latest.id });
     let sentMessage: { id?: string };
     try {
-      sentMessage = await channel.send(payload);
+      const destination = channel;
+      sentMessage = await sendOrDefer(() => destination.send(payload));
       await delivery.record(sentMessage);
       await delivery.complete();
       onDelivered();
     } catch (error) {
-      await delivery.uncertain(error).catch((checkpointError) => console.warn('[youtube] delivery needs reconciliation; checkpoint failed', checkpointError));
+      try {
+        if (error instanceof DiscordSendDeferredError) await delivery.release(error);
+        else await delivery.uncertain(error);
+      } catch (checkpointError) {
+        console.warn('[youtube] delivery needs reconciliation; checkpoint failed', checkpointError);
+      }
       throw error;
     }
 
@@ -623,6 +633,8 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     await updateRow(row, latest);
     return 0;
   }
+  // Checked before the AI edit so a blocked post is not re-edited every tick.
+  assertDiscordNotBlocked();
 
   const channel = await resolveDeliveryDestination(client, row);
   const privateRow = isPrivateRow(row);
@@ -755,7 +767,7 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     });
   };
   const sentMessage = await deliverCommunityMessages(messages, {
-    send: (payload) => channel.send(payload),
+    send: (payload) => sendOrDefer(() => channel.send(payload)),
     record: delivery.record,
     overflow: async (message, remaining) => {
       // DMs have no threads; deliver the rest inline so nothing is lost. The
@@ -771,6 +783,7 @@ const processCommunityRow = async (client: Client, row: SourceRow, onDelivered: 
     },
     complete: delivery.complete,
     uncertain: delivery.uncertain,
+    release: delivery.release,
     persist: layoutRecord ? recordLayoutOutcome : undefined,
   });
   onDelivered();
@@ -925,6 +938,19 @@ export const findDeliveredYouTubeMessages = (client: Client): FindDeliveredMessa
   throw new Error('too many messages after the claim to rule out a send');
 };
 
+/** Discord's block ends on a whole second; wait slightly past it. */
+const RESUME_MARGIN_MS = 2_000;
+
+/** Send deferred items when the block ends instead of at the next regular tick. */
+const scheduleResume = (client: Client, retryAtMs: number): void => {
+  if (resumeTimer) clearTimeout(resumeTimer);
+  resumeTimer = setTimeout(() => {
+    resumeTimer = null;
+    requestYouTubeMonitorSync(client, 'resume');
+  }, Math.max(0, retryAtMs - Date.now()) + RESUME_MARGIN_MS);
+  resumeTimer.unref?.();
+};
+
 export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
   // While the circuit is open only the half-open probe window may run; a
   // successful source load closes the circuit again. This lets the monitor
@@ -949,7 +975,8 @@ export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
     const rows = await loadRows();
     recordSupabaseDataApiSuccess();
     // Settle claims a restart left unfinished before this tick claims anything.
-    try {
+    // The history reads would only hang during a host-level block.
+    if (!getDiscordBlockedUntil()) try {
       const orphans = await withDeadline(
         reconcileOrphanedYouTubeDeliveries(getSupabaseClient(), findDeliveredYouTubeMessages(client), { scanCursor: orphanScanCursor }),
         ORPHAN_RECONCILE_TIMEOUT_MS,
@@ -964,6 +991,8 @@ export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
     let failed = 0;
     let sent = 0;
     let checked = 0;
+    let deferred = 0;
+    let resumeAtMs = 0;
     let restriction: string | null = null;
     await mapWithConcurrency(
       rows,
@@ -980,6 +1009,15 @@ export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
             `youtube row ${row.id}`,
           );
         } catch (error) {
+          if (error instanceof DiscordSendDeferredError) {
+            deferred += 1;
+            resumeAtMs = Math.max(resumeAtMs, error.retryAtMs);
+            await updateRowNoLatest(row, 'deferred_discord_block').catch((statusError) => {
+              observeSupabaseDataApiError(statusError);
+              console.warn(`[youtube] row ${row.id} deferred status update failed`, statusError);
+            });
+            return;
+          }
           // A Supabase 402 reached directly by the monitor must open the shared
           // circuit so readiness and other consumers see the restriction.
           failed += 1;
@@ -1001,11 +1039,18 @@ export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
       },
     );
 
+    if (deferred > 0) {
+      scheduleResume(client, resumeAtMs);
+      console.warn('[youtube] deliveries deferred; Discord is refusing messages ' + JSON.stringify({
+        deferred, resumeAt: new Date(resumeAtMs).toISOString(),
+      }));
+    }
     lastTickChecked = checked;
     lastTickSent = sent;
     lastTickFailed = failed;
     lastTickStatus = restriction ? 'restricted' : failed > 0 ? 'error' : 'success';
     lastTickMessage = `checked=${checked} sent=${sent} failed=${failed}`
+      + (deferred > 0 ? ` deferred=${deferred}` : '')
       + (restriction ? ` supabase_data_api_restricted: ${restriction}`.slice(0, 200) : '');
     if (sent > 0) {
       console.log(`[youtube] tick checked=${checked} sent=${sent} failed=${failed}`);
@@ -1029,7 +1074,7 @@ export const runYouTubeMonitorTick = async (client: Client): Promise<void> => {
 
 export const requestYouTubeMonitorSync = (
   client: Client,
-  trigger: 'timer' | 'websub' = 'timer',
+  trigger: 'timer' | 'websub' | 'resume' = 'timer',
 ): void => {
   if (isSupabaseDataApiRestricted()) {
     lastTickStatus = 'restricted';
@@ -1041,7 +1086,7 @@ export const requestYouTubeMonitorSync = (
     return;
   }
 
-  const bucketSize = trigger === 'websub' ? 15_000 : config.youtubeMonitorIntervalMs;
+  const bucketSize = trigger !== 'timer' ? 15_000 : config.youtubeMonitorIntervalMs;
   const bucket = Math.floor(Date.now() / Math.max(bucketSize, 1));
   void enqueueJob(
     getSupabaseClient(),

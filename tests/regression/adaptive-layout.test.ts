@@ -230,6 +230,7 @@ test('shadow records plan trials and final delivery, including primary receipt a
         overflow: async (_sent, remaining) => { assert.equal(remaining.length, 4_100); calls.push('overflow'); fail('overflow'); },
         complete: async () => { calls.push('completion'); fail('completion'); },
         uncertain: async (error) => { assert.equal((error as Error).message, failure); calls.push('uncertain'); },
+        release: async () => assert.fail('an ordinary failure must not release the claim'),
         persist: async (outcome) => { writes.push(outcome); },
       });
       assert.equal(sent.id, 'primary-receipt');
@@ -267,6 +268,7 @@ test('layout persistence failures never turn a successful send into failure or h
       overflow: async () => {},
       complete: async () => {},
       uncertain: async () => { uncertainCount++; throw new Error('checkpoint failed'); },
+      release: async () => assert.fail('an ordinary failure must not release the claim'),
       persist: async () => { persistCount++; throw new Error('metadata write failed'); },
     });
     if (failSend) await assert.rejects(result, /send failed/);

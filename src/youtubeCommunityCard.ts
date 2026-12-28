@@ -1,3 +1,4 @@
+import { DiscordSendDeferredError } from './discordHostBlock.js';
 import { DiscordAPIError, type MessageCreateOptions } from 'discord.js';
 import type { DiscordAdaptiveLayoutMode, DiscordComponentsV2Mode } from './config.js';
 import { describeLayoutChoice, planCommunityLayout, type CommunityPostCard } from './rendering/adaptiveLayout.js';
@@ -113,8 +114,8 @@ export const sendFirstAccepted = async <T>(
 
 export type CommunityDeliveryOutcome = {
   /** 'sent' requires every overflow segment and the final ledger checkpoint. */
-  status: 'pending' | 'sent' | 'uncertain';
-  primary: 'pending' | 'accepted' | 'uncertain';
+  status: 'pending' | 'sent' | 'uncertain' | 'deferred';
+  primary: 'pending' | 'accepted' | 'uncertain' | 'refused';
   layout?: LayoutName;
   refused?: LayoutName[];
   phase?: 'primary' | 'receipt' | 'overflow' | 'completion';
@@ -144,6 +145,8 @@ export const deliverCommunityMessages = async <T>(
     overflow: (sent: T, remaining: string) => Promise<void>;
     complete: () => Promise<void>;
     uncertain: (error: unknown) => Promise<void>;
+    /** Discord refused every attempt at the primary message; nothing was sent. */
+    release: (error: DiscordSendDeferredError) => Promise<void>;
     persist?: (outcome: CommunityDeliveryOutcome) => Promise<void>;
   },
 ): Promise<T> => {
@@ -168,8 +171,10 @@ export const deliverCommunityMessages = async <T>(
     await persist({ status: 'sent', primary: 'accepted', layout: accepted.layout, refused: accepted.refused });
     return accepted.sent;
   } catch (error) {
+    const refused = error instanceof DiscordSendDeferredError && outcome.primary !== 'accepted';
+    if (refused) outcome = { status: 'deferred', primary: 'refused', phase: 'primary' };
     try {
-      await deps.uncertain(error);
+      await (refused ? deps.release(error) : deps.uncertain(error));
     } catch {
       console.warn('[youtube] delivery needs reconciliation; checkpoint failed');
     }
