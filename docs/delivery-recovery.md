@@ -149,7 +149,7 @@ file. Do not relabel it as copied or delete its metadata to make a count fall.
 | `uncertain` | A send or receipt checkpoint failed; saved receipts identify known sends | No |
 | `delivered` | Every required root/overflow send returned a receipt and completion was saved | No |
 | `skipped` | Deliberately not sent (operator decision, or a legacy claim settled automatically); `delivered_at` stays null | No |
-| `released` | A `pending` claim orphaned by a restart and proven absent from the delivery channel | Yes, once, if it is still the item being sent (re-claimed as `pending`) |
+| `released` | Discord refused every send attempt with HTTP 429 (historical rows: proven absent after a restart) | Yes, when the block ends, if it is still the item being sent (re-claimed as `pending`) |
 
 Only `delivered` and `skipped` may advance a source cursor when a claim already
 exists. The old reserve-then-send code was at-most-once, so when the monitor
@@ -171,6 +171,24 @@ community path already composes its messages before claiming. Once a Discord sen
 has been invoked, a rejected promise, timeout or empty receipt is not sufficient
 proof of a definitive refusal (the REST client may have made earlier attempts).
 Those claims remain uncertain and cannot be automatically replayed.
+
+### Discord blocks this host's address
+
+On 2026-12-26 and 12-27 Discord answered every REST route from the Render host
+with HTTP 429, about one hour of `Retry-After` and no rate-limit headers. Five
+such hours were logged in two days; the deliveries claimed inside them all
+finished within seconds of the block ending (up to 46 minutes late). Free and
+standard Render services share outbound addresses, so another tenant's traffic
+can cause this. The response does not say who caused it: compare
+`ownInvalidRequestsLast10Minutes` in the `[discord] REST blocked for this host`
+log with Discord's limit of 10,000 invalid requests per 10 minutes.
+
+While a block is known the monitor does not claim, edit or send anything; the
+source shows `deferred_discord_block`. If the send itself discovers the block,
+the claim becomes `released`, because a 429 is a definite refusal. A send whose
+earlier attempt timed out or got a 5xx stays `uncertain`. The monitor runs again
+two seconds after the block ends. This makes a block safe across restarts; it
+does not shorten it. That needs a different outbound address.
 
 ### Claims orphaned by a restart
 

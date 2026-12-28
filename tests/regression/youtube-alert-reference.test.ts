@@ -63,12 +63,12 @@ test('completed ledger is not presented as live UI proof, uncertainty does not i
   assert.match((await explainDeliveryAlert(store([row], 'delivered').client as any, ID))!, /실제 화면 표시까지 다시 확인한 건 아니야/);
   assert.match((await explainDeliveryAlert(store([row], 'uncertain').client as any, ID))!, /자동 재발송하지 않아/);
 });
-test('video payload is constructed before ledger reservation; all remote sends still fail closed', () => {
+test('video payload is constructed before ledger reservation; only a proven refusal releases the claim', () => {
   const source = readFileSync(new URL('../../src/youtubeMonitor.ts', import.meta.url), 'utf8');
   const video = source.slice(source.indexOf('const processVideoRow'), source.indexOf('const processCommunityRow'));
   assert.ok(video.indexOf('const payload = renderDiscordMessage(intent)') < video.indexOf('const claimed = await claimYouTubeDelivery'));
-  assert.match(video, /channel\.send\(payload\)/);
-  assert.match(video, /await delivery\.uncertain\(error\)/);
+  assert.match(video, /sendOrDefer\(\(\) => destination\.send\(payload\)\)/);
+  assert.match(video, /if \(error instanceof DiscordSendDeferredError\) await delivery\.release\(error\);\s+else await delivery\.uncertain\(error\)/);
 });
 
 test('eligible alert questions fail locally on missing or mismatched reference and do not open storage', async () => {

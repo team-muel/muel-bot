@@ -3,6 +3,7 @@ import { config } from './config.js';
 import { startRuntimeHttpServer } from './runtimeHttpServer.js';
 import { buildRuntimeStatus, collectRuntimeStatus } from './runtimeStatus.js';
 import { observeDiscordConnection, usePublicDiscordGateway } from './discordConnection.js';
+import { installDiscordHostBlockGuard } from './discordHostBlock.js';
 import {
   createDiscordConnectionState,
 } from './discordRuntimeState.js';
@@ -50,6 +51,7 @@ startRuntimeHttpServer({
   })),
 });
 
+installDiscordHostBlockGuard(client);
 usePublicDiscordGateway(client, 'muel');
 observeDiscordConnection(client, 'muel');
 client.login(config.discordBotToken).catch((error: unknown) => {
@@ -58,6 +60,7 @@ client.login(config.discordBotToken).catch((error: unknown) => {
 });
 
 if (gomdoriClient && config.gomdoriBotToken) {
+  installDiscordHostBlockGuard(gomdoriClient);
   usePublicDiscordGateway(gomdoriClient, 'gomdori');
   observeDiscordConnection(gomdoriClient, 'gomdori');
   gomdoriClient.login(config.gomdoriBotToken).catch((error: unknown) => {

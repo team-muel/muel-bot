@@ -42,7 +42,7 @@
     "test:archivist": "node --import tsx tests/archivist/crypto.test.ts && node --import tsx tests/archivist/history-reconcile.test.ts && node --import tsx --test tests/archivist/attachment-copy.test.ts tests/archivist/attachment-canary.test.ts",
     "archive:tombstone": "node --import tsx src/archiveTombstone.ts",
     "legacy:eval:embeddings": "node --import tsx tests/embeddings/embedding-eval.ts",
-    "test:regression:delivery-ledger": "node --import tsx --test tests/regression/youtube-delivery-ledger.test.ts tests/regression/youtube-monitor-outcomes.test.ts tests/regression/youtube-orphan-reconcile.test.ts tests/regression/youtube-alert-reference.test.ts",
+    "test:regression:delivery-ledger": "node --import tsx --test tests/regression/youtube-delivery-ledger.test.ts tests/regression/youtube-monitor-outcomes.test.ts tests/regression/youtube-orphan-reconcile.test.ts tests/regression/youtube-alert-reference.test.ts tests/regression/discord-host-block.test.ts",
     "test:regression:ops-outbox": "node --import tsx --test tests/regression/ops-outbox.test.ts tests/regression/youtube-delivery-insights.test.ts tests/regression/ops-dm-log.test.ts",
     "test:regression:privacy-hold": "node --import tsx --test tests/regression/privacy-hold.test.ts tests/regression/content-boundaries.test.ts",
     "test:regression:scheduled-posts": "node --import tsx --test tests/regression/scheduled-posts.test.ts",
