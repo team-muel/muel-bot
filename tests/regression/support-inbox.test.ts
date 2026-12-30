@@ -50,3 +50,32 @@ test('ephemeral response is explicitly excluded from archive ingress',()=>{
   assert.equal(isPrivateArchiveMessage({flags:{bitfield:32768}}),false);
   assert.equal(isPrivateArchiveMessage({flags:undefined}),false);
 });
+
+test('support remains a separate owned-guild command, with standard semantics in its descriptions and conditional help', async()=>{
+  const { commandHelp } = await import('../../src/commandHelp.js');
+  const options=buildSupportCommand().options!;
+  assert.deepEqual(options.map(o=>o.description.split(' ')[0]),['추가:','추가:','보기:','삭제:','보기(운영자):','보기(운영자):','종료(운영자):']);
+  assert.match(options[6].description,/처리 완료 및 본문 삭제/);
+  assert.doesNotMatch(commandHelp('https://example.invalid'),/\/지원/);
+  assert.doesNotMatch(commandHelp('https://example.invalid',true,true),/\/지원/);
+  assert.match(commandHelp('https://example.invalid',false,true),/\/지원 신고/);
+  assert.doesNotMatch(commandHelp('https://example.invalid',false,true),/\/지원 도움말/);
+});
+
+test('scoped support registration verifies all seven actions and nested receipt options', async t=>{
+  const {config}=await import('../../src/config.js');
+  const {registerMuelSupportCommand}=await import('../../src/discordCommandRegistry.js');
+  const prior={supportEnabled:config.supportEnabled,supportGuildId:config.supportGuildId,supportOperatorRoleId:config.supportOperatorRoleId,
+    supportKey:config.supportKey,ownedGuildId:config.ownedGuildId,enableHttpInteractions:config.enableHttpInteractions};
+  t.after(()=>Object.assign(config,prior));
+  Object.assign(config,{supportEnabled:true,supportGuildId:guild,supportOperatorRoleId:role,supportKey:'b'.repeat(64),ownedGuildId:guild,enableHttpInteractions:false});
+  const manifest=buildSupportCommand(), app='100000000000000008';
+  let posts=0;
+  await registerMuelSupportCommand(app,{post:async(route:string,params:any)=>{posts++;assert.equal(route,'/applications/'+app+'/guilds/'+guild+'/commands');assert.deepEqual(params.body,manifest);return {...manifest,type:1};}} as any);
+  assert.equal(posts,1);
+  const changed=structuredClone(manifest) as any;
+  changed.options.find((o:any)=>o.name==='종료').options[0].required=false;
+  await assert.rejects(registerMuelSupportCommand(app,{post:async()=>({...changed,type:1})} as any),/failed or unverified/);
+  config.enableHttpInteractions=true;
+  await assert.rejects(registerMuelSupportCommand(app,{post:async()=>assert.fail('must not register HTTP support')} as any),/scope unavailable/);
+});

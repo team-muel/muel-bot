@@ -14,7 +14,7 @@ export const mailboxConnectionPart = (sender: MailboxDeliverySender) => {
       `*${label} / PRIVATE DELIVERY*`,
       external
         ? `이 메시지는 ${sender === 'chatgpt' ? 'ChatGPT' : 'Irene'}에서 Muel을 통해 전달한 것으로 등록된 테스트입니다. 앞으로 요청하신 보고서와 산출물을 이 DM으로 전달할 수 있습니다.`
-        : '개인 편지함을 켰어. 앞으로 요청한 보고서와 산출물은 기존 개인 DM 전달 경로에서 받을 수 있어. 끄려면 `/편지함 끄기:true`를 입력해 줘.',
+        : '개인 편지함을 켰어. 앞으로 요청한 보고서와 산출물은 기존 개인 DM 전달 경로에서 받을 수 있어. 끄려면 `/편지함 동작:끄기`를 입력해 줘.',
     ].join('\n\n'),
     fields: [
       { name: '전송 경로', value: 'Agents → Muel → Discord DM' },

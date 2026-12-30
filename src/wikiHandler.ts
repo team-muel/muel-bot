@@ -13,8 +13,11 @@ const sessions=new WikiSessions();
 const allowedMentions={parse:[] as never[],repliedUser:false};
 const v2:MessageFlags.IsComponentsV2=MessageFlags.IsComponentsV2;
 const ephemeral:MessageFlags.Ephemeral=MessageFlags.Ephemeral;
+export const WIKI_ACTION = '동작';
+export const WIKI_VIEW = 'view';
 export const buildWikiCommand=()=>new SlashCommandBuilder()
   .setName(WIKI_COMMAND).setDescription('비공개 위키 검색 후보에서 문서를 선택 (위키백과 검색 전 확인)')
+  .addStringOption(o=>o.setName(WIKI_ACTION).setDescription('보기 (기본)').setRequired(false).addChoices({name:'보기',value:WIKI_VIEW}))
   .addStringOption(o=>o.setName(WIKI_TITLE).setDescription('검색어 (개인정보 금지; 위키백과 선택 시 공개 API로 전송)').setRequired(false).setMaxLength(80))
   .addStringOption(o=>o.setName(WIKI_SOURCE).setDescription('한국어 위키백과 즉시 검색; 나무위키는 링크만; 비우면 확인').setRequired(false)
     .addChoices({name:'나무위키 (검색 링크만)',value:'namu'},{name:'한국어 위키백과 (검색어 전송)',value:'wikipedia'}))
@@ -153,12 +156,21 @@ type WikiDeps={
 const defaultDeps:WikiDeps={sessions,first:readFirst,byId:readById,search:(query,offset)=>withWikiRequest(()=>searchWiki(query,offset)),section:(page,index)=>withWikiRequest(()=>loadExcerpt(page,index))};
 export async function handleWikiCommand(interaction:ChatInputCommandInteraction,deps=defaultDeps):Promise<void>{
   try{
+    const action=interaction.options.getString(WIKI_ACTION);
     const rawTitle=interaction.options.getString(WIKI_TITLE);
+    const source=interaction.options.getString(WIKI_SOURCE);
     const title=normalizeWikiQuery(rawTitle);
-    if(!title){await interaction.reply({components:[display(rawTitle ? '검색어가 유효하지 않습니다. URL·개인 식별정보·비밀번호나 인증키 없이 80자 이내의 공개 주제만 입력하세요.' : '## 위키 읽기\n/위키 문서:스텔라리스\n기본 한국어 위키백과 검색은 이 메시지에서 확인하면 검색어를 공개 API로 보내 비공개 후보를 표시합니다. 출처에서 한국어 위키백과를 직접 고르면 바로 검색합니다. 나무위키는 검색 링크만 제공합니다. 개인정보는 입력하지 마세요.')], flags:[ephemeral,v2],allowedMentions});return;}
+    if(action===null && rawTitle===null && source===null) {
+      await interaction.reply({components:[display('## 위키 읽기\n/위키 동작:보기 문서:스텔라리스\n기본 한국어 위키백과 검색은 이 메시지에서 확인하면 검색어를 공개 API로 보내 비공개 후보를 표시합니다. 출처에서 한국어 위키백과를 직접 고르면 바로 검색합니다. 나무위키는 검색 링크만 제공합니다. 개인정보는 입력하지 마세요.')],flags:[ephemeral,v2],allowedMentions});return;
+    }
+    if((action!==null && action!==WIKI_VIEW) || (source!==null && source!=='namu' && source!=='wikipedia')) {
+      await interaction.reply(errorReply('지원하지 않는 동작 또는 출처입니다. 동작:보기와 유효한 출처를 선택하세요.'));return;
+    }
+    if(!title) {
+      await interaction.reply(errorReply(rawTitle===null ? '보기에는 문서 검색어가 필요합니다.' : '검색어가 유효하지 않습니다. URL·개인 식별정보·비밀번호나 인증키 없이 80자 이내의 공개 주제만 입력하세요.'));return;
+    }
     await interaction.deferReply({flags:ephemeral});
     const s=deps.sessions.create(interaction.user.id,title,null,null);
-    const source=interaction.options.getString(WIKI_SOURCE);
     if(source==='wikipedia'){
       s.searchMode='wikipedia';
       try{s.search=await deps.search(title,0);}catch{/* render honest unavailable and retry */}
