@@ -1,0 +1,30 @@
+name: MUE-136 isolated scoped admission fixture (review only)
+on:
+  push:
+    branches: ['hr286/mue-136-scoped-admission-fixture-20261231']
+    paths: ['tests/fixtures/mue136-native/**', '.github/workflows/mue136-scoped-admission.yml']
+permissions:
+  contents: read
+jobs:
+  isolated-scoped:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: tests/fixtures/mue136-native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned synthetic test dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm pack @embedded-postgres/linux-x64@17.6.0-beta.15 --silent
+          echo '8d14394e1092b8bc659943966a5d1cd19b1bcc34ab02e135ed7c51fe60ba9d12  embedded-postgres-linux-x64-17.6.0-beta.15.tgz' | sha256sum -c -
+          tar xzf embedded-postgres-linux-x64-17.6.0-beta.15.tgz
+          (cd package && node scripts/hydrate-symlinks.js)
+      - name: Actual PG17.6, scoped/global/byte admission and rollback
+        run: bash run-scoped.sh
