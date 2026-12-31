@@ -1,12 +1,13 @@
 name: MUE-136 isolated PostgreSQL 17 fixture (review only)
 on:
-  push:
-    branches: ['hr286/mue-136-isolated-pg17-ci-20261231']
+  pull_request:
+    branches: ['master']
     paths: ['tests/fixtures/mue136-native/**', '.github/workflows/mue136-isolated-ci.yml']
 permissions:
   contents: read
 jobs:
   isolated-native:
+    if: github.head_ref == 'hr286/mue-136-isolated-pg17-ci-20261231'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     defaults:
