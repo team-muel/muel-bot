@@ -116,7 +116,7 @@ export const registerMuelInteractionEvents = (client: Client): void => {
       || ((interaction.isButton() || interaction.isModalSubmit()) && isFakeAiControl(interaction.customId));
     if (!scopedGameControl) {
       const scope = gatewayMailboxScope(config.opsOperatorDiscordUserId, interaction.user.id, interaction.guildId, interaction.channel, interaction.context);
-      const gate = await gameModeGate(scope, (actor,eventId)=>createGameModeStore(getSupabaseClient())(actor,eventId),undefined,interaction.id);
+      const gate = await gameModeGate(scope, (actor,eventId)=>createGameModeStore(getSupabaseClient())(actor,eventId),interaction.id);
       if (gate !== 'pass') {
         if (interaction.isAutocomplete()) await interaction.respond([]);
         else if (interaction.isRepliable()) await respondCard(interaction,gameModeCard(gate));

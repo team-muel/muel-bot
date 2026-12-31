@@ -9,9 +9,15 @@ export function isFakeAiCard(message: { embeds?: unknown[] }): boolean {
     return typeof title === 'string' && title.startsWith(FAKE_AI_CARD_PREFIX) && typeof footer==='string' && footer.endsWith(' · private-game/v1');
   });
 }
-export function fakeAiKey(): Buffer | null {
-  const value = process.env.FAKE_AI_ENC_KEY?.trim();
-  return value && /^[0-9a-fA-F]{64}$/.test(value) ? Buffer.from(value, 'hex') : null;
+export function fakeAiKey(raw=process.env.FAKE_AI_ENC_KEY): Buffer | null {
+  const value = raw;
+  if (!value) return null;
+  if (/^[0-9a-fA-F]{64}$/.test(value)) return Buffer.from(value, 'hex');
+  // Render generateValue may supply canonical standard base64 (256 bits).
+  // Reject permissive decoder aliases, malformed padding and wrong lengths.
+  if (!/^[A-Za-z0-9+/]{43}=$/.test(value)) return null;
+  const key = Buffer.from(value,'base64');
+  return key.length===32 && key.toString('base64')===value ? key : null;
 }
 export function validateFakeAiText(value: string): string | null {
   const normalized = value.normalize('NFKC').trim();
@@ -78,6 +84,28 @@ export function fakeAiCohort(raw:string|undefined):Set<string>{
   const ids=(raw??'').split(',').map(s=>s.trim()).filter(Boolean);
   if(ids.some(id=>!/^[1-9][0-9]{16,19}$/.test(id)))return new Set();
   return new Set(ids);
+}
+
+/** Public beta expands enrollment eligibility only; guild membership is still
+ * verified by the live bot API before any gameplay. Never use this as DM privacy gating. */
+export function fakeAiOpenBeta(raw=process.env.FAKE_AI_OPEN_BETA):boolean {
+  return raw==='true';
+}
+export function fakeAiEligibleActor(actor:string,open=fakeAiOpenBeta(),cohort=process.env.FAKE_AI_TEST_USER_IDS):boolean {
+  return /^[1-9][0-9]{16,19}$/.test(actor) && (open || fakeAiCohort(cohort).has(actor));
+}
+
+/** The database returns Unix time and a remaining-seconds snapshot only.
+ * Relative Discord timestamp is client-rendered; no live polling or local clock authority.
+ */
+export function formatFakeAiTiming(value:unknown):string|null {
+  const v=value as {code?:unknown;state?:unknown;role?:unknown;deadline_unix?:unknown;remaining_seconds?:unknown}|null;
+  if(!v||v.code!=='timing'||(v.state!=='waiting'&&v.state!=='claimed')
+    ||(v.role!=='asker'&&v.role!=='worker')||(v.state==='waiting'&&v.role!=='asker')
+    ||typeof v.deadline_unix!=='number'||!Number.isSafeInteger(v.deadline_unix)||v.deadline_unix<1
+    ||typeof v.remaining_seconds!=='number'||!Number.isInteger(v.remaining_seconds)||v.remaining_seconds<1||v.remaining_seconds>240)return null;
+  const label=v.state==='waiting'?'매칭 대기':v.role==='worker'?'답변 제한시간':'상대 답변 대기';
+  return `**${label} · 최대 240초**\n마감 <t:${v.deadline_unix}:T> · <t:${v.deadline_unix}:R> (조회 시 약 ${v.remaining_seconds}초 남음)\n상태·결과 새로고침으로 다시 확인해 줘.`;
 }
 
 /** Context is mandatory for new game actions; legacy unknown context never qualifies. */
