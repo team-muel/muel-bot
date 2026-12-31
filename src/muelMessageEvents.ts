@@ -37,7 +37,7 @@ export const registerMuelMessageEvents = (client: Client): void => {
     // Before any message content, AI, archive, buffer, or community observer.
     if (!message.author.bot) {
       const gameScope = gatewayMailboxScope(config.opsOperatorDiscordUserId, message.author.id, message.guildId, message.channel);
-      const game = await gameModeGate(gameScope, (actor,eventId)=>createGameModeStore(getSupabaseClient())(actor,eventId), undefined, message.id);
+      const game = await gameModeGate(gameScope, (actor,eventId)=>createGameModeStore(getSupabaseClient())(actor,eventId), message.id);
       if (game !== 'pass') {
         // Do not quote/reply-to the incoming message, include its content or attachment metadata.
         if (gameScope.botDm && message.channel.type === ChannelType.DM) {

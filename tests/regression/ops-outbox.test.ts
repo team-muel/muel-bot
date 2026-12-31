@@ -396,6 +396,8 @@ test('HTTP mailbox adapter verifies fresh Muel signatures, BOT_DM, replay, and c
   Object.assign(config, { enableHttpInteractions: true, opsOperatorDiscordUserId: MAILBOX_OWNER,
     discordApplicationPublicKey: hex(muel.publicKey), gomdoriApplicationPublicKey: hex(gomdori.publicKey) });
   const memory = modeMemory();
+  let gameState: 'inactive'|'active'|'unknown'|'absent'='inactive';
+  let gameLookups=0;
   const send = async (payload: any, key = muel.privateKey, seconds = Math.floor(Date.now() / 1000)) => {
     const body = Buffer.from(JSON.stringify(payload));
     const timestamp = String(seconds);
@@ -404,7 +406,7 @@ test('HTTP mailbox adapter verifies fresh Muel signatures, BOT_DM, replay, and c
     let status = 0;
     let response: any;
     const res = { writeHead(code: number) { status = code; }, end(text: string) { response = JSON.parse(text); } };
-    await handleDiscordInteractions(req as any, res as any, () => memory.store);
+    await handleDiscordInteractions(req as any, res as any, () => memory.store, async()=>{gameLookups++;return gameState;});
     return { status, response };
   };
   const command = (id: string, name = '편지함', opts: Record<string, any> = {}) => ({
@@ -472,6 +474,20 @@ test('HTTP mailbox adapter verifies fresh Muel signatures, BOT_DM, replay, and c
   assert.equal(memory.state(),false);
   assert.match(JSON.stringify((await send(on(REV(55)))).response), /상태 유지/);
   assert.equal(memory.state(),false);
+  assert.equal(memory.writes(),beforeOn+2);
+  // Public-beta historical protection applies even to actors outside a former
+  // static cohort; healthy false permits ordinary DM, unknown fails closed.
+  assert.match(JSON.stringify((await send(command(REV(56),'ping',{user:{id:MAILBOX_OTHER}}))).response),/연결 확인/);
+  gameState='active';
+  assert.match(JSON.stringify((await send(command(REV(57),'ping',{user:{id:MAILBOX_OTHER}}))).response),/가짜AI 참여 중/);
+  gameState='unknown';
+  const beforeLookup=gameLookups;
+  assert.match(JSON.stringify((await send(command(REV(58),'ping',{user:{id:MAILBOX_OTHER}}))).response),/개인정보 보호 상태/);
+  assert.equal(gameLookups,beforeLookup+1);
+  assert.match(JSON.stringify((await send(command(REV(59),'ping',{guild_id:'guild',context:0}))).response),/연결 확인/);
+  assert.match(JSON.stringify((await send(command(REV(60),'ping',{context:2,channel:{type:3}}))).response),/연결 확인/);
+  assert.match(JSON.stringify((await send(command(REV(61),'ping'),gomdori.privateKey)).response),/연결 확인/);
+  assert.equal(gameLookups,beforeLookup+1);
   assert.equal(memory.writes(),beforeOn+2);
 });
 

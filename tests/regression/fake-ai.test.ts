@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { buildOpsPayloads } from '../../src/opsOutboxRendering.js';
-import { encryptFakeAi,decryptFakeAi,validateFakeAiText,isFakeAiCard,requestFakeAiGroq,bindFakeAiControl,readFakeAiControl,probeFakeAiCleanup,fakeAiCohort,explicitGameBotDm,bindDisplayedGameRound,guardedFakeAiText } from '../../src/fakeAiSecurity.js';
+import { encryptFakeAi,decryptFakeAi,validateFakeAiText,isFakeAiCard,requestFakeAiGroq,bindFakeAiControl,readFakeAiControl,probeFakeAiCleanup,fakeAiCohort,fakeAiKey,fakeAiOpenBeta,fakeAiEligibleActor,formatFakeAiTiming,explicitGameBotDm,bindDisplayedGameRound,guardedFakeAiText } from '../../src/fakeAiSecurity.js';
 const key=Buffer.alloc(32,1), id='00000000-0000-4000-8000-000000000001';
 test('text-only: reject obvious personal identifiers, mentions and URLs',()=>{
   for(const raw of ['<@123456789012345678>','call me 010-1234-5678','x@example.com','https://example.com','www.example.com','[link](abc)','foo\u200bbar','a'.repeat(801)]) assert.equal(validateFakeAiText(raw),null,raw);
@@ -112,28 +112,33 @@ test('opaque report receipt uses existing owner embed renderer without identity,
   assert.doesNotMatch(raw,/https?:|<@|10000000000000000/);
 });
 
-import { gameModeGate, gameTranscriptGate,gameGateInstalled,gameModeConfigured } from '../../src/fakeAiModeGate.js';
+import { gameModeGate, gameTranscriptGate,gameGateInstalled,createGameModeStore } from '../../src/fakeAiModeGate.js';
 import { canCaptureOperatorInput,editSnowflakeBounds } from '../../src/opsDmLog.js';
-test('active or uncertain private cohort gate blocks ordinary routes; other actors and guilds never query',async()=>{
-  const actor='100000000000000001',other='100000000000000002',configured=(id:string)=>id===actor;
-  let calls=0;const read=async()=>{calls++;return 'active' as const;};
-  assert.equal(await gameModeGate({userId:actor,botDm:true},read,configured),'block');
-  assert.equal(await gameModeGate({userId:actor,botDm:false,uncertainDm:true},read,configured),'block');
-  assert.equal(await gameModeGate({userId:actor,botDm:false},read,configured),'pass');
-  assert.equal(await gameModeGate({userId:other,botDm:true},read,configured),'pass');
-  assert.equal(calls,2);
-  assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'inactive',configured),'pass');
-  for(const state of ['absent','unknown'] as const)assert.equal(await gameModeGate({userId:actor,botDm:true},async()=>state,configured),'unavailable');
-  assert.equal(await gameModeGate({userId:actor,botDm:true},async()=>{throw Error('network')},configured),'unavailable');
+test('durable mode lookup covers private actors, not guild/group; healthy never-player passes',async()=>{
+  const actor='100000000000000001',other='100000000000000002';
+  let calls=0;
+  const read=async(id:string)=>{calls++;return id===actor?'active' as const:'inactive' as const;};
+  assert.equal(await gameModeGate({userId:actor,botDm:true},read),'block');
+  assert.equal(await gameModeGate({userId:actor,botDm:false,uncertainDm:true},read),'block');
+  assert.equal(await gameModeGate({userId:actor,botDm:false},read),'pass');
+  assert.equal(await gameModeGate({userId:other,botDm:true},read),'pass');
+  assert.equal(calls,3);
+  assert.equal(await gameModeGate({userId:'bad',botDm:true},read),'unavailable');
+  assert.equal(calls,3);
+  assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'inactive'),'pass');
+  for(const who of [actor,other]) {
+    for(const state of ['absent','unknown'] as const)assert.equal(await gameModeGate({userId:who,botDm:true},async()=>state),'unavailable');
+    assert.equal(await gameModeGate({userId:who,botDm:true},async()=>{throw Error('network')}),'unavailable');
+  }
   assert.equal(await gameGateInstalled(actor,async()=> 'absent'),false);
   assert.equal(await gameGateInstalled(actor,async()=> 'inactive'),true);
 });
 test('operator transcript checks game history including edits after Off and key/flag loss',async()=>{
   const actor='100000000000000001',msg='100000000000000010';
-  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'active',()=>false),'block');
-  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'unknown',()=>false),'unavailable');
-  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'absent',()=>false),'pass');
-  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'absent',()=>true),'unavailable');
+  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'active'),'block');
+  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'unknown'),'unavailable');
+  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'absent'),'unavailable');
+  assert.equal(await gameTranscriptGate(actor,msg,async()=> 'inactive'),'pass');
   const age=Date.UTC(2026,11,27), bounds=editSnowflakeBounds(age);
   assert.equal(bounds.length,2);assert.equal(BigInt(bounds[1]!)-BigInt(bounds[0]!),4194303n);
   assert.equal(await canCaptureOperatorInput({id:msg,editedTimestamp:age},actor,async(_a,event)=>event===bounds[0]?'active':'inactive'),false);
@@ -151,23 +156,114 @@ test('mode gate before all independent ingress routes, not just game panel',()=>
   assert.match(ops,/await gameTranscriptGate\(operatorId,message.id,gameStore\)/);
 });
 
-test('cohort privacy gate remains through feature pause; unconfigured users bypass',async()=>{
+test('open beta is explicit and never used as privacy bypass; former disabled participant still gated by history',async()=>{
   const actor='100000000000000001',other='100000000000000002';
-  const configured=(id:string)=>gameModeConfigured(id,actor);
-  assert.equal(configured(actor),true);assert.equal(configured(other),false);
-  assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'active',configured),'block');
-  assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'unknown',configured),'unavailable');
-  assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'inactive',configured),'pass');
-  assert.equal(await gameModeGate({userId:other,botDm:true},async()=>{throw Error('must not query')},configured),'pass');
+  assert.equal(fakeAiOpenBeta('true'),true);assert.equal(fakeAiOpenBeta('TRUE'),false);assert.equal(fakeAiOpenBeta('false'),false);
+  assert.equal(fakeAiEligibleActor(actor,false,actor),true);assert.equal(fakeAiEligibleActor(other,false,actor),false);
+  assert.equal(fakeAiEligibleActor(other,true,''),true);assert.equal(fakeAiEligibleActor('invalid',true,''),false);
+  const old=process.env.FAKE_AI_ENABLED,oldOpen=process.env.FAKE_AI_OPEN_BETA,oldIds=process.env.FAKE_AI_TEST_USER_IDS;
+  try{
+    process.env.FAKE_AI_ENABLED='false';process.env.FAKE_AI_OPEN_BETA='false';delete process.env.FAKE_AI_TEST_USER_IDS;
+    assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'active'),'block');
+    assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'unknown'),'unavailable');
+    assert.equal(await gameModeGate({userId:actor,botDm:true},async()=> 'inactive'),'pass');
+    assert.equal(await gameModeGate({userId:other,botDm:true},async()=> 'inactive'),'pass');
+  }finally{
+    for(const [name,value] of [['FAKE_AI_ENABLED',old],['FAKE_AI_OPEN_BETA',oldOpen],['FAKE_AI_TEST_USER_IDS',oldIds]] as const){
+      if(value===undefined)delete process.env[name];else process.env[name]=value;
+    }
+  }
 });
-
 test('delayed ordinary interaction replay is classified by authenticated event snowflake, not just current mode',async()=>{
   const actor='100000000000000001',event='100000000000000123';let seen:string|undefined;
   const lookup=async(_actor:string,eventId?:string)=>{seen=eventId;return eventId===event?'active' as const:'inactive' as const;};
-  assert.equal(await gameModeGate({userId:actor,botDm:true},lookup,()=>true,event),'block');
+  assert.equal(await gameModeGate({userId:actor,botDm:true},lookup,event),'block');
   assert.equal(seen,event);
   const gateway=readFileSync('src/muelInteractionEvents.ts','utf8'),http=readFileSync('src/discordInteractions.ts','utf8');
-  assert.match(gateway,/gameModeGate\(scope,[^\n]+undefined,interaction\.id\)/);
+  assert.match(gateway,/gameModeGate\(scope,[^\n]+,interaction\.id\)/);
   assert.match(http,/signer === 'muel' \|\| signer === 'ambiguous'/);
-  assert.match(http,/gameModeGate\(scope,[^\n]+typeof interaction\.id==='string'\?interaction\.id:'invalid'/);
+  assert.match(http,/gameModeGate\(scope,gameStore,typeof interaction\.id==='string'\?interaction\.id:'invalid'/);
+});
+
+test('key accepts canonical 32-byte hex and Render standard base64, not malformed or alias input',()=>{
+  const bytes=Buffer.alloc(32,3), base64=bytes.toString('base64');
+  assert.deepEqual(fakeAiKey(bytes.toString('hex')),bytes);
+  assert.deepEqual(fakeAiKey(base64),bytes);
+  for(const value of ['', ' '+base64,base64+'\n',base64.slice(0,-1),base64.slice(0,-2)+'B=',Buffer.alloc(31).toString('base64'),Buffer.alloc(33).toString('base64'),'x'.repeat(64)])assert.equal(fakeAiKey(value),null,value);
+});
+test('fresh live membership is still mandatory in public beta; no cache, pending/bot/mismatch/failed lookup denied',async()=>{
+  const {verifyFakeAiMember}=await import('../../src/fakeAiGame.js');
+  const actor='100000000000000001',guild='100000000000000002';
+  let calls=0;
+  const mock=(patch:Record<string,unknown>={},guildId=guild,fail=false)=>({guilds:{fetch:async(id:string)=>{
+    calls++;assert.equal(id,guild);
+    if(fail)throw Error('unavailable');
+    return {id:guildId,members:{fetch:async(o:unknown)=>{
+      assert.deepEqual(o,{user:actor,force:true});
+      return {id:actor,user:{bot:false},guild:{id:guild},pending:false,...patch};
+    }}};
+  }}}) as any;
+  assert.equal(await verifyFakeAiMember(mock(),actor,guild,()=>false),false);assert.equal(calls,0);
+  assert.equal(await verifyFakeAiMember(mock(),actor,guild,()=>true),true);
+  assert.equal(await verifyFakeAiMember(mock({pending:true}),actor,guild,()=>true),false);
+  assert.equal(await verifyFakeAiMember(mock({user:{bot:true}}),actor,guild,()=>true),false);
+  assert.equal(await verifyFakeAiMember(mock({id:'100000000000000003'}),actor,guild,()=>true),false);
+  assert.equal(await verifyFakeAiMember(mock({guild:{id:'other'}}),actor,guild,()=>true),false);
+  assert.equal(await verifyFakeAiMember(mock({},'other'),actor,guild,()=>true),false);
+  assert.equal(await verifyFakeAiMember(mock({},guild,true),actor,guild,()=>true),false);
+  const source=readFileSync('src/fakeAiGame.ts','utf8');
+  assert.match(source,/enabled\(\) && !fakeAiOpenBeta\(\) && process\.env\.FAKE_AI_GROQ_ENABLED/);
+});
+test('server clock timer renders validated relative deadline plus refresh, never guesses or automatically sends',()=>{
+  const valid={code:'timing',state:'waiting',role:'asker',deadline_unix:1798715400,remaining_seconds:240};
+  assert.match(formatFakeAiTiming(valid)!,/매칭 대기/);
+  assert.match(formatFakeAiTiming(valid)!,/<t:1798715400:R>/);
+  assert.match(formatFakeAiTiming(valid)!,/조회 시 약 240초/);
+  assert.match(formatFakeAiTiming({...valid,state:'claimed',role:'worker',remaining_seconds:1})!,/답변 제한시간/);
+  assert.match(formatFakeAiTiming({...valid,state:'claimed',role:'asker'})!,/상대 답변 대기/);
+  for(const v of [null,{}, {...valid,code:'unavailable'}, {...valid,state:'waiting',role:'worker'},
+    {...valid,remaining_seconds:0},{...valid,remaining_seconds:241},{...valid,deadline_unix:'<@123>'}, {...valid,deadline_unix:1.5}])assert.equal(formatFakeAiTiming(v),null);
+  const src=readFileSync('src/fakeAiGame.ts','utf8');
+  assert.match(src,/withDeadline\(Promise\.resolve\(getSupabaseClient\(\)\.rpc\('fake_ai_round_timing'/);assert.match(src,/결과·새로고침/);
+  assert.match(src,/shown\.kind==='queued'\|\|shown\.kind==='question'/);
+  assert.doesNotMatch(src,/\.send\(|setInterval\(/);
+  assert.match(src,/Promise\.all\(\[installed\(\),withDeadline\(verifyFakeAiMember/);
+});
+
+test('mode RPC reads only exact actor/event metadata and aborts, malformed/absent states are not inactivity',async()=>{
+  const actor='100000000000000001',event='100000000000000010';
+  let calls=0;
+  const adapter=(data:unknown,error:unknown=null)=>createGameModeStore({rpc(name:string,params:unknown){
+    calls++;assert.equal(name,'fake_ai_mode_active');assert.deepEqual(params,{p_actor:actor,p_event:event});
+    return {abortSignal(signal:AbortSignal){assert.ok(signal instanceof AbortSignal);return Promise.resolve({data,error});}};
+  }} as any);
+  assert.equal(await adapter(false)(actor,event),'inactive');
+  assert.equal(await adapter(true)(actor,event),'active');
+  assert.equal(await adapter('false')(actor,event),'unknown');
+  assert.equal(await adapter(null,{code:'PGRST202'})(actor,event),'absent');
+  assert.equal(await adapter(null,{code:'57014'})(actor,event),'unknown');
+  assert.equal(await adapter(false)('bad',event),'unknown');assert.equal(calls,5);
+});
+test('actual command embed serializes the isolated server deadline field and disables mentions',async()=>{
+  const {commandCard,commandCardJson}=await import('../../src/commandReply.js');
+  const value=formatFakeAiTiming({code:'timing',state:'claimed',role:'worker',deadline_unix:1798715400,remaining_seconds:239})!;
+  const payload=commandCardJson(commandCard('가짜AI · 비공개 놀이','질문 내용은 별도 필드가 아님',{fields:[{name:'서버 확인 마감',value}],footer:'가짜AI · private-game/v1'}));
+  assert.equal(payload.embeds[0]?.fields?.[0]?.name,'서버 확인 마감');
+  assert.match(payload.embeds[0]?.fields?.[0]?.value??'',/<t:1798715400:R>/);
+  assert.deepEqual(payload.allowed_mentions,{parse:[]});
+});
+
+test('every inactive-consent card can carry complete notice once, including stale screen text',async()=>{
+  const {withFakeAiConsentNotice}=await import('../../src/fakeAiGame.js');
+  const {commandCard}=await import('../../src/commandReply.js');
+  const neutral='이전 화면에서 현재 상태를 확인해 줘.';
+  const full=withFakeAiConsentNotice(neutral);
+  assert.ok(full.startsWith(neutral));
+  assert.match(full,/실제 사람이 질문과 답을 읽는/);
+  assert.match(full,/권한 있는 DB 관리자/);
+  assert.match(full,/15분 열람 가능/);
+  assert.equal(withFakeAiConsentNotice(full),full);
+  assert.equal(commandCard('가짜AI · 비공개 놀이',full).embeds[0]?.toJSON().description,full);
+  const src=readFileSync('src/fakeAiGame.ts','utf8');
+  assert.match(src,/if\(allow&&state\?\.epoch&&!state\.opted_in&&fakeAiKey\(\)\)text=withFakeAiConsentNotice\(text\)/);
 });

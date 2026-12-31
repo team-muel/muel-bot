@@ -4,7 +4,7 @@ import { commandCard, commandCardJson, failCard, type CommandCardPayload } from 
 import { createPublicKey, verify } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from './config.js';
-import { createGameModeStore, gameModeGate, gameModeCard } from './fakeAiModeGate.js';
+import { createGameModeStore, gameModeGate, gameModeCard, type GameModeStore } from './fakeAiModeGate.js';
 import { MAILBOX_COMMAND, httpMailboxScope, mailboxGate,
   mailboxBlockedCard, handleMailboxAction, handleMailboxOnControl, isMailboxOnControl, isMailboxOffControl, parseMailboxAction, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
 import { getSupabaseClient } from './supabase.js';
@@ -68,7 +68,8 @@ const getStringOption = (interaction: any, optionName: string): string | null =>
 const httpCard = (card: CommandCardPayload) => ({ ...commandCardJson(card), flags: EPHEMERAL_FLAG });
 
 export const handleDiscordInteractions = async (request: IncomingMessage, response: ServerResponse,
-  store: StoreFactory = () => createSupabaseMailboxStore(getSupabaseClient())) => {
+  store: StoreFactory = () => createSupabaseMailboxStore(getSupabaseClient()),
+  gameStore: GameModeStore = (actor,eventId)=>createGameModeStore(getSupabaseClient())(actor,eventId)) => {
   if (!config.enableHttpInteractions) {
     json(response, 404, { error: 'http_interactions_disabled' });
     return;
@@ -106,7 +107,7 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
   // The game itself is gateway-only. Never let an active scoped Muel player
   // reach HTTP commands or jobs; signed Gomdori and guild paths remain unchanged.
   if (signer === 'muel' || signer === 'ambiguous') {
-    const gate=await gameModeGate(scope,(actor,eventId)=>createGameModeStore(getSupabaseClient())(actor,eventId),undefined,typeof interaction.id==='string'?interaction.id:'invalid');
+    const gate=await gameModeGate(scope,gameStore,typeof interaction.id==='string'?interaction.id:'invalid');
     if(gate!=='pass'){
       json(response,200,interaction.type===4?{type:8,data:{choices:[]}}:{type:4,data:httpCard(gameModeCard(gate))});
       return;

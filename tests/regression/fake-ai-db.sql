@@ -8,6 +8,10 @@ declare a text:='100000000000000001'; b text:='100000000000000002'; c text:='100
   q5 uuid:='00000000-0000-4000-8000-000000000005'; q6 uuid:='00000000-0000-4000-8000-000000000006';
   cipher text:=repeat('encrypted-synthetic-',3); r jsonb; before_count int;
 begin
+  assert not has_function_privilege('anon','public.fake_ai_round_timing(text,text,uuid)','EXECUTE');
+  assert not has_function_privilege('authenticated','public.fake_ai_round_timing(text,text,uuid)','EXECUTE');
+  assert has_function_privilege('service_role','public.fake_ai_round_timing(text,text,uuid)','EXECUTE');
+  assert not exists(select 1 from pg_proc p,aclexplode(p.proacl) x where p.oid='public.fake_ai_round_timing(text,text,uuid)'::regprocedure and x.grantee=0);
   assert not has_function_privilege('anon','public.fake_ai_action(text,text,text,uuid,text,text,text,boolean)','EXECUTE');
   assert not has_function_privilege('authenticated','public.fake_ai_action(text,text,text,uuid,text,text,text,boolean)','EXECUTE');
   assert not has_table_privilege('anon','public.fake_ai_rounds','SELECT');
@@ -31,6 +35,17 @@ begin
   assert pg_temp.act(a,'ask','a2',q,null,cipher)->>'code'='queued';
   assert (select credits from public.fake_ai_accounts where user_id=a)=0;
   assert (select extract(epoch from match_until-created_at) between 239 and 241 from public.fake_ai_rounds where id=q);
+  r:=public.fake_ai_round_timing(a,'100000000000000100',q);
+  assert r->>'code'='timing' and r->>'state'='waiting' and r->>'role'='asker';
+  assert (r->>'remaining_seconds')::int between 1 and 240;
+  assert (r->>'deadline_unix')::bigint=(select ceil(extract(epoch from match_until))::bigint from public.fake_ai_rounds where id=q);
+  assert (select count(*) from jsonb_object_keys(r))=5 and not (r?'cipher' or r?'round' or r?'partner');
+  assert public.fake_ai_round_timing(b,'100000000000000101',q)->>'code'='unavailable';
+  assert public.fake_ai_round_timing(a,'0',q)->>'code'='unavailable';
+  assert public.fake_ai_round_timing(a,'broken',q)->>'code'='unavailable';
+  assert public.fake_ai_round_timing(a,'100000000000000100',q2)->>'code'='unavailable';
+  assert public.fake_ai_round_timing(null,'100000000000000100',q)->>'code'='unavailable';
+  assert (select credits from public.fake_ai_accounts where user_id=a)=0;
   assert pg_temp.act(a,'claim','self',q,a)->>'code'='unavailable';
   assert pg_temp.act(c,'question','cross',q,a)->>'code'='unavailable';
   r:=pg_temp.act(b,'peek','b3');
@@ -38,6 +53,11 @@ begin
   assert pg_temp.act(b,'claim','b4',q,a)->>'code'='claimed';
   assert pg_temp.act(c,'claim','c4',q,a)->>'code'='unavailable';
   assert (select extract(epoch from answer_until-updated_at)=240 from public.fake_ai_rounds where id=q);
+  r:=public.fake_ai_round_timing(b,'100000000000000101',q);
+  assert r->>'state'='claimed' and r->>'role'='worker' and (r->>'remaining_seconds')::int between 1 and 240;
+  assert (r->>'deadline_unix')::bigint=(select ceil(extract(epoch from answer_until))::bigint from public.fake_ai_rounds where id=q);
+  assert public.fake_ai_round_timing(a,'100000000000000100',q)->>'role'='asker';
+  assert public.fake_ai_round_timing(c,'100000000000000102',q)->>'code'='unavailable';
   assert pg_temp.act(b,'question','b5',q,a)->>'cipher'=cipher;
   assert pg_temp.act(b,'confirm_question','b5-confirm',q)->>'code'='content_allowed';
   assert pg_temp.act(c,'answer','c5',q,a,cipher)->>'code'='unavailable';
@@ -45,6 +65,7 @@ begin
   assert pg_temp.act(b,'answer','b6',q,a,cipher)->>'code'='answered';
   assert pg_temp.act(b,'answer','b7',q,a,cipher)->>'code'='unavailable';
   assert (select credits from public.fake_ai_accounts where user_id=b)=2;
+  assert public.fake_ai_round_timing(a,'100000000000000100',q)->>'code'='unavailable';
   assert pg_temp.act(a,'result','a3')->>'cipher'=cipher;
   assert pg_temp.act(a,'confirm_result','a3-confirm',q)->>'code'='content_allowed';
   assert pg_temp.act(c,'result','c6')->>'code'='empty';
@@ -56,6 +77,9 @@ begin
   -- No-match expiry refunds once, retains no question ciphertext.
   assert pg_temp.act(b,'ask','b8',q2,null,cipher)->>'code'='queued';
   update public.fake_ai_rounds set match_until=clock_timestamp()-interval '1 second' where id=q2;
+  assert public.fake_ai_round_timing(b,'100000000000000104',q2)->>'code'='unavailable';
+  assert (select state='waiting' from public.fake_ai_rounds where id=q2);
+  assert (select credits from public.fake_ai_accounts where user_id=b)=1;
   perform public.fake_ai_cleanup(); perform public.fake_ai_cleanup();
   assert pg_temp.act(b,'result','b9')->>'code'='match_timeout';
   assert pg_temp.act(b,'fallback_peek','fpeek')->>'round'=q2::text;
@@ -70,6 +94,8 @@ begin
   assert pg_temp.act(b,'ask','b10',q3,null,cipher)->>'code'='queued';
   assert pg_temp.act(c,'claim','c7',q3,b)->>'code'='claimed';
   update public.fake_ai_rounds set answer_until=clock_timestamp()-interval '1 second' where id=q3;
+  assert public.fake_ai_round_timing(c,'100000000000000102',q3)->>'code'='unavailable';
+  assert (select state='claimed' from public.fake_ai_rounds where id=q3);
   assert pg_temp.act(c,'answer','c8',q3,b,cipher)->>'code'='unavailable';
   assert pg_temp.act(b,'result','b11')->>'code'='answer_timeout';
   perform public.fake_ai_cleanup();
@@ -78,6 +104,8 @@ begin
   assert pg_temp.act(b,'ask','b12',q4,null,cipher)->>'code'='queued';
   assert pg_temp.act(c,'claim','c9',q4,b)->>'code'='claimed';
   assert pg_temp.act(c,'off','100000000000000105')->>'code'='off';
+  assert public.fake_ai_round_timing(c,'100000000000000102',q4)->>'code'='unavailable';
+  assert public.fake_ai_round_timing(b,'100000000000000104',q4)->>'code'='unavailable';
   assert pg_temp.act(c,'off','100000000000000105')->>'code'='off';
   assert pg_temp.act(b,'result','b13')->>'code'='cancelled';
   assert (select credits from public.fake_ai_accounts where user_id=b)=2;
@@ -117,6 +145,7 @@ end $$;
 set role service_role;
 select public.fake_ai_action('100000000000000008','on','100000000000002001',null,null,null,'0');
 select public.fake_ai_action('100000000000000008','status','check-role');
+select public.fake_ai_round_timing('100000000000000008','100000000000002001','00000000-0000-4000-8000-000000000001'::uuid);
 select public.fake_ai_action('100000000000000008','off','100000000000002002');
 select public.fake_ai_cleanup();
 reset role;

@@ -4,6 +4,7 @@ on:
     paths:
       - 'supabase/migrations/20261227003700_fake_ai_human_game.sql'
       - 'supabase/migrations/20261227011000_fake_ai_mode_gate.sql'
+      - 'supabase/migrations/20261231113000_fake_ai_round_timing.sql'
       - 'tests/regression/fake-ai-db.sql'
       - '.github/workflows/fake-ai-db.yml'
 permissions:
@@ -42,6 +43,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227003700_fake_ai_human_game.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227004142_ops_mailbox_mode.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261227011000_fake_ai_mode_gate.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261231113000_fake_ai_round_timing.sql
       - name: Exercise synthetic lifecycle, replay and timeouts
         run: psql -v ON_ERROR_STOP=1 -f tests/regression/fake-ai-db.sql
 
