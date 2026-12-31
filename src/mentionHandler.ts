@@ -1,5 +1,6 @@
 import {
-  getConversationWindows, handleWindowCommand, loadDmExchanges, REPLY_FAILED_TEXT, windowScopeOf, type WindowTicket,
+  getConversationWindows, handleWindowCommand, loadDmHistory, REPLY_FAILED_TEXT, smallerContext, windowScopeOf,
+  WINDOW_HINT, type ConversationWindowContext, type WindowTicket,
 } from './conversationWindow.js';
 import { withDeadline } from './utils/deadline.js';
 import { isPrivacyHoldActive, isExplicitPrivacyRequest, minimizeDiscordPrompt, privacyNotice } from './privacyHold.js';
@@ -193,12 +194,20 @@ const handlePrivacyLimitedMention = async (client: Client<true>, message: Messag
     // opt-out record cannot be read. The reply then uses the current text only.
     ticket = await windows.prepare({
       scope, userId: message.author.id, messageId: message.id, text, at: message.createdTimestamp,
-      loadHistory: () => loadDmExchanges(message, client.user.id),
+      loadHistory: () => loadDmHistory(message, client.user.id),
     });
-    const reply = await withDeadline(generateMuelReply({
-      mode: 'text-only', userText: text, window: ticket?.context ?? null,
+    const answer = (window: ConversationWindowContext | null) => withDeadline(generateMuelReply({
+      mode: 'text-only', userText: text, window,
     }), config.mentionReplyTimeoutMs, 'privacyLimitedReply');
-    const chunks = toDiscordReplyChunks(reply.text);
+    const window = ticket?.context ?? null;
+    // The provider counts tokens per minute for everyone. A shorter window is
+    // better than no answer, so a rate limit gets one smaller try.
+    const reply = await answer(window).catch(async (error: unknown) => {
+      if (!window?.recent.length || !/HTTP (?:413|429)/.test(String(error))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      return answer(smallerContext(window));
+    });
+    const chunks = toDiscordReplyChunks(ticket?.hint ? `${reply.text}\n${WINDOW_HINT}` : reply.text);
     const sent = await message.reply({ content: chunks[0]!, allowedMentions: { parse: [], repliedUser: false } });
     if (chunks.length > 1) await deliverOverflowChunks(message, sent, chunks.slice(1), { threadName: '이어서 말할게' });
     if (ticket) windows.commit(ticket, { text: reply.text, messageId: sent.id, at: sent.createdTimestamp });

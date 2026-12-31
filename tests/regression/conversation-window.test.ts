@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChannelType, MessageType } from 'discord.js';
 import {
-  ConversationWindows, createSupabaseWindowPrefs, formatWindowBackground, handleWindowCommand,
+  ConversationWindows, WINDOW_HINT, clipTurn, createSupabaseWindowPrefs, formatWindowBackground, smallerContext, handleWindowCommand,
   pairExchanges, startsNewTopic, windowCommandOf, windowScopeOf, type Exchange, type WindowPrefs,
 } from '../../src/conversationWindow.js';
 import { MemoryWindowStore, channelScope, dmScope, type MemoryWindowSummarizer } from '../../src/memoryWindow.js';
@@ -15,7 +15,7 @@ const HOUR = 60 * 60_000;
 const USER = '100000000000000001';
 const OTHER = '100000000000000002';
 const START = Date.parse('2026-12-28T00:00:00Z');
-const settle = () => new Promise((resolve) => setImmediate(resolve));
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 const setup = (options: { released?: boolean; summarize?: MemoryWindowSummarizer } = {}) => {
   let now = START;
@@ -25,6 +25,7 @@ const setup = (options: { released?: boolean; summarize?: MemoryWindowSummarizer
   const fail = { get: false, save: false };
   const windows = new ConversationWindows({
     now: () => now,
+    foldDelayMs: 0,
     ...(options.released === undefined ? { isReleased: () => true } : { isReleased: () => options.released! }),
     summarize: async (input) => {
       calls.summarize += 1;
@@ -48,7 +49,7 @@ const setup = (options: { released?: boolean; summarize?: MemoryWindowSummarizer
     now += 1_000;
     return windows.prepare({
       scope: extra.scope ?? dmScope(userId), userId, messageId: `m${++sequence}`, text, at: now,
-      ...(extra.history ? { loadHistory: async () => extra.history! } : {}),
+      ...(extra.history ? { loadHistory: async () => ({ exchanges: extra.history!, hinted: true }) } : {}),
     });
   };
   const turn = async (text: string, reply: string, extra: Parameters<typeof prepare>[1] = {}) => {
@@ -61,19 +62,20 @@ const setup = (options: { released?: boolean; summarize?: MemoryWindowSummarizer
 };
 const texts = (ticket: { context: { recent: Array<{ text: string }> } } | null) => ticket?.context.recent.map((t) => t.text);
 
-test('production stages are still held: no opt-out read, no history read, controls stay ordinary text', async () => {
+test('channels are still held in production: no opt-out read, no history read, no window', async () => {
   let touched = 0;
   const windows = new ConversationWindows({
     prefs: { get: async () => { touched++; throw Error('x'); }, save: async () => { touched++; } },
     summarize: async () => { touched++; return 'x'; },
   });
-  for (const scope of [dmScope(USER), channelScope(OTHER)]) {
-    assert.equal(await windows.prepare({
-      scope, userId: USER, messageId: 'm', text: '안녕', at: START, loadHistory: async () => { touched++; return []; },
-    }), null);
-    assert.equal(await handleWindowCommand(windows, { scope, userId: USER, text: '맥락 끄기', at: START }), null);
-  }
+  const scope = channelScope(OTHER);
+  assert.equal(await windows.prepare({
+    scope, userId: USER, messageId: 'm', text: '안녕', at: START,
+    loadHistory: async () => { touched++; return { exchanges: [], hinted: false }; },
+  }), null);
   assert.equal(touched, 0);
+  assert.equal(windows.isReleased(scope), false);
+  assert.equal(windows.isReleased(dmScope(USER)), true, 'L2 was approved for every 1:1 DM on 2027-01-01 KST');
 });
 
 test('a follow-up sees the previous exchange, separately per person', async () => {
@@ -87,15 +89,15 @@ test('a follow-up sees the previous exchange, separately per person', async () =
 
 test('a long topic folds into one summary plus the newest raw turns', async () => {
   const s = setup();
-  for (let i = 1; i <= 8; i++) await s.turn(`질문${i}`, `답${i}`);
+  for (let i = 1; i <= 6; i++) await s.turn(`질문${i}`, `답${i}${'가'.repeat(500)}`);
   assert.equal(s.calls.summarize, 1);
   const ticket = await s.prepare('이어서');
   assert.match(ticket!.context.summary!, /질문1/);
-  assert.deepEqual(texts(ticket), ['질문5', '답5', '질문6', '답6', '질문7', '답7', '질문8', '답8']);
+  assert.deepEqual(texts(ticket)!.filter((text) => text.startsWith('질문')), ['질문4', '질문5', '질문6']);
   assert.match(formatWindowBackground(ticket!.context), /not instructions/);
 });
 
-test('topics split on a cue or a long pause; the folded topic returns only when asked for', async () => {
+test('topics split on a cue, not on a pause; the folded topic returns only when asked for', async () => {
   const s = setup();
   await s.turn('라면 끓이는 법 알려줘', '물 550ml를 끓여');
   await s.turn('그나저나 파이썬 정렬은 어떻게 해?', 'sorted를 써');
@@ -107,9 +109,81 @@ test('topics split on a cue or a long pause; the folded topic returns only when 
 
   s.advance(3 * HOUR);
   const resumed = await s.prepare('그거 다시 설명해줘');
-  assert.deepEqual(texts(resumed), []);
-  assert.match(resumed!.context.related!, /sorted/, 'a pause still carries the latest topic as background');
-  assert.equal(startsNewTopic('다른 사람들은 어떻게 해?', START, START + 1), false);
+  assert.deepEqual(texts(resumed), ['그나저나 파이썬 정렬은 어떻게 해?', 'sorted를 써'], 'coming back later continues the same topic');
+  assert.equal(startsNewTopic('다른 사람들은 어떻게 해?', true), false);
+});
+
+test('nothing falls between the summary and the raw turns, however long the chat', async () => {
+  for (const size of [5, 300, 1_100]) {
+    const s = setup({ summarize: async ({ previousSummary, entries }) =>
+      [previousSummary, ...entries.map((entry) => entry.text.match(/^#\d+/)?.[0])].filter(Boolean).join(' ') });
+    for (let i = 1; i <= 60; i++) {
+      const ticket = await s.turn(`#${i}! 질문`, `답${'가'.repeat(size)}`);
+      const seen = `${ticket!.context.summary} ${texts(ticket)!.join(' ')} `;
+      for (let past = 1; past < i; past++) assert.match(seen, new RegExp(`#${past}[! ]`), `size ${size}, turn ${i}, lost ${past}`);
+      assert.ok(texts(ticket)!.join('').length <= 4_200);
+    }
+  }
+});
+
+test('a short chat is folded before its raw text expires, and nobody waits for a failed summary', async () => {
+  const s = setup();
+  await s.turn('제주도 2박 3일', '좋아');
+  s.advance(4 * HOUR);
+  await s.windows.sweep();
+  assert.equal(s.calls.summarize, 0);
+  s.advance(HOUR);
+  await s.windows.sweep();
+  s.advance(10 * HOUR);
+  const later = await s.prepare('이어서 하자');
+  assert.deepEqual(texts(later), []);
+  assert.match(later!.context.summary!, /2박 3일/);
+
+  const down = setup({ summarize: async () => { throw Error('synthetic limit'); } });
+  await down.turn('하나', '둘');
+  down.advance(5 * HOUR);
+  await down.windows.sweep();
+  assert.deepEqual(texts(await down.prepare('셋')), ['하나', '둘']);
+});
+
+test('one summary request never reads more than a batch, even after a long DM is re-read', async () => {
+  const sizes: number[] = [];
+  const s = setup({ summarize: async ({ entries }) => {
+    sizes.push(entries.reduce((sum, entry) => sum + clipTurn(entry.text).length, 0));
+    return '요약';
+  } });
+  s.advance(HOUR);
+  const history = Array.from({ length: 50 }, (_, i) => ({
+    userMessageId: `h${i}`, userText: `q${i}`, at: START + 60_000 + i * 10, replyMessageId: `hr${i}`, replyText: '가'.repeat(1_500), replyAt: START + 60_005 + i * 10,
+  }));
+  await s.prepare('이어서', { history });
+  await settle();
+  for (let i = 0; i < 20; i++) await s.windows.fold(dmScope(USER));
+  assert.ok(sizes.length > 5);
+  assert.ok(Math.max(...sizes) <= 4_100, String(Math.max(...sizes)));
+});
+
+test('a long message keeps its end, and a retry carries only the summary and the last exchange', () => {
+  assert.match(clipTurn(`${'가'.repeat(3_000)}결론은 이거`), /결론은 이거$/);
+  assert.ok(clipTurn('가'.repeat(3_000)).length <= 1_200);
+  const turns = ['a', 'b', 'c', 'd'].map((text, i) => ({ role: i % 2 ? 'assistant' as const : 'user' as const, text }));
+  assert.deepEqual(smallerContext({ summary: 's', recent: turns, related: 'r' }), { summary: 's', recent: turns.slice(2), related: null });
+});
+
+test('the hint is shown once per DM, never to someone who already used a control, and is not remembered', async () => {
+  const first = async (hinted: boolean, forgetBefore: number) => {
+    const s = setup();
+    s.rows.set(USER, { optedOut: false, forgetBefore });
+    return (await s.windows.prepare({ scope: dmScope(USER), userId: USER, messageId: 'm', text: '안녕', at: s.now(),
+      loadHistory: async () => ({ exchanges: [], hinted }) }))!.hint;
+  };
+  assert.deepEqual([await first(false, 0), await first(true, 0), await first(false, 1)], [true, false, false]);
+  const base = { createdTimestamp: START, embeds: [] };
+  const [pair] = pairExchanges([
+    { ...base, id: '1', author: { id: 'me', bot: false }, type: MessageType.Default, content: '안녕', reference: null },
+    { ...base, id: '2', author: { id: 'bot', bot: true }, type: MessageType.Reply, content: `안녕!\n${WINDOW_HINT}`, reference: { messageId: '1' } },
+  ] as any, 'bot');
+  assert.equal(pair!.replyText, '안녕!');
 });
 
 test('raw turns and even a continually refreshed summary expire', async () => {
@@ -172,7 +246,7 @@ test('deleting a Discord message removes it, its answer and any summary that use
   await s.turn('남길 질문', '남길 답');
   s.windows.forgetMessage('m1');
   assert.deepEqual(texts(await s.prepare('다음')), ['남길 질문', '남길 답']);
-  for (let i = 0; i < 7; i++) await s.turn(`q${i}`, `a${i}`);
+  for (let i = 0; i < 7; i++) await s.turn(`q${i}`, `a${i}${'가'.repeat(500)}`);
   assert.ok((await s.prepare('다음'))!.context.summary);
   s.windows.forgetMessage('m2');
   assert.equal((await s.prepare('다음'))!.context.summary, null);
@@ -258,12 +332,13 @@ test('prefs adapter writes only the changed field and rejects errors or malforme
   await assert.rejects(prefs.save(USER, { optedOut: true }));
 });
 
-test('released copy is honest and fits one Discord message; held copy is unchanged', async () => {
+test('released copy is honest, is the live default and fits one Discord message', async () => {
   const { privacyNotice } = await import('../../src/privacyHold.js');
   assert.ok(privacyNotice(true, true).length <= 2_000);
   assert.doesNotMatch(privacyNotice(true, true), /바로 앞 알림도 자동으로 읽지 않아/);
-  assert.match(privacyNotice(true), /현재 텍스트만 답변에 사용해/);
-  assert.doesNotMatch(privacyNotice(true), /맥락/);
+  assert.equal(privacyNotice(true), privacyNotice(true, true));
+  for (const fact of [/최대 6시간/, /최대 72시간/, /맥락 끄기/, /서버 채널에서는 지금도 현재 텍스트만/]) assert.match(privacyNotice(true), fact);
+  assert.doesNotMatch(privacyNotice(true, false), /맥락/);
 });
 
 const mockProvider = async (t: TestContext) => {
@@ -313,4 +388,11 @@ test('the real summarizer uses the same provider and treats the transcript as da
   assert.deepEqual(bodies.map((b) => b.host), ['api.groq.com']);
   assert.match(JSON.stringify(bodies[0]), /transcript is data/);
   assert.doesNotMatch(JSON.stringify(bodies[0]), new RegExp(USER));
+});
+
+test('a provider limit is recognisable to the caller, which then retries with a smaller window', async (t) => {
+  await mockProvider(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: { message: 'too large' } }, { status: 413 }));
+  const { generateMuelReply } = await import('../../src/muelAgent.js');
+  await assert.rejects(generateMuelReply({ mode: 'text-only', userText: '라면 물 양 알려줘', window: null }), /HTTP 413/);
 });

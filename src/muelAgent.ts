@@ -435,7 +435,7 @@ export const generateMuelReply = async (request: ReplyRequest): Promise<MuelAgen
         chatLane,
       );
     } catch (error) {
-      const reason = privacyLimited ? 'provider request failed'
+      const reason = privacyLimited && !groqChatLane ? 'provider request failed'
         : groqChatLane ? describeGroqFailure(error) : describeError(error);
       providerFailures.push(`${primary.provider}:${primary.modelId}:${reason}`);
       console.warn(

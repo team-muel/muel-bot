@@ -15,7 +15,8 @@ test('Discord mention identifiers are minimized', () => {
   assert.equal(minimizeDiscordPrompt('hello <@123> <@!456> <@&789> <#123>'), 'hello [사용자] [사용자] [역할] [채널]');
   assert.match(privacyNotice(true), /\/정책/);
   assert.match(privacyNotice(false), /아카이브 대상이 아니야/);
-  assert.match(privacyNotice(false), /바로 앞 알림도 자동으로 읽지 않아/);
+  assert.match(privacyNotice(false, false), /바로 앞 알림도 자동으로 읽지 않아/);
+  assert.match(privacyNotice(false), /알림이나 다른 채널의 글은 읽지 않아/);
   assert.match(privacyNotice(true), /아카이브가 있어도 지금 AI 답변에 연결되는 것은 아니야/);
 });
 test('message ingress, worker reads, feedback, and direct reply have privacy gates', () => {
