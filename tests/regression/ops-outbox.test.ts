@@ -325,6 +325,7 @@ test('gateway mailbox adapter handles cached and context-only BOT_DM; other user
   const handle = (x: any) => handleMailboxGatewayInteraction(x, () => memory.store, MAILBOX_OWNER);
   assert.equal(await handle(fixture('편지함', REV(17))), true);
   assert.equal(memory.writes(), 0); assert.match(captured.at(-1)!, /동작:켜기/);
+  assert.ok(captured.at(-1)!.includes('muel-mailbox:on:' + REV(17)));
   assert.equal(await handle(fixture('편지함', REV(18), { options: { data: [{ name: '끄기', type: 5, value: false }] } })), true);
   assert.equal(memory.writes(), 0);
   assert.equal(await handle(fixture('편지함', REV(19), { options: { data: [{ name: '동작', type: 3, value: 'unknown' }] } })), true);
@@ -357,6 +358,28 @@ test('gateway mailbox adapter handles cached and context-only BOT_DM; other user
   assert.equal(await handle(fixture('', REV(32), off)), true);
   assert.equal(memory.state(), false);
   assert.equal(await handle(fixture('ping', REV(33))), false);
+  const beforeOn = memory.writes();
+  // Obtained using the legacy false/no-action picker after a confirmed off.
+  assert.equal(await handle(fixture('편지함', REV(34), { options: { data: [{ name: '끄기', type: 5, value: false }] } })), true);
+  const on = { isChatInputCommand: () => false, isButton: () => true, customId: 'muel-mailbox:on:' + REV(34) };
+  assert.ok(captured.at(-1)!.includes(on.customId));
+  assert.equal(memory.writes(), beforeOn);
+  const readsBeforeRejected = memory.reads();
+  assert.equal(await handle(fixture('', REV(35), { ...on, user: { id: MAILBOX_OTHER } })), true);
+  assert.equal(await handle(fixture('', REV(36), { ...on, guildId: 'guild', context: 0 })), true);
+  assert.equal(await handle(fixture('', REV(37), { ...on, context: 2 })), true);
+  assert.equal(memory.reads(), readsBeforeRejected);
+  assert.equal(memory.writes(), beforeOn);
+  assert.equal(await handle(fixture('', REV(38), on)), true);
+  assert.equal(memory.state(), true);
+  assert.equal(memory.writes(), beforeOn + 1);
+  assert.match(captured.at(-1)!, /muel-mailbox:off/);
+  assert.equal(await handle(fixture('', REV(39), off)), true);
+  assert.equal(memory.state(), false);
+  assert.equal(await handle(fixture('', REV(40), on)), true);
+  assert.match(captured.at(-1)!, /상태 유지/);
+  assert.equal(memory.state(), false);
+  assert.equal(memory.writes(), beforeOn + 2);
 });
 
 test('HTTP mailbox adapter verifies fresh Muel signatures, BOT_DM, replay, and cross-app rejection', async t => {
@@ -387,7 +410,9 @@ test('HTTP mailbox adapter verifies fresh Muel signatures, BOT_DM, replay, and c
   const command = (id: string, name = '편지함', opts: Record<string, any> = {}) => ({
     id, type: 2, context: 1, user: { id: MAILBOX_OWNER }, data: { name, options: [] }, ...opts,
   });
-  assert.match(JSON.stringify((await send(command(REV(38)))).response), /동작:켜기/);
+  const legacyStatus = await send(command(REV(38)));
+  assert.match(JSON.stringify(legacyStatus.response), /동작:켜기/);
+  assert.equal(legacyStatus.response.data.components[0].components[0].custom_id, 'muel-mailbox:on:' + REV(38));
   assert.equal(memory.writes(), 0);
   assert.match(JSON.stringify((await send(command(REV(39), '편지함', {data:{name:'편지함',options:[{name:'끄기',type:5,value:false}]}}))).response), /동작:켜기/);
   assert.equal(memory.writes(), 0);
@@ -425,6 +450,29 @@ test('HTTP mailbox adapter verifies fresh Muel signatures, BOT_DM, replay, and c
   assert.match(JSON.stringify((await send(command(REV(49), 'ping'))).response), /연결 확인/);
   assert.match(JSON.stringify((await send(command(REV(50), '편지함', {data:{name:'편지함',options:[{name:'끄기',type:5,value:true}]}}))).response), /편지함 꺼짐/);
   assert.equal(memory.state(), false);
+  const inactive = await send(command(REV(51), '편지함', {data:{name:'편지함',options:[{name:'끄기',type:5,value:false}]}}));
+  const onId = inactive.response.data.components[0].components[0].custom_id;
+  assert.equal(onId, 'muel-mailbox:on:' + REV(51));
+  const on = (id: string, extra: any = {}) => control(id, {data: {component_type: 2, custom_id: onId}, ...extra});
+  const beforeOn = memory.writes();
+  const readsBeforeOn = memory.reads();
+  for (const [extra,key] of [
+    [{user:{id: MAILBOX_OTHER}},muel.privateKey], [{context:2},muel.privateKey],
+    [{guild_id:'guild',context:0},muel.privateKey], [{context:undefined},muel.privateKey],
+    [{},gomdori.privateKey],
+  ] as const) {
+    assert.match(JSON.stringify((await send(on(REV(52),extra),key)).response), /운영자와 Muel/);
+  }
+  assert.equal(memory.reads(), readsBeforeOn);
+  assert.equal(memory.writes(), beforeOn);
+  assert.match(JSON.stringify((await send(on(REV(53)))).response), /muel-mailbox:off/);
+  assert.equal(memory.state(),true);
+  assert.equal(memory.writes(),beforeOn+1);
+  await send(control(REV(54)));
+  assert.equal(memory.state(),false);
+  assert.match(JSON.stringify((await send(on(REV(55)))).response), /상태 유지/);
+  assert.equal(memory.state(),false);
+  assert.equal(memory.writes(),beforeOn+2);
 });
 
 test('mailbox gate ordering, SQL revision protection and operational listeners remain explicit', async () => {
@@ -476,4 +524,74 @@ test('mailbox actions reject conflicting legacy and unknown values; status never
   assert.equal(memory.writes(),0);
   const unavailable = await handleMailboxAction(scope,'view',REV(3),()=>({get:async()=>{throw Error('unavailable');},set:async()=>{assert.fail('status must not write');}}));
   assert.match(JSON.stringify(unavailable.embeds),/상태 미확인/);
+});
+
+test('inactive mailbox offers are single-revision explicit controls and cannot win against a later committed toggle', async () => {
+  const { parseMailboxAction, httpMailboxScope, handleMailboxAction, handleMailboxOnControl,
+    MAILBOX_ON_CONTROL_PREFIX, isMailboxOnControl } = await import('../../src/mailboxMode.js');
+  const scope = httpMailboxScope(MAILBOX_OWNER, MAILBOX_OWNER, null, 1, true);
+  const memory = modeMemory();
+  const store = () => memory.store;
+  for (const options of [undefined, [], [{name:'끄기',type:5,value:false}], [{name:'동작',type:3,value:'view'}]]) {
+    const status = await handleMailboxAction(scope, parseMailboxAction(options), REV(10), store);
+    assert.equal(status.components[0].toJSON().components[0].custom_id, MAILBOX_ON_CONTROL_PREFIX + REV(10));
+    assert.equal(memory.writes(),0);
+  }
+  for (const [control, click] of [
+    [MAILBOX_ON_CONTROL_PREFIX + 'bad', REV(11)],
+    [MAILBOX_ON_CONTROL_PREFIX + REV(11), REV(11)],
+    [MAILBOX_ON_CONTROL_PREFIX + REV(12), REV(11)],
+    [MAILBOX_ON_CONTROL_PREFIX + REV(10), 'invalid'],
+    ['not-mailbox', REV(11)],
+  ]) assert.match(JSON.stringify((await handleMailboxOnControl(scope, control, click, store)).embeds), /유효한 켜기 버튼/);
+  assert.equal(isMailboxOnControl(MAILBOX_ON_CONTROL_PREFIX + REV(10)),true);
+  assert.equal(isMailboxOnControl('muel-mailbox:off'),false);
+  assert.equal(memory.writes(),0);
+  assert.equal((await handleMailboxAction(scope, 'view', 'invalid', store)).components.length,0);
+  const unavailable = await handleMailboxAction(scope,'view',REV(10),()=>({
+    get:async()=>{throw Error('offline');}, set:async()=>{assert.fail('failed read must not write');},
+  }));
+  assert.doesNotMatch(JSON.stringify(unavailable.components), /muel-mailbox:on:/);
+  assert.match(JSON.stringify(unavailable.components), /muel-mailbox:off/);
+
+  const control = MAILBOX_ON_CONTROL_PREFIX + REV(10);
+  const failing = await handleMailboxOnControl(scope,control,REV(11),()=>({
+    get:async()=>{throw Error('offline');}, set:async()=>{assert.fail('failed read must not write');},
+  }));
+  assert.match(JSON.stringify(failing.embeds),/상태 미확인/);
+  const enabled = await handleMailboxOnControl(scope,control,REV(11),store);
+  assert.match(JSON.stringify(enabled.components), /muel-mailbox:off/);
+  assert.equal(memory.state(),true);
+  assert.equal(memory.writes(),1);
+  const repeated = await handleMailboxOnControl(scope,control,REV(12),store);
+  assert.match(JSON.stringify(repeated.embeds), /다른 명령은 실행하지 않아/);
+  assert.equal(memory.writes(),1);
+  const active = await handleMailboxAction(scope,'view',REV(13),store);
+  assert.doesNotMatch(JSON.stringify(active.components), /muel-mailbox:on:/);
+  await handleMailboxAction(scope,'disable',REV(14),store);
+  const stale = await handleMailboxOnControl(scope,control,REV(15),store);
+  assert.match(JSON.stringify(stale.embeds), /상태 유지/);
+  assert.equal(memory.state(),false);
+  assert.equal(memory.writes(),2);
+
+  // The read and conditional revision write can race across transport instances.
+  let entered!:()=>void;
+  let resolve!:()=>void;
+  const started = new Promise<void>(r=>{entered=r;});
+  const latch = new Promise<void>(r=>{resolve=r;});
+  const delayed = () => ({
+    get:memory.store.get,
+    async set(id:string, state:boolean, revision:string) {
+      entered(); await latch; return memory.store.set(id,state,revision);
+    },
+  });
+  const delayedOffer = await handleMailboxAction(scope,'view',REV(16),store);
+  const delayedId = delayedOffer.components[0].toJSON().components[0].custom_id;
+  const pending = handleMailboxOnControl(scope,delayedId,REV(17),delayed);
+  await started;
+  await handleMailboxAction(scope,'disable',REV(18),store);
+  resolve();
+  assert.match(JSON.stringify((await pending).embeds),/상태 유지/);
+  assert.equal(memory.state(),false);
+  assert.equal(memory.writes(),3);
 });

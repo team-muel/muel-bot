@@ -61,7 +61,7 @@ import { config } from './config.js';
 import { createGameModeStore, gameModeGate, gameModeCard } from './fakeAiModeGate.js';
 import { FAKE_AI_COMMAND_NAME, isFakeAiControl, handleFakeAiInteraction, isFakeAiOffInteraction } from './fakeAiGame.js';
 import { MAILBOX_COMMAND, mailboxOwner, gatewayMailboxScope, mailboxGate,
-  mailboxBlockedCard, handleMailboxAction, isMailboxOffControl, parseMailboxAction, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
+  mailboxBlockedCard, handleMailboxAction, handleMailboxOnControl, isMailboxOnControl, isMailboxOffControl, parseMailboxAction, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
 
 const buildHelpMessage = (guildId: string | null) => renderDiscordMessage([{
   type: 'info-card',
@@ -83,6 +83,11 @@ export const handleMailboxGatewayInteraction = async (interaction: Interaction,
     if (mailboxOwner(scope)) await interaction.deferReply();
     await respondCard(interaction, await handleMailboxAction(scope,
       parseMailboxAction(interaction.options.data), interaction.id, store));
+    return true;
+  }
+  if (interaction.isButton() && isMailboxOnControl(interaction.customId)) {
+    if (mailboxOwner(scope)) await interaction.deferReply();
+    await respondCard(interaction, await handleMailboxOnControl(scope, interaction.customId, interaction.id, store));
     return true;
   }
   if (interaction.isButton() && isMailboxOffControl(interaction.customId)) {

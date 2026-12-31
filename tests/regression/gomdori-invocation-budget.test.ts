@@ -26,22 +26,109 @@ assert.match(readFileSync(join(functionsRoot, 'match-join', 'index.ts'), 'utf8')
 assert.match(readFileSync(join(functionsRoot, 'match-list', 'index.ts'), 'utf8'), /reconcileLobbyPresence\(/);
 assert.match(readFileSync(join(functionsRoot, 'phase-advance', 'index.ts'), 'utf8'), /performPresenceSweep\(supabase\)/);
 
-// The newest definition of run_phase_advance_tick wins; it must carry the gate.
-const tickMigrations = readdirSync(migrationsRoot)
-  .filter((name) => name.endsWith('.sql'))
-  .sort()
-  .filter((name) => /run_phase_advance_tick\(\)/.test(readFileSync(join(migrationsRoot, name), 'utf8')));
-assert.ok(tickMigrations.length > 0, 'expected a migration defining run_phase_advance_tick');
-const latestTick = readFileSync(join(migrationsRoot, tickMigrations[tickMigrations.length - 1]), 'utf8');
-assert.match(latestTick, /create or replace function public\.run_phase_advance_tick\(\)/);
-assert.match(
-  latestTick,
-  /from mafia\.matches\s+where status not in \('aborted', 'ended'\)/,
-  'scheduler tick must gate on a live (non-terminal) match',
-);
-assert.ok(
-  latestTick.indexOf('if not has_live_match then') < latestTick.indexOf('net.http_post('),
-  'the live-match gate must run before any HTTP call',
-);
+// MUE-101: inspect the newest actual definition, not a file that just mentions
+// the function. Keep this deliberately narrow structural check paired with the
+// isolated PostgreSQL fixture: a regex alone cannot prove PL/pgSQL behavior.
+function withoutSqlComments(source: string): string {
+  // Preserve quoted strings (including doubled SQL quotes), rather than
+  // treating comment-like text inside a string as a comment.
+  return source.replace(/'(?:''|[^'])*'|"(?:\"\"|[^"])*"|\/\*[\s\S]*?\*\/|--[^\r\n]*/g,
+    (token) => token.startsWith('--') || token.startsWith('/*') ? ' ' : token);
+}
 
-console.log('Results: 8 passed, 0 failed');
+// Broad discovery is deliberate: quoted identifiers, an unqualified target
+// (whose search_path would need review), or a definition on the same line as
+// another SQL statement must not leave the fixture pinned to an older migration.
+// This is a conservative source guard, not a full SQL parser.
+const candidatePattern = String.raw`\bcreate\s+(?:or\s+replace\s+)?function\s+(?:(?:"public"|public)\s*\.\s*)?(?:"run_phase_advance_tick"|run_phase_advance_tick)\s*\(\s*\)`;
+const qualifiedPattern = String.raw`\bcreate\s+(?:or\s+replace\s+)?function\s+(?:"public"|public)\s*\.\s*(?:"run_phase_advance_tick"|run_phase_advance_tick)\s*\(\s*\)`;
+const hasCandidate = (source: string): boolean =>
+  new RegExp(candidatePattern, 'i').test(withoutSqlComments(source));
+function newestTickMigration(names: string[], read: (name: string) => string): string {
+  const migrations = names.filter((name) => name.endsWith('.sql')).sort()
+    .filter((name) => hasCandidate(read(name)));
+  assert.ok(migrations.length > 0, 'expected a migration defining run_phase_advance_tick');
+  return migrations[migrations.length - 1];
+}
+const latestTickName = newestTickMigration(readdirSync(migrationsRoot),
+  (name) => readFileSync(join(migrationsRoot, name), 'utf8'));
+const latestTick = readFileSync(join(migrationsRoot, latestTickName), 'utf8');
+
+function assertIdleGate(source: string): void {
+  const uncommented = withoutSqlComments(source);
+  const candidates = Array.from(uncommented.matchAll(new RegExp(candidatePattern, 'gi')));
+  assert.ok(candidates.length > 0, 'scheduler definition must exist');
+  const definitions = Array.from(uncommented.matchAll(new RegExp(
+    qualifiedPattern + String.raw`[\s\S]*?\bas\s+(\$[a-zA-Z_0-9]*\$)([\s\S]*?)\1\s*;`, 'gi',
+  )));
+  assert.equal(definitions.length, candidates.length,
+    'every candidate must be an explicitly public, dollar-quoted definition; review ambiguous or unsupported forms');
+  const body = definitions[definitions.length - 1][2];
+  const begin = body.search(/\bbegin\b/i);
+  assert.ok(begin >= 0, 'expected scheduler BEGIN');
+  const statements = body.slice(begin);
+  // The live-match query, assignment and actual RETURN must be first in BEGIN;
+  // a missing or commented-out gate is not a negative index that can pass.
+  const gate = statements.match(/^begin\s+select\s+exists\s*\(\s*select\s+1\s+from\s+mafia\.matches\s+where\s+status\s+not\s+in\s*\(\s*'aborted'\s*,\s*'ended'\s*\)\s*\)\s+into\s+has_live_match\s*;\s*if\s+not\s+has_live_match\s+then\s+return\s*;\s*end\s+if\s*;/i);
+  assert.ok(gate, 'scheduler must query live matches, assign the result and return on idle before other statements');
+  const posts = Array.from(statements.matchAll(/\bnet\.http_post\s*\(/gi));
+  assert.equal(posts.length, 2, 'expected both scheduler HTTP requests');
+  assert.ok(posts.every((post) => post.index! >= gate[0].length), 'every HTTP request must follow the idle gate');
+}
+
+assertIdleGate(latestTick);
+
+// The PG fixture applies this migration. Fail rather than silently validate
+// an old function when another migration supersedes it.
+function assertFixtureMigration(fixture: string, latest: string): void {
+  const includes = fixture.split(/\r?\n/).map((line) => line.trim()).filter((line) => /^\\i(?:r)?\s/.test(line));
+  assert.deepEqual(includes, ['\\ir ../../supabase/migrations/' + latest],
+    'isolated PostgreSQL fixture must apply exactly the newest scheduler definition');
+}
+const dbFixture = readFileSync(join(process.cwd(), 'tests', 'regression', 'gomdori-invocation-budget-db.sql'), 'utf8');
+assertFixtureMigration(dbFixture, latestTickName);
+
+// Prove discovery and fixture linkage for newer definitions that the original
+// line-start/unquoted discovery would miss.
+const newerName = '99999999999999_gate.sql';
+const quoted = latestTick.replace(/create or replace function public\.run_phase_advance_tick\(\)/i,
+  'CREATE OR REPLACE FUNCTION "public" . "run_phase_advance_tick" ()');
+const sameLine = latestTick.replace(/create or replace function public\.run_phase_advance_tick\(\)/i,
+  'select 1; CREATE OR REPLACE FUNCTION public.run_phase_advance_tick()');
+for (const [variant, source] of [['quoted identifiers', quoted], ['same-line definition', sameLine]] as const) {
+  assert.notEqual(source, latestTick, 'discovery mutation must change source: ' + variant);
+  const read = (name: string) => name === newerName ? source : latestTick;
+  const newest = newestTickMigration([newerName, latestTickName], read);
+  assert.equal(newest, newerName, 'must discover newer ' + variant);
+  assert.throws(() => assertFixtureMigration(dbFixture, newest), assert.AssertionError,
+    'old fixture must not pass for newer ' + variant);
+  const newFixture = dbFixture.replace(latestTickName, newest);
+  assertFixtureMigration(newFixture, newest);
+  assert.throws(() => assertFixtureMigration(newFixture + '\n\\ir ../../supabase/migrations/' + latestTickName, newest),
+    assert.AssertionError, 'stale migration must not be applied after the newer definition');
+  assertIdleGate(source);
+  assert.throws(() => assertIdleGate(source.replace(/if not has_live_match then\s*return;\s*end if;/i, '')),
+    assert.AssertionError, 'must reject missing gate in newer ' + variant);
+}
+assert.throws(() => assertIdleGate(latestTick + "\ncreate or replace function public.run_phase_advance_tick() returns void language sql as 'select null';"),
+  assert.AssertionError, 'unsupported newer definition must not silently validate the previous one');
+assert.throws(() => assertIdleGate(latestTick.replace(/function public\.run_phase_advance_tick\(\)/i, 'function run_phase_advance_tick()')),
+  assert.AssertionError, 'unqualified candidate must fail closed');
+
+const gateBlock = /if not has_live_match then\s*return;\s*end if;/i;
+const mutations = [
+  ['removed gate', latestTick.replace(gateBlock, '')],
+  ['missing return', latestTick.replace(gateBlock, 'if not has_live_match then null; end if;')],
+  ['commented gate', latestTick.replace(gateBlock, '/* $& */')],
+  ['line-commented gate', latestTick.replace(gateBlock, (block) => block.split('\n').map((line) => '-- ' + line).join('\n'))],
+  ['missing assignment', latestTick.replace(/\)\s+into\s+has_live_match\s*;/i, ');')],
+  ['request before gate', latestTick.replace(/\bbegin\b/i, "begin\n  perform net.http_post(url := 'https://gomdori.invalid');")],
+  ['missing request', latestTick.replace(/perform\s+net\.http_post\s*\([\s\S]*?\);/i, '')],
+  ['wrong predicate', latestTick.replace("status not in ('aborted', 'ended')", "status in ('aborted', 'ended')")],
+] as const;
+for (const [name, mutated] of mutations) {
+  assert.notEqual(mutated, latestTick, 'test mutation must change the actual source: ' + name);
+  assert.throws(() => assertIdleGate(mutated), assert.AssertionError, 'must reject: ' + name);
+}
+
+console.log('Results: heartbeat/GC and latest gate assertions passed; 8/8 negative gate mutations rejected; quoted/same-line discovery, stale fixture and ambiguous definition checks passed.');

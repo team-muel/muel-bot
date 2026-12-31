@@ -10,6 +10,7 @@ export const MAILBOX_COMMAND = '편지함';
 export const MAILBOX_ACTION_OPTION = '동작';
 export const MAILBOX_OFF_OPTION = '끄기'; // cached legacy manifest: only true can write (off)
 export const MAILBOX_OFF_CONTROL = 'muel-mailbox:off';
+export const MAILBOX_ON_CONTROL_PREFIX = 'muel-mailbox:on:';
 export const MAILBOX_ACTION_CHOICES = [
   { name: '보기', value: 'view' },
   { name: '켜기', value: 'enable' },
@@ -34,6 +35,13 @@ export const parseMailboxAction = (options: unknown): MailboxAction => {
 };
 
 export const isMailboxOffControl = (id: unknown): boolean => id === MAILBOX_OFF_CONTROL;
+export const isMailboxOnControl = (id: unknown): id is string =>
+  typeof id === 'string' && id.startsWith(MAILBOX_ON_CONTROL_PREFIX);
+const validRevision = (revision: unknown): revision is string =>
+  typeof revision === 'string' && /^[1-9][0-9]{16,19}$/.test(revision);
+const onControls = (revision: string) => [new ActionRowBuilder<ButtonBuilder>().addComponents(
+  new ButtonBuilder().setCustomId(MAILBOX_ON_CONTROL_PREFIX + revision).setLabel('켜기').setStyle(ButtonStyle.Primary),
+)];
 const offControls = () => [new ActionRowBuilder<ButtonBuilder>().addComponents(
   new ButtonBuilder().setCustomId(MAILBOX_OFF_CONTROL).setLabel('끄기').setStyle(ButtonStyle.Secondary),
 )];
@@ -135,17 +143,37 @@ export const handleMailboxAction = async (scope: Scope, action: MailboxAction, r
   if (action === 'view') {
     const gate = await mailboxGate(scope, store);
     if (gate !== 'pass') return mailboxBlockedCard(gate);
-    return commandCard('개인 편지함 꺼짐', '상태를 바꾸지 않았어. 켜려면 `/편지함 동작:켜기`를 선택해 줘.');
+    // A cached legacy picker may lack the new action option. Only the explicit
+    // button may enable, and it is bound to this read-only interaction's revision.
+    return commandCard('개인 편지함 꺼짐', '상태를 바꾸지 않았어. 켜려면 아래 켜기 또는 `/편지함 동작:켜기`를 선택해 줘.',
+      { components: validRevision(revision) ? onControls(revision) : [] });
   }
   if (action === 'enable') return updateMailboxMode(scope, false, revision, store);
   if (action === 'disable') return updateMailboxMode(scope, true, revision, store);
   return failCard('편지함', '동작을 확인하지 못했어. 상태는 바꾸지 않았어.');
 };
 
+/** A signed button click is explicit consent, but its old offer must never
+ * overwrite a later confirmed toggle. The existing atomic upsert compares
+ * the offered revision, not the new click revision, with the stored version.
+ */
+export const handleMailboxOnControl = async (
+  scope: Scope, customId: unknown, clickRevision: unknown, store: StoreFactory,
+): Promise<CommandCardPayload> => {
+  if (!mailboxOwner(scope)) return failCard('편지함', '개인 편지함은 등록된 운영자와 Muel의 1:1 DM에서만 쓸 수 있어.');
+  const offer = isMailboxOnControl(customId) ? customId.slice(MAILBOX_ON_CONTROL_PREFIX.length) : null;
+  if (!validRevision(offer) || !validRevision(clickRevision) || BigInt(offer) >= BigInt(clickRevision)) {
+    return failCard('편지함 상태 미확인', '유효한 켜기 버튼을 확인하지 못했어. 편지함 상태를 다시 조회해 줘.');
+  }
+  // updateMailboxMode first rechecks the current state and then writes only
+  // if this read-only offer is strictly newer than the durable toggle revision.
+  return updateMailboxMode(scope, false, offer, store);
+};
+
 export const updateMailboxMode = async (scope: Scope, off: boolean, revision: unknown, store: StoreFactory): Promise<CommandCardPayload> => {
   const owner = mailboxOwner(scope);
   if (!owner) return failCard('편지함', '개인 편지함은 등록된 운영자와 Muel의 1:1 DM에서만 쓸 수 있어.');
-  if (typeof revision !== 'string' || !/^[1-9][0-9]{16,19}$/.test(revision)) {
+  if (!validRevision(revision)) {
     return failCard('편지함 상태 미확인', '유효한 명령 식별자를 확인하지 못했어.');
   }
   if (!off) {
