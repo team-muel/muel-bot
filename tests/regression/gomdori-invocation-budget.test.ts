@@ -36,22 +36,33 @@ function withoutSqlComments(source: string): string {
     (token) => token.startsWith('--') || token.startsWith('/*') ? ' ' : token);
 }
 
-const definition = /(?:^|\n)\s*create\s+(?:or\s+replace\s+)?function\s+public\.run_phase_advance_tick\s*\(\s*\)/i;
-const tickMigrations = readdirSync(migrationsRoot)
-  .filter((name) => name.endsWith('.sql'))
-  .sort()
-  .filter((name) => definition.test(withoutSqlComments(readFileSync(join(migrationsRoot, name), 'utf8'))));
-assert.ok(tickMigrations.length > 0, 'expected a migration defining run_phase_advance_tick');
-const latestTickName = tickMigrations[tickMigrations.length - 1];
+// Broad discovery is deliberate: quoted identifiers, an unqualified target
+// (whose search_path would need review), or a definition on the same line as
+// another SQL statement must not leave the fixture pinned to an older migration.
+// This is a conservative source guard, not a full SQL parser.
+const candidatePattern = String.raw`\bcreate\s+(?:or\s+replace\s+)?function\s+(?:(?:"public"|public)\s*\.\s*)?(?:"run_phase_advance_tick"|run_phase_advance_tick)\s*\(\s*\)`;
+const qualifiedPattern = String.raw`\bcreate\s+(?:or\s+replace\s+)?function\s+(?:"public"|public)\s*\.\s*(?:"run_phase_advance_tick"|run_phase_advance_tick)\s*\(\s*\)`;
+const hasCandidate = (source: string): boolean =>
+  new RegExp(candidatePattern, 'i').test(withoutSqlComments(source));
+function newestTickMigration(names: string[], read: (name: string) => string): string {
+  const migrations = names.filter((name) => name.endsWith('.sql')).sort()
+    .filter((name) => hasCandidate(read(name)));
+  assert.ok(migrations.length > 0, 'expected a migration defining run_phase_advance_tick');
+  return migrations[migrations.length - 1];
+}
+const latestTickName = newestTickMigration(readdirSync(migrationsRoot),
+  (name) => readFileSync(join(migrationsRoot, name), 'utf8'));
 const latestTick = readFileSync(join(migrationsRoot, latestTickName), 'utf8');
 
 function assertIdleGate(source: string): void {
   const uncommented = withoutSqlComments(source);
-  assert.match(uncommented, definition, 'scheduler definition must exist');
-  const definitions = Array.from(uncommented.matchAll(
-    /(?:^|\n)\s*create\s+(?:or\s+replace\s+)?function\s+public\.run_phase_advance_tick\s*\(\s*\)[\s\S]*?\bas\s+(\$[a-zA-Z_0-9]*\$)([\s\S]*?)\1\s*;/gi,
-  ));
-  assert.ok(definitions.length > 0, 'expected dollar-quoted scheduler function body');
+  const candidates = Array.from(uncommented.matchAll(new RegExp(candidatePattern, 'gi')));
+  assert.ok(candidates.length > 0, 'scheduler definition must exist');
+  const definitions = Array.from(uncommented.matchAll(new RegExp(
+    qualifiedPattern + String.raw`[\s\S]*?\bas\s+(\$[a-zA-Z_0-9]*\$)([\s\S]*?)\1\s*;`, 'gi',
+  )));
+  assert.equal(definitions.length, candidates.length,
+    'every candidate must be an explicitly public, dollar-quoted definition; review ambiguous or unsupported forms');
   const body = definitions[definitions.length - 1][2];
   const begin = body.search(/\bbegin\b/i);
   assert.ok(begin >= 0, 'expected scheduler BEGIN');
@@ -69,9 +80,40 @@ assertIdleGate(latestTick);
 
 // The PG fixture applies this migration. Fail rather than silently validate
 // an old function when another migration supersedes it.
+function assertFixtureMigration(fixture: string, latest: string): void {
+  const includes = fixture.split(/\r?\n/).map((line) => line.trim()).filter((line) => /^\\i(?:r)?\s/.test(line));
+  assert.deepEqual(includes, ['\\ir ../../supabase/migrations/' + latest],
+    'isolated PostgreSQL fixture must apply exactly the newest scheduler definition');
+}
 const dbFixture = readFileSync(join(process.cwd(), 'tests', 'regression', 'gomdori-invocation-budget-db.sql'), 'utf8');
-assert.ok(dbFixture.split(/\r?\n/).some((line) => line.trim() === '\\ir ../../supabase/migrations/' + latestTickName),
-  'isolated PostgreSQL fixture must apply the newest scheduler definition');
+assertFixtureMigration(dbFixture, latestTickName);
+
+// Prove discovery and fixture linkage for newer definitions that the original
+// line-start/unquoted discovery would miss.
+const newerName = '99999999999999_gate.sql';
+const quoted = latestTick.replace(/create or replace function public\.run_phase_advance_tick\(\)/i,
+  'CREATE OR REPLACE FUNCTION "public" . "run_phase_advance_tick" ()');
+const sameLine = latestTick.replace(/create or replace function public\.run_phase_advance_tick\(\)/i,
+  'select 1; CREATE OR REPLACE FUNCTION public.run_phase_advance_tick()');
+for (const [variant, source] of [['quoted identifiers', quoted], ['same-line definition', sameLine]] as const) {
+  assert.notEqual(source, latestTick, 'discovery mutation must change source: ' + variant);
+  const read = (name: string) => name === newerName ? source : latestTick;
+  const newest = newestTickMigration([newerName, latestTickName], read);
+  assert.equal(newest, newerName, 'must discover newer ' + variant);
+  assert.throws(() => assertFixtureMigration(dbFixture, newest), assert.AssertionError,
+    'old fixture must not pass for newer ' + variant);
+  const newFixture = dbFixture.replace(latestTickName, newest);
+  assertFixtureMigration(newFixture, newest);
+  assert.throws(() => assertFixtureMigration(newFixture + '\n\\ir ../../supabase/migrations/' + latestTickName, newest),
+    assert.AssertionError, 'stale migration must not be applied after the newer definition');
+  assertIdleGate(source);
+  assert.throws(() => assertIdleGate(source.replace(/if not has_live_match then\s*return;\s*end if;/i, '')),
+    assert.AssertionError, 'must reject missing gate in newer ' + variant);
+}
+assert.throws(() => assertIdleGate(latestTick + "\ncreate or replace function public.run_phase_advance_tick() returns void language sql as 'select null';"),
+  assert.AssertionError, 'unsupported newer definition must not silently validate the previous one');
+assert.throws(() => assertIdleGate(latestTick.replace(/function public\.run_phase_advance_tick\(\)/i, 'function run_phase_advance_tick()')),
+  assert.AssertionError, 'unqualified candidate must fail closed');
 
 const gateBlock = /if not has_live_match then\s*return;\s*end if;/i;
 const mutations = [
@@ -89,4 +131,4 @@ for (const [name, mutated] of mutations) {
   assert.throws(() => assertIdleGate(mutated), assert.AssertionError, 'must reject: ' + name);
 }
 
-console.log('Results: heartbeat/GC and latest gate assertions passed; 8/8 negative gate mutations rejected.');
+console.log('Results: heartbeat/GC and latest gate assertions passed; 8/8 negative gate mutations rejected; quoted/same-line discovery, stale fixture and ambiguous definition checks passed.');
