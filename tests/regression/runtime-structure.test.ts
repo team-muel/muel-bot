@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildGomdoriGlobalCommands, buildMuelGlobalCommands, registerMuelMailboxCommand, mailboxRegistrationRequested, registerMuelWikiCommand, wikiRegistrationRequested } from '../../src/discordCommandRegistry.js';
+import { buildGomdoriGlobalCommands, buildMuelGlobalCommands, registerMuelMailboxCommand, mailboxRegistrationRequested, registerMuelWikiCommand, wikiRegistrationRequested, registerMuelFakeAiCommand, fakeAiRegistrationRequested, getCommandRegistrationStatus } from '../../src/discordCommandRegistry.js';
+import { config } from '../../src/config.js';
+import { buildFakeAiSlashCommand } from '../../src/fakeAiGame.js';
 import { safeDiscordEvent } from '../../src/discordEventSafety.js';
 import {
   buildRuntimeStatus,
@@ -338,3 +340,96 @@ assert.equal(wikiPosts,1);
 await assert.rejects(registerMuelWikiCommand(applicationId,{post:async()=>({...wikiCommand,contexts:[0]})} as any),/failed or unverified/);
 await assert.rejects(registerMuelWikiCommand(applicationId,{post:async()=>({...wikiCommand,options:('options' in wikiCommand ? wikiCommand.options?.slice(1) : [])})} as any),/failed or unverified/);
 assert.doesNotMatch(gomdoriLifecycle,/REGISTER_MUEL_WIKI_COMMAND_ON_READY|registerMuelWikiCommand/);
+
+assert.equal(fakeAiRegistrationRequested(undefined), false);
+assert.equal(fakeAiRegistrationRequested('false'), false);
+assert.equal(fakeAiRegistrationRequested('1'), false);
+assert.equal(fakeAiRegistrationRequested('TRUE'), false);
+assert.equal(fakeAiRegistrationRequested('true'), true);
+assert.equal(fakeAiRegistrationRequested(' true '), true);
+
+const fakeAiManifest = buildFakeAiSlashCommand();
+assert.deepEqual(fakeAiManifest, fakeAi, 'single upsert and Muel gateway manifest must be identical');
+const fakeAiOption = fakeAiManifest.options![0];
+const fakeAiReply = {
+  ...fakeAiManifest, application_id: applicationId, id: '100000000000000002',
+  default_member_permissions: null, nsfw: false, version: '100000000000000003',
+};
+let fakeAiPosts = 0;
+await registerMuelFakeAiCommand(applicationId, {
+  async post(route: string, opts: { body: unknown }) {
+    fakeAiPosts++;
+    assert.equal(route, '/applications/' + applicationId + '/commands');
+    assert.deepEqual(opts.body, fakeAiManifest);
+    return fakeAiReply;
+  },
+} as any);
+assert.equal(fakeAiPosts, 1, 'only one Muel application-global POST');
+assert.equal(getCommandRegistrationStatus().lastError, null);
+assert.ok(getCommandRegistrationStatus().registered.includes(fakeAiManifest.name));
+
+for (const result of [
+  null,
+  { ...fakeAiReply, application_id: '100000000000000009' },
+  { ...fakeAiReply, guild_id: '100000000000000009' },
+  { ...fakeAiReply, id: undefined },
+  { ...fakeAiReply, name: '구독' },
+  { ...fakeAiReply, description: 'changed' },
+  { ...fakeAiReply, type: 2 },
+  { ...fakeAiReply, contexts: [0, 1] },
+  { ...fakeAiReply, contexts: [2] },
+  { ...fakeAiReply, integration_types: [0, 1] },
+  { ...fakeAiReply, integration_types: [1] },
+  { ...fakeAiReply, default_member_permissions: '8' },
+  { ...fakeAiReply, nsfw: true },
+  { ...fakeAiReply, dm_permission: false },
+  { ...fakeAiReply, name_localizations: { en: 'game' } },
+  { ...fakeAiReply, options: [] },
+  { ...fakeAiReply, options: [fakeAiOption, fakeAiOption] },
+  { ...fakeAiReply, options: [{ ...fakeAiOption, type: 5 }] },
+  { ...fakeAiReply, options: [{ ...fakeAiOption, required: true }] },
+  { ...fakeAiReply, options: [{ ...fakeAiOption, autocomplete: true }] },
+  { ...fakeAiReply, options: [{ ...fakeAiOption, max_length: 1 }] },
+  { ...fakeAiReply, options: [{ ...fakeAiOption, description: 'changed' }] },
+  { ...fakeAiReply, options: [{ ...fakeAiOption, choices: [{ name: '켜기', value: 'on' }] }] },
+  { ...fakeAiReply, options: [{ ...fakeAiOption, choices: [{ name: '끄기', value: 'off' }, { name: '켜기', value: 'on' }] }] },
+  { ...fakeAiReply, options: [{ ...fakeAiOption, choices: [{ name: '끄기', value: 'off', name_localizations: { en: 'on' } }] }] },
+]) {
+  await assert.rejects(registerMuelFakeAiCommand(applicationId, { post: async () => result } as any), /failed or unverified/);
+  assert.equal(getCommandRegistrationStatus().lastError, 'fake AI command registration failed or unverified');
+}
+
+await assert.rejects(registerMuelFakeAiCommand(applicationId, {
+  async post() { throw new Error('synthetic secret response payload'); },
+} as any), (error: unknown) => error instanceof Error &&
+  error.message === 'fake AI command registration failed or unverified');
+assert.doesNotMatch(getCommandRegistrationStatus().lastError!, /synthetic secret/);
+
+// HTTP mode must neither publish Fake AI in a broad registration manifest nor
+// permit a direct narrow upsert (there is no HTTP gameplay handler).
+const oldHttpInteractions = config.enableHttpInteractions;
+try {
+  config.enableHttpInteractions = true;
+  assert.ok(!buildMuelGlobalCommands().some(command => command.name === fakeAiManifest.name));
+  await assert.rejects(registerMuelFakeAiCommand(applicationId, {
+    async post() { fakeAiPosts++; return fakeAiReply; },
+  } as any), /failed or unverified/);
+  assert.equal(fakeAiPosts, 1, 'HTTP mode must reject before any REST call');
+} finally {
+  config.enableHttpInteractions = oldHttpInteractions;
+}
+assert.match(muelLifecycle,
+  /else if \(!config\.enableHttpInteractions && fakeAiRegistrationRequested\(process\.env\.REGISTER_MUEL_FAKE_AI_COMMAND_ON_READY\)\)/);
+const registrationOrder = [
+  'if (config.registerDiscordCommandsOnReady)',
+  'process.env.REGISTER_MUEL_SUPPORT_COMMAND_ON_READY',
+  'process.env.REGISTER_MUEL_WIKI_COMMAND_ON_READY',
+  'process.env.REGISTER_MUEL_MAILBOX_COMMAND_ON_READY',
+  'process.env.REGISTER_MUEL_FAKE_AI_COMMAND_ON_READY',
+].map(marker => muelLifecycle.indexOf(marker));
+assert.ok(registrationOrder.every((index, i) => index >= 0 && (i === 0 || index > registrationOrder[i - 1])),
+  'broad/support/wiki/mailbox precedence must remain ahead of Fake AI narrow registration');
+assert.equal(Array.from(muelLifecycle.matchAll(/await registerMuelFakeAiCommand\(/g)).length, 1);
+assert.doesNotMatch(gomdoriLifecycle, /REGISTER_MUEL_FAKE_AI_COMMAND_ON_READY|registerMuelFakeAiCommand/);
+assert.doesNotMatch(httpServerSource, /REGISTER_MUEL_FAKE_AI_COMMAND_ON_READY|registerMuelFakeAiCommand/);
+console.log('✅ scoped Fake AI registration: exact BOT_DM manifest, mismatch/HTTP rejection, one POST, default-off, startup precedence');

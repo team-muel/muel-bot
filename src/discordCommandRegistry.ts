@@ -29,7 +29,7 @@ import {
   buildArchivePolicyCommand,
 } from './archivist/policy.js';
 import { buildCodexSlashCommand } from './gomdoriCodexHandler.js';
-import { buildFakeAiSlashCommand } from './fakeAiGame.js';
+import { buildFakeAiSlashCommand, FAKE_AI_COMMAND_NAME } from './fakeAiGame.js';
 
 export type CommandRegistrationStatus = {
   lastRegisteredAt: string | null;
@@ -136,7 +136,7 @@ export const LEGACY_GUILD_HUB_COMMAND_NAMES = new Set([
 
 export const buildMuelGlobalCommands = (): ApplicationCommandPayload[] => [
   helpCommand.toJSON(),
-  buildFakeAiSlashCommand(),
+  ...(config.enableHttpInteractions ? [] : [buildFakeAiSlashCommand()]),
   buildMailboxCommand(),
   ...(config.enableHttpInteractions ? [] : [wikiManifest()]),
   withEveryDiscordContext(new SlashCommandBuilder().setName('개인정보').setDescription('개인정보 처리와 제한 모드 안내').toJSON()),
@@ -369,6 +369,81 @@ export const registerMuelWikiCommand = async (
     console.info('[discord] wiki command registered', {name:manifest.name,contexts:[0,1,2],integrationTypes:[0,1],searchDefault:'wikipedia-confirmation',disclosureVerified:true});
   }catch{
     registrationStatus.lastError='wiki command registration failed or unverified';
+    throw new Error(registrationStatus.lastError);
+  }
+};
+
+/** Explicit gateway-only global upsert for Fake AI. Never touches another command. */
+export const fakeAiRegistrationRequested = (value: string | undefined): boolean => value?.trim() === 'true';
+
+const commandRecord = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+
+const noLocalizations = (value: unknown): boolean => {
+  const row = commandRecord(value);
+  return value == null || (row !== null && Object.keys(row).length === 0);
+};
+const noExtraList = (value: unknown): boolean => value == null || (Array.isArray(value) && value.length === 0);
+const optionalFalse = (value: unknown): boolean => value === undefined || value === false;
+
+// Compare the approved semantic manifest rather than Discord's server-assigned
+// metadata (id/version). Also pin the allowed context/action independently of
+// the builder, so a future builder drift cannot broaden the narrow rollout.
+const matchesFakeAiManifest = (value: unknown, manifest: RESTPostAPIApplicationCommandsJSONBody): boolean => {
+  const row = commandRecord(value);
+  const expected = commandRecord(manifest);
+  const expectedOption = Array.isArray(expected?.options) && expected.options.length === 1
+    ? commandRecord(expected.options[0]) : null;
+  const option = Array.isArray(row?.options) && row.options.length === 1 ? commandRecord(row.options[0]) : null;
+  const choice = Array.isArray(option?.choices) && option.choices.length === 1 ? commandRecord(option.choices[0]) : null;
+  return !!row && !!expected && !!expectedOption && !!option && !!choice
+    && row.name === FAKE_AI_COMMAND_NAME && row.name === expected.name
+    && row.description === expected.description && row.type === 1
+    && Array.isArray(row.contexts) && row.contexts.length === 1 && row.contexts[0] === 1
+    && Array.isArray(row.integration_types) && row.integration_types.length === 1 && row.integration_types[0] === 0
+    && row.default_member_permissions == null && optionalFalse(row.nsfw)
+    && (row.dm_permission == null || row.dm_permission === true)
+    && noLocalizations(row.name_localizations) && noLocalizations(row.description_localizations)
+    && option.name === '동작' && option.name === expectedOption.name
+    && option.description === expectedOption.description && option.type === 3
+    && optionalFalse(option.required) && optionalFalse(option.autocomplete)
+    && option.min_length == null && option.max_length == null
+    && option.min_value == null && option.max_value == null
+    && noExtraList(option.options) && noExtraList(option.channel_types)
+    && noLocalizations(option.name_localizations) && noLocalizations(option.description_localizations)
+    && choice.name === '끄기' && choice.value === 'off' && noLocalizations(choice.name_localizations);
+};
+
+export const registerMuelFakeAiCommand = async (
+  applicationId: string,
+  rest: Pick<REST, 'post'> = new REST({ version: '10' }).setToken(config.discordBotToken),
+): Promise<void> => {
+  try {
+    // Fake AI has no HTTP interaction handler. Guard direct callers as well as
+    // the ready hook. The general manifest also omits it in HTTP mode.
+    if (config.enableHttpInteractions) throw new Error('Fake AI requires Gateway interactions');
+    const manifest = buildFakeAiSlashCommand();
+    if (!matchesFakeAiManifest(manifest, manifest)) throw new Error('Fake AI outgoing manifest mismatch');
+    // POST with an existing name/type is Discord's single-command upsert.
+    // This path must not enumerate, replace or delete other commands.
+    const row = commandRecord(await rest.post(Routes.applicationCommands(applicationId), { body: manifest }));
+    if (!row || row.application_id !== applicationId || row.guild_id != null
+      || typeof row.id !== 'string' || !/^\d{15,22}$/.test(row.id)
+      || !matchesFakeAiManifest(row, manifest)) {
+      throw new Error('Fake AI registration response mismatch');
+    }
+    registrationStatus.lastRegisteredAt = new Date().toISOString();
+    registrationStatus.registered = [...new Set([...registrationStatus.registered, manifest.name])];
+    registrationStatus.lastError = null;
+    console.info('[discord] fake AI command registered', {
+      name: manifest.name, contexts: [1], integrationTypes: [0],
+      option: '동작', optionType: 3, required: false, action: 'off',
+    });
+  } catch {
+    // Never log raw API payloads, headers or credentials.
+    registrationStatus.lastError = 'fake AI command registration failed or unverified';
     throw new Error(registrationStatus.lastError);
   }
 };

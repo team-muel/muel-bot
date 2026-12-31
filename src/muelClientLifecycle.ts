@@ -1,6 +1,6 @@
 import { Client, Events } from 'discord.js';
 import { config } from './config.js';
-import { registerMuelCommands, registerMuelSupportCommand, registerMuelMailboxCommand, mailboxRegistrationRequested, registerMuelWikiCommand, wikiRegistrationRequested } from './discordCommandRegistry.js';
+import { registerMuelCommands, registerMuelSupportCommand, registerMuelMailboxCommand, mailboxRegistrationRequested, registerMuelWikiCommand, wikiRegistrationRequested, registerMuelFakeAiCommand, fakeAiRegistrationRequested } from './discordCommandRegistry.js';
 import { startRuntimeServices } from './runtimeServices.js';
 import { onceSafeDiscordEvent } from './discordEventSafety.js';
 import type { DiscordConnectionState } from './discordRuntimeState.js';
@@ -33,6 +33,9 @@ export const registerMuelClientLifecycle = (
       } catch {
         console.error('[discord] mailbox command registration failed or unverified');
       }
+    } else if (!config.enableHttpInteractions && fakeAiRegistrationRequested(process.env.REGISTER_MUEL_FAKE_AI_COMMAND_ON_READY)) {
+      try { await registerMuelFakeAiCommand(readyClient.application.id); }
+      catch { console.error('[discord] fake AI command registration failed or unverified'); }
     } else {
       console.info('[discord] automatic command registration disabled');
     }
