@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from './config.js';
 import { createGameModeStore, gameModeGate, gameModeCard } from './fakeAiModeGate.js';
 import { MAILBOX_COMMAND, httpMailboxScope, mailboxGate,
-  mailboxBlockedCard, handleMailboxAction, isMailboxOffControl, parseMailboxAction, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
+  mailboxBlockedCard, handleMailboxAction, handleMailboxOnControl, isMailboxOnControl, isMailboxOffControl, parseMailboxAction, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
 import { getSupabaseClient } from './supabase.js';
 import { enqueueJob } from './muelJobs.js';
 import {
@@ -114,6 +114,12 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
   }
   if (interaction.type === INTERACTION_APPLICATION_COMMAND && commandName === MAILBOX_COMMAND) {
     const card = await handleMailboxAction(scope, parseMailboxAction(interaction.data?.options), interaction.id, store);
+    json(response, 200, { type: 4, data: httpCard(card) });
+    return;
+  }
+  if (interaction.type === INTERACTION_MESSAGE_COMPONENT && interaction.data?.component_type === 2
+    && isMailboxOnControl(interaction.data?.custom_id)) {
+    const card = await handleMailboxOnControl(scope, interaction.data.custom_id, interaction.id, store);
     json(response, 200, { type: 4, data: httpCard(card) });
     return;
   }
