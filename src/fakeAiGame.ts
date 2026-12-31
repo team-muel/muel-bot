@@ -122,9 +122,9 @@ async function rpc(actor:string, action:string, request:string, input:ActionInpu
 }
 async function readRoundTiming(actor:string,epoch:string,round:string):Promise<string|null>{
   try {
-    const {data,error}=await getSupabaseClient().rpc('fake_ai_round_timing',{
+    const {data,error}=await withDeadline(Promise.resolve(getSupabaseClient().rpc('fake_ai_round_timing',{
       p_actor:actor,p_epoch:epoch,p_round:round,
-    }).abortSignal(AbortSignal.timeout(900));
+    }).abortSignal(AbortSignal.timeout(900))),1000,'game timing metadata');
     return error ? null : formatFakeAiTiming(data);
   }catch{return null;}
 }
@@ -169,15 +169,17 @@ export async function handleFakeAiInteraction(client:Client, interaction:GameInt
       const r=await rpc(actor,'off',interaction.id);
       await card(interaction,desc[r.code] ?? '게임 해제를 확인하지 못했어.',false,false);return;
     }
-    if(!enabled() || !await gameGateInstalled(actor,(id,eventId)=>createGameModeStore(getSupabaseClient())(id,eventId))){
+    const modalAction=interaction.isButton()&&['ask','answer','groq'].includes(action);
+    const installed=()=>gameGateInstalled(actor,(id,eventId)=>createGameModeStore(getSupabaseClient())(id,eventId));
+    if(!enabled() || (!modalAction&&!await installed())){
       await card(interaction,'현재 이 게임은 비활성 상태야. '+NOTICE,false,false);return;
     }
-    if(interaction.isButton() && ['ask','answer','groq'].includes(action)){
+    if(interaction.isButton() && modalAction){
       if(!control||!keyAtEntry)return;
       // A modal cannot be deferred. Bound the live membership check and each
       // metadata read so an unavailable check never opens a question input.
-      const eligible=await withDeadline(verifyFakeAiMember(client,actor),800,'game modal member').catch(()=>false);
-      if(!eligible){await respondCard(interaction,commandCard(FAKE_AI_CARD_PREFIX+'비공개 전용','현재 고닥 소속 자격을 확인할 수 없어. 다시 시도하거나 끄기를 사용해 줘.',{footer:'가짜AI · private-game/v1'}));return;}
+      const [modeReady,eligible]=await Promise.all([installed(),withDeadline(verifyFakeAiMember(client,actor),800,'game modal member').catch(()=>false)]);
+      if(!modeReady||!eligible){await respondCard(interaction,commandCard(FAKE_AI_CARD_PREFIX+'비공개 전용','현재 참여 자격 또는 개인정보 보호 상태를 확인할 수 없어. 다시 시도하거나 끄기를 사용해 줘.',{footer:'가짜AI · private-game/v1'}));return;}
       if(action==='groq'&&!groqEnabled()){await card(interaction,'Groq AI 폴백 비활성 상태야.',false,false);return;}
       const status=await withDeadline(rpc(actor,'status',interaction.id),650,'game modal mode');
       if(!status.opted_in||status.epoch!==control.epoch){await card(interaction,'이전 게임 화면이야. 새 상태에서 다시 열어 줘.',false,false);return;}
@@ -185,7 +187,7 @@ export async function handleFakeAiInteraction(client:Client, interaction:GameInt
       if(action==='answer'||action==='groq'){
         const lookup=await withDeadline(rpc(actor,action==='answer'?'peek':'fallback_peek',interaction.id,{epoch:control.epoch}),650,'game modal');
         if(!lookup.round||lookup.code!==(action==='answer'?'claimed':'fallback_available')||((action==='groq'||action==='answer')&&round!==lookup.round)){
-          await card(interaction,'유효한 거래가 없어. 현재 상태를 다시 확인해 줘.',true);return;
+          await respondCard(interaction,commandCard(FAKE_AI_CARD_PREFIX+'비공개 전용','유효한 거래가 없어. /가짜ai에서 현재 상태를 다시 확인해 줘.',{footer:'가짜AI · private-game/v1'}));return;
         }
         round=lookup.round;
       }

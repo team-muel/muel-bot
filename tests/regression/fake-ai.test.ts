@@ -224,9 +224,10 @@ test('server clock timer renders validated relative deadline plus refresh, never
   for(const v of [null,{}, {...valid,code:'unavailable'}, {...valid,state:'waiting',role:'worker'},
     {...valid,remaining_seconds:0},{...valid,remaining_seconds:241},{...valid,deadline_unix:'<@123>'}, {...valid,deadline_unix:1.5}])assert.equal(formatFakeAiTiming(v),null);
   const src=readFileSync('src/fakeAiGame.ts','utf8');
-  assert.match(src,/fake_ai_round_timing/);assert.match(src,/결과·새로고침/);
+  assert.match(src,/withDeadline\(Promise\.resolve\(getSupabaseClient\(\)\.rpc\('fake_ai_round_timing'/);assert.match(src,/결과·새로고침/);
   assert.match(src,/shown\.kind==='queued'\|\|shown\.kind==='question'/);
   assert.doesNotMatch(src,/\.send\(|setInterval\(/);
+  assert.match(src,/Promise\.all\(\[installed\(\),withDeadline\(verifyFakeAiMember/);
 });
 
 test('mode RPC reads only exact actor/event metadata and aborts, malformed/absent states are not inactivity',async()=>{
