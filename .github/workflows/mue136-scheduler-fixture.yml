@@ -1,0 +1,20 @@
+name: MUE-136 isolated pg_cron idle scheduler (review only)
+on:
+  push:
+    branches: ['hr286/mue-136-idle-scheduler-fixture-20261231']
+    paths: ['tests/fixtures/mue136-native/**', '.github/workflows/mue136-scheduler-fixture.yml']
+permissions:
+  contents: read
+jobs:
+  isolated-scheduler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tests/fixtures/mue136-native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Actual pg_cron in disposable PG17 with local socket and no runtime network
+        run: bash run-scheduler.sh
