@@ -90,7 +90,7 @@ services:
       - key: DISCORD_COMPONENTS_V2
         value: cards
       - key: DISCORD_ADAPTIVE_LAYOUT
-        value: shadow
+        value: "on"
       - key: DISCORD_COLLAPSIBLE
         value: "false"
       - key: MENTION_REPLY_TIMEOUT_MS

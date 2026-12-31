@@ -65,8 +65,9 @@ Use server-only `DISCORD_ADAPTIVE_HOME_ENABLED=true` with the already provisione
 `MUEL_MEMBER_LEFT_HOME_GUILD_ID` and `MUEL_MEMBER_LEFT_HOME_CHANNEL_ID`. Both
 must match the previously approved Home constants and the **actual** interaction/delivery destination. An otherwise valid but unapproved configured pair fails closed. Missing/malformed IDs
 fail closed; a DM, other channel or other guild never enters this override.
-Keep the global `DISCORD_ADAPTIVE_LAYOUT=shadow`, `DISCORD_COLLAPSIBLE=false`
-and Components V2 enabled. With IDs configured but pilot disabled, wiki plans
+The global `DISCORD_ADAPTIVE_LAYOUT` is `on` in production since 2026-12-31, so
+community posts use adaptive cards in every channel and this pilot now matters
+only for /위키. Keep `DISCORD_COLLAPSIBLE=false` and Components V2 enabled. With IDs configured but pilot disabled, wiki plans
 are shadow-built, not sent. Set the pilot flag to false to roll back; explicit
 global off also disables it.
 
