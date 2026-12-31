@@ -160,14 +160,12 @@ test('privacy hold blocks record, compact, search and snapshot but not deletion'
   assert.equal(store.snapshot(dm).status, 'opted-out');
 });
 
-test('default gate is the real privacy hold (fail-closed)', () => {
-  // 주입 없이 만들면 실제 isPrivacyHoldActive()(현재 항상 true)가 게이트다.
+test('default gate is the real stage release: 1:1 DM only (L2), channels stay held (L3)', () => {
   const store = new MemoryWindowStore();
-  assert.deepEqual(
-    store.record(dmScope('user-1'), { authorId: 'user-1', authorName: 'T', role: 'user', text: 'hi' }),
-    { recorded: false, reason: 'privacy-hold' },
-  );
-  assert.equal(store.snapshot(dmScope('user-1')).status, 'privacy-hold');
+  const entry = { authorId: 'user-1', authorName: 'T', role: 'user' as const, text: 'hi' };
+  assert.deepEqual(store.record(channelScope('chan-1'), entry), { recorded: false, reason: 'privacy-hold' });
+  assert.equal(store.snapshot(channelScope('chan-1')).status, 'privacy-hold');
+  assert.deepEqual(store.record(dmScope('user-1'), entry), { recorded: true });
 });
 
 test('opt-out purges existing entries and refuses new ones until opt-in', () => {
