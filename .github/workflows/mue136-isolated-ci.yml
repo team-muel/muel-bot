@@ -27,4 +27,5 @@ jobs:
           tar xzf embedded-postgres-linux-x64-17.6.0-beta.15.tgz
           (cd package && node scripts/hydrate-symlinks.js)
       - name: Native PG17.6 on private Unix socket, multiple synthetic connections
-        run: bash run-native.sh
+        run: |
+          bash run-native.sh || { test ! -f server.log || cat server.log; exit 1; }
