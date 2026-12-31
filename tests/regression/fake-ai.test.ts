@@ -252,3 +252,18 @@ test('actual command embed serializes the isolated server deadline field and dis
   assert.match(payload.embeds[0]?.fields?.[0]?.value??'',/<t:1798715400:R>/);
   assert.deepEqual(payload.allowed_mentions,{parse:[]});
 });
+
+test('every inactive-consent card can carry complete notice once, including stale screen text',async()=>{
+  const {withFakeAiConsentNotice}=await import('../../src/fakeAiGame.js');
+  const {commandCard}=await import('../../src/commandReply.js');
+  const neutral='이전 화면에서 현재 상태를 확인해 줘.';
+  const full=withFakeAiConsentNotice(neutral);
+  assert.ok(full.startsWith(neutral));
+  assert.match(full,/실제 사람이 질문과 답을 읽는/);
+  assert.match(full,/권한 있는 DB 관리자/);
+  assert.match(full,/15분 열람 가능/);
+  assert.equal(withFakeAiConsentNotice(full),full);
+  assert.equal(commandCard('가짜AI · 비공개 놀이',full).embeds[0]?.toJSON().description,full);
+  const src=readFileSync('src/fakeAiGame.ts','utf8');
+  assert.match(src,/if\(allow&&state\?\.epoch&&!state\.opted_in&&fakeAiKey\(\)\)text=withFakeAiConsentNotice\(text\)/);
+});
