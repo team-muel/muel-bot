@@ -11,6 +11,8 @@
  * - 폴백 없는 bare 모델(getBareTextModel)로 프로브 — 폴백이 끼면 성공이
  *   어느 프로바이더 덕인지 귀속(attribution)이 깨진다.
  * - 순차 실행(버스트 방지), 프로브당 maxOutputTokens 64 · maxRetries 0.
+ * - 60초 provider deadline: 실제 요청을 abort하고, abort를 무시하는 SDK/transport도
+ *   대기 루프를 막지 않게 한다. timeout은 미도달이지 모델 폐기 증거가 아니다.
  * - 실패해도 봇 기동에 영향 없음(fire-and-forget, 절대 throw 안 함).
  * - 비용: 부팅당 프로브 3~5회 × 수십 토큰 — 무시 가능.
  *
@@ -26,6 +28,7 @@ import { getBareTextModel, getGenerationProviderOptions, type MuelModelProvider 
 import { classifyAiError, logMuelBackgroundAiEvent } from './muelAiEvents.js';
 import { describeGroqFailure, groqFallbackReason } from './groqRouting.js';
 import { isSupabaseDataApiRestricted } from './serviceRestriction.js';
+import { isDeadlineExceededError, withDeadline } from './utils/deadline.js';
 
 type Probe = { provider: MuelModelProvider; modelId: string; note: string };
 
@@ -66,8 +69,16 @@ const buildProbes = (): Probe[] => {
 };
 
 const PROBE_PROMPT = 'healthcheck ping. Reply with the single word: pong';
+const PROBE_TIMEOUT_MS = 60_000;
 
-export const runProviderHealthcheck = async (supabase: SupabaseClient | null): Promise<void> => {
+export const runProviderHealthcheck = async (
+  supabase: SupabaseClient | null,
+  probeTimeoutMs = PROBE_TIMEOUT_MS,
+): Promise<void> => {
+  // Optional shorter timeout for isolated regression fixtures; never disable or
+  // extend the production bound by passing a malformed value.
+  const deadlineMs = Number.isFinite(probeTimeoutMs) && probeTimeoutMs > 0
+    ? Math.min(probeTimeoutMs, PROBE_TIMEOUT_MS) : PROBE_TIMEOUT_MS;
   if (!config.enableProviderHealthcheck) return;
   // A probe without durable telemetry cannot satisfy its observability goal.
   // Skip model spend until the Data API circuit closes again.
@@ -80,15 +91,19 @@ export const runProviderHealthcheck = async (supabase: SupabaseClient | null): P
     const startedAt = Date.now();
     const bare = getBareTextModel(probe.provider, probe.modelId);
     if (!bare) continue;
+    const controller = new AbortController();
     try {
-      const { usage, finishReason } = await generateText({
+      // SDK cancellation is requested at the caller deadline. Racing the
+      // operation itself also bounds waiting if a transport ignores abort.
+      const { usage, finishReason } = await withDeadline(generateText({
         model: bare.model,
         prompt: PROBE_PROMPT,
         maxOutputTokens: 64,
         maxRetries: 0,
+        abortSignal: controller.signal,
         temperature: 0,
         providerOptions: getGenerationProviderOptions(probe.provider, bare.modelId),
-      });
+      }), deadlineMs, 'provider healthcheck');
       console.log('[provider-healthcheck] ok', { provider: probe.provider, model: bare.modelId, finishReason });
       if (supabase) {
         await logMuelBackgroundAiEvent(supabase, {
@@ -102,10 +117,16 @@ export const runProviderHealthcheck = async (supabase: SupabaseClient | null): P
         });
       }
     } catch (err) {
+      const timedOut = isDeadlineExceededError(err);
+      if (timedOut) controller.abort(err);
+      // Timeout classification is explicit and provider-neutral. Do not turn
+      // this reachability failure into a model-not-found or fallback decision.
       // Groq provider error bodies are not recorded or echoed.
-      const { errorClass, errorMessage } = probe.provider === 'groq'
-        ? { errorClass: groqFallbackReason(err) ?? 'provider-error', errorMessage: describeGroqFailure(err) }
-        : classifyAiError(err);
+      const { errorClass, errorMessage } = timedOut
+        ? { errorClass: 'probe-timeout', errorMessage: `provider healthcheck exceeded ${deadlineMs}ms` }
+        : probe.provider === 'groq'
+          ? { errorClass: groqFallbackReason(err) ?? 'provider-error', errorMessage: describeGroqFailure(err) }
+          : classifyAiError(err);
       console.warn('[provider-healthcheck] FAILED', { provider: probe.provider, model: bare.modelId, errorClass, errorMessage });
       if (supabase) {
         await logMuelBackgroundAiEvent(supabase, {

@@ -237,3 +237,61 @@ test('Gemini heavy with the existing GLM NVIDIA fallback probes the identical mo
   await runProviderHealthcheck(null);
   assert.deepEqual(models, [{ host: 'integrate.api.nvidia.com', model: 'z-ai/glm-5.3-flash' }]);
 });
+
+
+test('a never-settling provider is aborted at the probe deadline and does not block or overwrite the next independent probe', async t => {
+  isolateConfig(t);
+  Object.assign(config, { googleGenerativeAiApiKey: 'fixture', groqApiKey: 'fixture' });
+  const log = t.mock.method(console, 'log', () => {});
+  const warn = t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'info', () => {});
+  // withDeadline unrefs its timer; keep the isolated fixture process alive.
+  const watchdog = setTimeout(() => {}, 5_000);
+  t.after(() => clearTimeout(watchdog));
+  const hosts: string[] = [];
+  let firstSignal: AbortSignal | null | undefined;
+  let finishHung: ((response: Response) => void) | undefined;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const host = hostOf(input);
+    hosts.push(host);
+    if (host === 'generativelanguage.googleapis.com') {
+      firstSignal = init?.signal ?? (input instanceof Request ? input.signal : null);
+      // An intentionally non-cooperative fixture: no abort handler; it never
+      // settles within the probe's budget even after receiving cancellation.
+      return new Promise<Response>(resolve => { finishHung = resolve; });
+    }
+    assert.equal(host, 'api.groq.com');
+    assert.equal(firstSignal?.aborted, true, 'timed-out transport sees caller cancellation before continuation');
+    return groqSuccess();
+  });
+  const rows: Array<Record<string, unknown>> = [];
+  const fakeSupabase = {
+    from: (table: string) => {
+      assert.equal(table, 'muel_ai_events');
+      return {
+        insert: (row: Record<string, unknown>) => {
+          rows.push(row);
+          return { select: () => ({ single: async () => ({ data: { id: 'fixture' }, error: null }) }) };
+        },
+      };
+    },
+  } as unknown as Parameters<typeof runProviderHealthcheck>[0];
+  await runProviderHealthcheck(fakeSupabase, 250);
+  assert.deepEqual(hosts, ['generativelanguage.googleapis.com', 'api.groq.com']);
+  assert.equal(firstSignal?.aborted, true);
+  assert.deepEqual(rows.map(r => [r.source, r.provider, r.status, r.error_class]), [
+    ['healthcheck', 'gemini', 'error', 'probe-timeout'],
+    ['healthcheck', 'groq', 'success', null],
+  ]);
+  assert.equal(rows[0]?.error_message, 'provider healthcheck exceeded 250ms');
+  assert.equal(warn.mock.calls.filter(c => c.arguments[0] === '[provider-healthcheck] FAILED').length, 1);
+  assert.equal(log.mock.calls.filter(c => c.arguments[0] === '[provider-healthcheck] ok').length, 1);
+
+  // If the non-cooperative fetch completes late, the race's loser must not
+  // generate a second healthcheck row or overwrite the reported timeout.
+  assert.equal(typeof finishHung, 'function');
+  finishHung!(geminiSuccess());
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(rows.length, 2);
+  assert.equal(log.mock.calls.filter(c => c.arguments[0] === '[provider-healthcheck] ok').length, 1);
+});
