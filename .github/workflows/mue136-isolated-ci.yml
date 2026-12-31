@@ -1,4 +1,4 @@
-name: MUE-136 isolated PostgreSQL 17 fixture (review only)
+name: MUE-136 isolated admission fixture (review only)
 on:
   pull_request:
     branches: ['master']
@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   isolated-native:
-    if: github.head_ref == 'hr286/mue-136-isolated-pg17-ci-20261231'
+    if: github.head_ref == 'hr286/mue-136-admission-fixture-20261231'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     defaults:

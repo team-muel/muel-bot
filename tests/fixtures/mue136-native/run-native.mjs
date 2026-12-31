@@ -1,4 +1,5 @@
 import pg from 'pg';
+import {createCipheriv,createHash,randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 const {Client}=pg;
@@ -69,7 +70,60 @@ for(const creator of ['postgres','supabase_admin']){
  await q(B,'BEGIN');const batch=await one(B,'select transactions_removed::int tx,sessions_removed::int ss from public.cleanup_muel_admin_auth_expired()');assert.deepEqual(batch,{tx:100,ss:100});assert.equal((await one(A,"select count(*)::int n from public.muel_admin_sessions where session_id_hash=repeat('f',64)")).n,1);await q(B,'COMMIT');
  for(const expected of [5,0])assert.deepEqual(await one(B,'select transactions_removed::int tx,sessions_removed::int ss from public.cleanup_muel_admin_auth_expired()'),{tx:expected,ss:expected});pass(creator+' bounded cleanup 100/5/0, active read under cleanup and retained session');
  await q(A,"insert into public.muel_admin_settings(guild_id,scope_type,scope_id,module_key,setting_key,value,updated_by) values ('111111111111111','guild','111111111111111','notifications','enabled','false','222222222222222'); update public.muel_admin_settings set value='true'");assert.equal((await one(A,'select value from public.muel_admin_settings')).value,true);pass(creator+' settings trigger works after EXECUTE revoke');
+
+ // Only the new review-only candidate gate. No production numeric policy.
+ await q(A,'delete from public.muel_admin_oauth_transactions; delete from public.muel_admin_sessions');
+ await q(owner,readFileSync('candidate-admission.sql','utf8'));
+ for(const role of ['anon','authenticated','authenticator','service_role']){
+  for(const op of ops)assert.equal((await one(observer,"select has_table_privilege($1,'public.fixture_auth_cap',$2) v",[role,op])).v,false);
+  assert.equal((await one(observer,"select has_function_privilege($1,'public.fixture_count_auth_cap()','EXECUTE') v",[role])).v,false);
+ }
+ await denied(A,'select * from public.fixture_auth_cap');
+ await denied(A,'select public.fixture_count_auth_cap()');
+ pass(creator+' synthetic counters protected from server/direct and client roles');
+ const seal=(obj)=>{const iv=randomBytes(12);const c=createCipheriv('aes-256-gcm',createHash('sha256').update('fixture-only').digest(),iv);const body=Buffer.concat([c.update(JSON.stringify(obj),'utf8'),c.final()]);return [iv,c.getAuthTag(),body].map(x=>x.toString('base64url')).join('.')};
+ const boundary=new Map();
+ for(let i=0;i<300;i++){const payload=seal({name:'한글"\\\n',returnTo:'/admin/'+ 'x'.repeat(i)});const len=Buffer.byteLength(payload,'utf8');if(len===255||len===256)boundary.set(len,payload)}
+ assert(boundary.has(255)&&boundary.has(256));
+ const id=i=>i.toString(16).padStart(64,'0');
+ for(const [table,key,kind,ttl] of [['muel_admin_oauth_transactions','handle_hash','tx','4 minutes'],['muel_admin_sessions','session_id_hash','ss','29 minutes']]){
+  const full='public.'+table;const isTx=kind==='tx';
+  const insert=(c,i,payload,expired=false,conflict=false)=>q(c,`insert into ${full}(${key},${isTx?'state_hash,':''}payload,expires_at,created_at) values ($1,${isTx?"repeat('b',64),":""}$2,${expired?"now()-interval '1 minute'":`now()+interval '${ttl}'`},${expired?"now()-interval '2 minutes'":"now()"}) ${conflict?'on conflict do nothing':''}`,[id(i),payload]);
+  const state=async()=>{const c=(await one(observer,'select used from public.fixture_auth_cap where kind=$1',[kind])).used;const n=(await one(observer,'select count(*)::int n from '+full)).n;assert.equal(c,n);return n};
+  const reject=async(p,sqlstate)=>{let error;try{await p}catch(e){error=e}assert.equal(error?.code,sqlstate,error?.message??'unexpected success')};
+  await insert(A,1,boundary.get(255));await reject(insert(A,2,boundary.get(256)),'23514');
+  // Raw UTF-8 non-ASCII payload 85*3=255; 86*3=258. Not a valid seal,
+  // but DB byte boundary must reject directly supplied over-limit payload.
+  await insert(A,2,'한'.repeat(85));await reject(insert(A,3,'한'.repeat(86)),'23514');assert.equal(await state(),2);
+  await insert(A,2,'duplicate',false,true);assert.equal(await state(),2);
+  await q(A,'BEGIN');await insert(A,3,'rollback');await q(A,'ROLLBACK');assert.equal(await state(),2);
+  await insert(A,3,'expired still stored',true);assert.equal(await state(),3);
+  await q(A,'BEGIN');await insert(A,4,'winner');const result=insert(B,5,'rival').then(ok=>({ok}),error=>({error}));
+  await waitForLock(observer,pids[0].pid,pids[1].pid);await q(A,'COMMIT');
+  assert.equal((await result).error?.code,'23514');assert.equal(await state(),4);
+  await reject(insert(A,6,'full'),'23514');
+  // Wrong-state/no-op deletion cannot release capacity.
+  assert.equal((await q(A,`delete from ${full} where ${key}=$1`,[id(99)])).rowCount,0);assert.equal(await state(),4);
+  // Rollback of a successful deletion must restore capacity.
+  await q(A,'BEGIN');assert.equal((await q(A,`delete from ${full} where ${key}=$1`,[id(4)])).rowCount,1);await q(A,'ROLLBACK');assert.equal(await state(),4);
+  // Scheduled invocation is not proven; this only invokes the existing bounded function.
+  const removed=await one(B,'select transactions_removed::int tx,sessions_removed::int ss from public.cleanup_muel_admin_auth_expired()');
+  assert.equal(removed[kind],1);assert.equal(await state(),3);await insert(A,7,'after cleanup');assert.equal(await state(),4);
+  // Existing row conflict must not burn a slot even when full.
+  await insert(A,7,'duplicate at cap',false,true);assert.equal(await state(),4);
+  await q(A,'BEGIN');await q(A,`delete from ${full} where ${key}=$1`,[id(7)]);const d=q(B,`delete from ${full} where ${key}=$1`,[id(7)]);await waitForLock(observer,pids[0].pid,pids[1].pid);await q(A,'COMMIT');assert.equal((await d).rowCount,0);assert.equal(await state(),3);
+  await q(A,'delete from '+full);assert.equal(await state(),0);
+  // One statement attempting 5 actual inserts cannot partially commit.
+  await reject(q(A,`insert into ${full}(${key},${isTx?'state_hash,':''}payload,expires_at) select lpad(to_hex(i),64,'0'),${isTx?"repeat('b',64),":""}'synth', now()+interval '${ttl}' from generate_series(1,5)i`),'23514');assert.equal(await state(),0);
+  for(let i=1;i<=3;i++)await insert(A,i,'rr setup');
+  await q(B,'BEGIN ISOLATION LEVEL REPEATABLE READ');await one(B,'select count(*) from '+full);
+  await insert(A,4,'RR winner');
+  await reject(insert(B,5,'RR rival'),'40001');await q(B,'ROLLBACK');assert.equal(await state(),4);
+  await q(A,'delete from '+full);assert.equal(await state(),0);
+  pass(creator+' '+kind+' sealed byte N/N+1, raw UTF8 byte cap, duplicate/rollback, expired counts, concurrent last slot winner, no-op and concurrent delete, bounded cleanup capacity, multirow atomic rejection, RR serialization');
+ }
+
  await close(A);await close(B);await close(auth);await close(owner);await close(observer);
 }
-console.log('TOTAL PASS',passes);console.log('NOT TESTED: production ACL exhaustiveness, cron scheduling/idle cleanup, payload and aggregate row caps, live Discord or application deployment.');
+console.log('TOTAL PASS',passes);console.log('NOT TESTED: production ACL exhaustiveness, cron scheduling/idle cleanup, production numerical caps, settings aggregate caps, app cutover, live Discord or application deployment.');
 } finally {for(const c of [...clients])await close(c).catch(()=>{})}
