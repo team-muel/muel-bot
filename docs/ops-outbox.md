@@ -82,7 +82,10 @@ operator requests it or has explicitly authorized an automated notification.
 ## Personal mailbox mode
 
 The configured operator can use `/편지함` in the one-to-one Muel bot DM to
-enable mailbox-only mode, or `/편지함 끄기:true` to disable it. The command is
+view status without changing it, explicitly `/편지함 동작:켜기` to enable mailbox-only mode,
+or `/편지함 동작:끄기` (or the active card's 끄기 button) to disable it.
+Cached legacy `끄기:true` can only disable; false or omitted never enables.
+An unrecognized or conflicting action is a private error and never mutates state. The command is
 registered for BOT_DM only; a separate server-side gate requires the configured
 operator and prevents other handled commands/components and conversational AI
 in that DM while enabled. It never changes command access for other users or
@@ -100,8 +103,11 @@ State persists across restarts. Read
 failure blocks only that operator's other DM commands; the off command remains
 available to retry. Normal outbox delivery and separate operator DM logging
 continue unchanged whether the mode is on or off; no privacy hold release.
-Rollback: deploy the previous app first and retain the additive table/RPC and
-state (do not drop them or revert the migration during a rolling deployment).
+Rollback: retain the additive table/RPC and state. After publishing the new
+action manifest, do not roll back directly to a pre-MUE-127 binary: it can
+interpret a cached new disable action as legacy implicit enable. Use a forward
+fix or first prepare a compatible rollback build retaining the safe parser and
+verify both old/new payloads. Do not drop or revert the migration during rolling deployment.
 
 The slash confirmation is a local Muel card (MUEL / PRIVATE DELIVERY), not a
 test sent by ChatGPT. For an actual external connection test use the existing

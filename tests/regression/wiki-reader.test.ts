@@ -72,13 +72,13 @@ test('TOC paginates all 41 sections, validates selection and prev/next boundarie
   const fallback=renderWiki(new WikiSessions().create('owner','스텔라리스',null,null));
   assert.match(JSON.stringify(fallback.components.map(x=>x.toJSON())),/나무위키 검색 결과/);
   assert.ok(!wikiText('<@123> [click](https://evil.invalid)').includes('<@'));
-  assert.equal(wikiManifest().name,'위키');assert.equal(wikiManifest().options?.length,2);
+  assert.equal(wikiManifest().name,'위키');assert.equal(wikiManifest().options?.length,3);
 });
 
 test('gateway Namu reply always defers ephemeral; forged controls rejected privately without update',async()=>{
   let deferred=false, edits=0, refused=0, customId='';
   await handleWikiCommand({
-    user:{id:'u1'},options:{getString:(name:string)=>name==='문서'?'스텔라리스':'namu'},
+    user:{id:'u1'},options:{getString:(name:string)=>name==='문서'?'스텔라리스':name==='출처'?'namu':null},
     deferReply:async(opts:any)=>{assert.equal(opts.flags,MessageFlags.Ephemeral);deferred=true;},
     editReply:async(opts:any)=>{edits++;assert.ok(deferred);assert.equal(opts.flags,MessageFlags.IsComponentsV2);
       const json=opts.components[0].toJSON();customId=JSON.stringify(json).match(/wiki:v1:[a-f0-9-]+:0:fallback/)![0];
@@ -118,7 +118,7 @@ test('authorized fallback and next/select edit same ephemeral original; stale an
  let current: any, edits=0,deferred=0,refusals=0,failEdit=false;
  const wire=(opts:any)=>JSON.stringify(opts.components.map((x:any)=>x.toJSON()));
  const edit=async(opts:any)=>{if(failEdit){failEdit=false;throw new Error('edit unavailable');}assert.equal(opts.flags,MessageFlags.IsComponentsV2);current=opts;edits++;return{id:'original'};};
- const command={user:{id:'owner'},options:{getString:(name:string)=>name==='문서'?'스텔라리스':'namu'},
+ const command={user:{id:'owner'},options:{getString:(name:string)=>name==='문서'?'스텔라리스':name==='출처'?'namu':null},
   deferReply:async(opts:any)=>assert.equal(opts.flags,MessageFlags.Ephemeral),editReply:edit};
  await handleWikiCommand(command as any,deps);
  const id=(action:string)=>wire(current).match(new RegExp('wiki:v1:[a-f0-9-]+:[0-9]+:'+action))![0];
@@ -179,7 +179,7 @@ test('explicit internal link and back stay one private message; footnote moves t
  const deps={sessions,first:async(title:string)=>{firstCalls++;return {page:title==='초광속'?target:p,excerpt:title==='초광속'?noLinks:ex};},search:async(query:string,offset:number)=>{searchCalls++;return {query,offset,total:1,nextOffset:null,results:[{pageId:p.pageId,title:p.title,snippet:'공개 발췌'}]};},byId:async(id:number)=>{assert.equal(id,p.pageId);return {page:p,excerpt:ex};},
  section:async(_page:typeof p,index:number)=>{lastSection=index;return noLinks;}};
  const edit=async(o:any)=>{assert.equal(o.flags,MessageFlags.IsComponentsV2);current=o;edits++;return{id:'msg'};};
- await handleWikiCommand({user:{id:'owner'},options:{getString:(n:string)=>n==='문서'?'스텔라리스':'wikipedia'},deferReply:async(o:any)=>assert.equal(o.flags,MessageFlags.Ephemeral),editReply:edit} as any,deps);
+ await handleWikiCommand({user:{id:'owner'},options:{getString:(n:string)=>n==='문서'?'스텔라리스':n==='출처'?'wikipedia':n==='동작'?'view':null},deferReply:async(o:any)=>assert.equal(o.flags,MessageFlags.Ephemeral),editReply:edit} as any,deps);
  const wire=()=>JSON.stringify(current.components.map((x:any)=>x.toJSON()));
  const act=async(action:string,value?:string)=>{const id=wire().match(new RegExp('wiki:v1:[a-f0-9-]+:[0-9]+:'+action))![0];
   await handleWikiControl({customId:id,user:{id:'owner'},message:{id:'msg',flags:{has:()=>true}},isButton:()=>value===undefined,isStringSelectMenu:()=>value!==undefined,values:value===undefined?[]:[value],deferUpdate:async()=>{},editReply:edit,followUp:async()=>assert.fail('unexpected followup')} as any,deps);};
@@ -237,7 +237,7 @@ test('obvious private identifiers never fetch, enter a source link, or appear in
   assert.equal(normalizeWikiQuery(query),null,query);
   let calls=0;await assert.rejects(searchWiki(query,0,async()=>{calls++;throw new Error('unexpected fetch');}));assert.equal(calls,0);
   let replied=false,deferred=0;
-  await handleWikiCommand({user:{id:'owner'},options:{getString:(n:string)=>n==='문서'?query:'wikipedia'},reply:async(o:any)=>{
+  await handleWikiCommand({user:{id:'owner'},options:{getString:(n:string)=>n==='문서'?query:n==='출처'?'wikipedia':null},reply:async(o:any)=>{
     assert.ok(o.flags.includes(MessageFlags.Ephemeral));const text=JSON.stringify(o.components.map((x:any)=>x.toJSON()));
     assert.ok(!text.includes(query));assert.ok(!text.includes('https://'));replied=true;
   },deferReply:async()=>{deferred++;throw new Error('invalid query must not defer');}} as any);
@@ -301,7 +301,7 @@ test('Home command edits only its private original; uncertain new detail edit ne
     let current:any, edits=0, attempts=0, notifications=0;
     const wire=(o:any)=>JSON.stringify(o.components.map((x:any)=>x.toJSON()));
     const edit=async(o:any)=>{assert.equal(o.flags,MessageFlags.IsComponentsV2);current=o;edits++;return{id:'original'};};
-    await handleWikiCommand({guildId,channelId,user:{id:'owner'},options:{getString:(n:string)=>n==='문서'?'공개 주제':'wikipedia'},
+    await handleWikiCommand({guildId,channelId,user:{id:'owner'},options:{getString:(n:string)=>n==='문서'?'공개 주제':n==='출처'?'wikipedia':null},
       deferReply:async(o:any)=>assert.equal(o.flags,MessageFlags.Ephemeral),editReply:edit} as any,deps);
     assert.equal(edits,1);
     const id=wire(current).match(/wiki:v1:[a-f0-9-]+:0:searchselect/)![0];
@@ -315,4 +315,19 @@ test('Home command edits only its private original; uncertain new detail edit ne
     await handleWikiControl({...select,editReply:async(o:any)=>{assert.match(wire(o),/짧은 발췌 펼치기/);return edit(o);}} as any,deps);
     assert.equal(edits,2);
   }finally{for(const [index,name] of names.entries()){const value=prior[index];if(value===undefined)delete process.env[name];else process.env[name]=value;}}
+});
+
+test('wiki explicit view needs a valid query; malformed action/source never fetches or creates a session', async()=>{
+  for(const fields of [
+    {'동작':'view'}, {'동작':'delete','문서':'스텔라리스','출처':'wikipedia'},
+    {'출처':'wikipedia'}, {'동작':'view','문서':'스텔라리스','출처':'unknown'},
+  ]){
+    let replies=0;
+    await handleWikiCommand({user:{id:'owner'},options:{getString:(name:string)=>(fields as Record<string,string>)[name]??null},
+      reply:async(o:any)=>{replies++; assert.ok(o.flags.includes(MessageFlags.Ephemeral)); assert.ok(o.flags.includes(MessageFlags.IsComponentsV2));
+        assert.doesNotMatch(JSON.stringify(o.components.map((c:any)=>c.toJSON())),/https:\/\/ko\.wikipedia\.org/);},
+      deferReply:async()=>assert.fail('must not fetch or create session'),
+    } as any);
+    assert.equal(replies,1);
+  }
 });

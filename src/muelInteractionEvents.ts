@@ -1,4 +1,4 @@
-import { SUPPORT_COMMAND, handleSupportInteraction, isSupportForm } from './supportInbox.js';
+import { SUPPORT_COMMAND, configuredSupportScope, handleSupportInteraction, isSupportForm } from './supportInbox.js';
 import { handleWikiCommand, handleWikiControl, isWikiControl } from './wikiHandler.js';
 import { WIKI_COMMAND } from './wikiReader.js';
 import { commandHelp } from './commandHelp.js';
@@ -60,14 +60,14 @@ import { onSafeDiscordEvent } from './discordEventSafety.js';
 import { config } from './config.js';
 import { createGameModeStore, gameModeGate, gameModeCard } from './fakeAiModeGate.js';
 import { FAKE_AI_COMMAND_NAME, isFakeAiControl, handleFakeAiInteraction, isFakeAiOffInteraction } from './fakeAiGame.js';
-import { MAILBOX_COMMAND, MAILBOX_OFF_OPTION, mailboxOwner, gatewayMailboxScope, mailboxGate,
-  mailboxBlockedCard, updateMailboxMode, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
+import { MAILBOX_COMMAND, mailboxOwner, gatewayMailboxScope, mailboxGate,
+  mailboxBlockedCard, handleMailboxAction, isMailboxOffControl, parseMailboxAction, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
 
-const buildHelpMessage = () => renderDiscordMessage([{
+const buildHelpMessage = (guildId: string | null) => renderDiscordMessage([{
   type: 'info-card',
   tone: 'muel',
   title: 'Muel 사용법',
-  body: commandHelp(config.hubUrl),
+  body: commandHelp(config.hubUrl, false, Boolean(guildId && configuredSupportScope()?.guild === guildId)),
   footer: 'Muel은 AI이며 인물 등에 관한 정보 제공 시 실수를 할 수 있어요.',
 }]);
 
@@ -81,8 +81,13 @@ export const handleMailboxGatewayInteraction = async (interaction: Interaction,
   // its state cannot be read. Reject non-owners before touching storage.
   if (interaction.isChatInputCommand() && interaction.commandName === MAILBOX_COMMAND) {
     if (mailboxOwner(scope)) await interaction.deferReply();
-    await respondCard(interaction, await updateMailboxMode(scope,
-      interaction.options.getBoolean(MAILBOX_OFF_OPTION) === true, interaction.id, store));
+    await respondCard(interaction, await handleMailboxAction(scope,
+      parseMailboxAction(interaction.options.data), interaction.id, store));
+    return true;
+  }
+  if (interaction.isButton() && isMailboxOffControl(interaction.customId)) {
+    if (mailboxOwner(scope)) await interaction.deferReply();
+    await respondCard(interaction, await handleMailboxAction(scope, 'disable', interaction.id, store));
     return true;
   }
   const gate = await mailboxGate(scope, store);
@@ -188,7 +193,7 @@ export const registerMuelInteractionEvents = (client: Client): void => {
     }
 
     if (interaction.commandName === '도움말') {
-      await interaction.reply({ ...buildHelpMessage(), flags: [MessageFlags.Ephemeral] });
+      await interaction.reply({ ...buildHelpMessage(interaction.guildId), flags: [MessageFlags.Ephemeral] });
       return;
     }
 

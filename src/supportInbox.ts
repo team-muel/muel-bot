@@ -32,16 +32,16 @@ export const supportOperator = (member: Pick<GuildMember,'roles'|'permissions'>,
 
 export const buildSupportCommand = () => new SlashCommandBuilder()
   .setName(SUPPORT_COMMAND).setDescription('운영자 비공개 신고·지원 접수 및 상태 확인')
-  .addSubcommand(c=>c.setName('신고').setDescription('운영팀에 신고를 접수'))
-  .addSubcommand(c=>c.setName('문의').setDescription('운영팀에 지원을 요청'))
-  .addSubcommand(c=>c.setName('상태').setDescription('내 접수 상태 확인')
+  .addSubcommand(c=>c.setName('신고').setDescription('추가: 운영팀에 신고 접수'))
+  .addSubcommand(c=>c.setName('문의').setDescription('추가: 운영팀에 지원 요청'))
+  .addSubcommand(c=>c.setName('상태').setDescription('보기: 내 접수 상태 확인')
     .addStringOption(o=>o.setName('번호').setDescription('32자리 접수 번호').setRequired(true).setMinLength(32).setMaxLength(32)))
-  .addSubcommand(c=>c.setName('철회').setDescription('내 접수 본문 삭제')
+  .addSubcommand(c=>c.setName('철회').setDescription('삭제: 내 접수 철회 및 본문 삭제')
     .addStringOption(o=>o.setName('번호').setDescription('32자리 접수 번호').setRequired(true).setMinLength(32).setMaxLength(32)))
-  .addSubcommand(c=>c.setName('목록').setDescription('운영자: 최근 미처리 접수 번호'))
-  .addSubcommand(c=>c.setName('열기').setDescription('운영자: 접수 본문 열기')
+  .addSubcommand(c=>c.setName('목록').setDescription('보기(운영자): 최근 미처리 접수 번호'))
+  .addSubcommand(c=>c.setName('열기').setDescription('보기(운영자): 접수 본문 열기')
     .addStringOption(o=>o.setName('번호').setDescription('32자리 접수 번호').setRequired(true).setMinLength(32).setMaxLength(32)))
-  .addSubcommand(c=>c.setName('종료').setDescription('운영자: 처리 완료 및 본문 삭제')
+  .addSubcommand(c=>c.setName('종료').setDescription('종료(운영자): 처리 완료 및 본문 삭제')
     .addStringOption(o=>o.setName('번호').setDescription('32자리 접수 번호').setRequired(true).setMinLength(32).setMaxLength(32)))
   .toJSON();
 

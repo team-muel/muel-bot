@@ -298,7 +298,7 @@ const mailboxManifest = muelCommands.find(c => c.name === '편지함')!;
 let mailboxPosts = 0;
 const registrationReply = {
   name: '편지함', type: 1, contexts: [1], integration_types: [1, 0],
-  options: [{ name: '끄기', type: 5, required: false }],
+  options: [{ name: '동작', type: 3, required: false, choices: [{name:'보기',value:'view'},{name:'켜기',value:'enable'},{name:'끄기',value:'disable'}] }],
 };
 const mailboxRest = {
   async post(route: string, opts: { body: unknown }) {
@@ -313,7 +313,8 @@ assert.equal(mailboxPosts, 1, 'exactly one global command POST');
 for (const result of [
   { ...registrationReply, contexts: [0, 1] },
   { ...registrationReply, options: [{ name: '끄기', type: 3 }] },
-  { ...registrationReply, options: [{ name: '끄기', type: 5, required: true }] },
+  { ...registrationReply, options: [{ ...registrationReply.options[0], required: true }] },
+  { ...registrationReply, options: [{ ...registrationReply.options[0], choices: [{name:'보기',value:'view'}] }] },
   { ...registrationReply, name: '구독' },
 ]) {
   await assert.rejects(registerMuelMailboxCommand(applicationId, { post: async () => result } as any), /failed or unverified/);
@@ -335,4 +336,5 @@ await registerMuelWikiCommand(applicationId,{async post(route:string,opts:{body:
 }} as any);
 assert.equal(wikiPosts,1);
 await assert.rejects(registerMuelWikiCommand(applicationId,{post:async()=>({...wikiCommand,contexts:[0]})} as any),/failed or unverified/);
+await assert.rejects(registerMuelWikiCommand(applicationId,{post:async()=>({...wikiCommand,options:('options' in wikiCommand ? wikiCommand.options?.slice(1) : [])})} as any),/failed or unverified/);
 assert.doesNotMatch(gomdoriLifecycle,/REGISTER_MUEL_WIKI_COMMAND_ON_READY|registerMuelWikiCommand/);

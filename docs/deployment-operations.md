@@ -165,7 +165,7 @@ The Muel ready hook posts exactly the approved BOT_DM manifest to Discord's
 global command endpoint (single command upsert), preserving all other commands
 and never touching Gomdori, guild commands or legacy cleanup. Verify the
 `[discord] mailbox command registered` log (name, BOT_DM context, optional
-boolean off option). A response mismatch is a failed/unverified registration.
+string action option with exact 보기/켜기/끄기 choices). A response mismatch is a failed/unverified registration.
 Save the narrow flag back to false after verification; no restart is needed to
 disable this one-time ready hook for future deployments. Never enable both flags
 for this narrow rollout. No secret values are read outside the existing client.

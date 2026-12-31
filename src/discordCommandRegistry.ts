@@ -1,5 +1,5 @@
 import { SUPPORT_COMMAND, configuredSupportScope, buildSupportCommand } from './supportInbox.js';
-import { wikiManifest } from './wikiHandler.js';
+import { WIKI_ACTION, WIKI_VIEW, wikiManifest } from './wikiHandler.js';
 import {
   Client,
   REST,
@@ -8,7 +8,7 @@ import {
   type RESTPostAPIApplicationCommandsJSONBody,
 } from 'discord.js';
 import { config } from './config.js';
-import { buildMailboxCommand } from './mailboxMode.js';
+import { buildMailboxCommand, MAILBOX_ACTION_OPTION, MAILBOX_ACTION_CHOICES } from './mailboxMode.js';
 import {
   OPTION_ACTION,
   OPTION_KIND,
@@ -313,7 +313,7 @@ export const registerMuelMailboxCommand = async (
     const result = await rest.post(Routes.applicationCommands(applicationId), { body: manifest });
     const row = result as {
       name?: unknown; type?: unknown; contexts?: unknown; integration_types?: unknown;
-      options?: Array<{ name?: unknown; type?: unknown; required?: unknown }>;
+      options?: Array<{ name?: unknown; type?: unknown; required?: unknown; choices?: Array<{name?: unknown; value?: unknown}> }>;
     } | null;
     const contexts = row?.contexts;
     const integrations = row?.integration_types;
@@ -322,8 +322,10 @@ export const registerMuelMailboxCommand = async (
       || !Array.isArray(contexts) || contexts.length !== 1 || contexts[0] !== 1
       || !Array.isArray(integrations) || integrations.length !== 2
       || !integrations.includes(0) || !integrations.includes(1)
-      || option?.name !== '끄기' || option.type !== 5
-      || (option.required !== undefined && option.required !== false)) {
+      || option?.name !== MAILBOX_ACTION_OPTION || option.type !== 3
+      || (option.required !== undefined && option.required !== false)
+      || option.choices?.length !== MAILBOX_ACTION_CHOICES.length
+      || !MAILBOX_ACTION_CHOICES.every(choice => option.choices?.some(actual => actual.name === choice.name && actual.value === choice.value))) {
       throw new Error('mailbox registration response did not match the approved manifest');
     }
     registrationStatus.lastRegisteredAt = new Date().toISOString();
@@ -331,7 +333,7 @@ export const registerMuelMailboxCommand = async (
     registrationStatus.lastError = null;
     console.info('[discord] mailbox command registered', {
       name: manifest.name, contexts: [1], integrationTypes: [0, 1],
-      option: '끄기', optionType: 5, required: false,
+      option: MAILBOX_ACTION_OPTION, optionType: 3, required: false,
     });
   } catch {
     // Do not log raw API payloads/headers or credentials.
@@ -353,10 +355,12 @@ export const registerMuelWikiCommand = async (
       options?:Array<{name?:unknown;description?:unknown;type?:unknown;required?:unknown;max_length?:unknown;choices?:Array<{name?:unknown;value?:unknown}>}>}|null;
     const c=row?.contexts, i=row?.integration_types, opts=row?.options;
     if(row?.name!==manifest.name||row.description!==manifest.description||row.type!==1||!Array.isArray(c)||c.length!==3||![0,1,2].every(x=>c.includes(x))
-      ||!Array.isArray(i)||i.length!==2||![0,1].every(x=>i.includes(x))||!Array.isArray(opts)||opts.length!==2
-      ||opts[0].name!=='문서'||opts[0].description!==manifest.options?.[0]?.description||opts[0].type!==3||opts[0].required===true||opts[0].max_length!==80
-      ||opts[1].name!=='출처'||opts[1].description!==manifest.options?.[1]?.description||opts[1].type!==3||opts[1].required===true
-      ||opts[1].choices?.length!==2||!opts[1].choices.some(y=>y.value==='namu'&&y.name==='나무위키 (검색 링크만)')||!opts[1].choices.some(y=>y.value==='wikipedia'&&y.name==='한국어 위키백과 (검색어 전송)')) {
+      ||!Array.isArray(i)||i.length!==2||![0,1].every(x=>i.includes(x))||!Array.isArray(opts)||opts.length!==3
+      ||opts[0].name!==WIKI_ACTION||opts[0].description!==manifest.options?.[0]?.description||opts[0].type!==3||opts[0].required===true
+      ||opts[0].choices?.length!==1||opts[0].choices[0]?.value!==WIKI_VIEW||opts[0].choices[0]?.name!=='보기'
+      ||opts[1].name!=='문서'||opts[1].description!==manifest.options?.[1]?.description||opts[1].type!==3||opts[1].required===true||opts[1].max_length!==80
+      ||opts[2].name!=='출처'||opts[2].description!==manifest.options?.[2]?.description||opts[2].type!==3||opts[2].required===true
+      ||opts[2].choices?.length!==2||!opts[2].choices.some(y=>y.value==='namu'&&y.name==='나무위키 (검색 링크만)')||!opts[2].choices.some(y=>y.value==='wikipedia'&&y.name==='한국어 위키백과 (검색어 전송)')) {
       throw new Error('wiki registration response mismatch');
     }
     registrationStatus.lastRegisteredAt=new Date().toISOString();
@@ -377,9 +381,19 @@ export const registerMuelSupportCommand = async (
   if(!scope)throw new Error('support scope unavailable');
   const manifest=buildSupportCommand();
   try{
-    const row=await rest.post(Routes.applicationGuildCommands(applicationId,scope.guild),{body:manifest}) as {name?:unknown;type?:unknown;options?:Array<{name?:unknown}>}|null;
-    if(row?.name!==manifest.name||row.type!==1||row.options?.length!==manifest.options?.length
-      ||manifest.options?.some((option,index)=>row.options?.[index]?.name!==option.name))throw new Error('support registration mismatch');
+    const row=await rest.post(Routes.applicationGuildCommands(applicationId,scope.guild),{body:manifest}) as {name?:unknown;type?:unknown;options?:unknown}|null;
+    // Validate the actual nested response, including permission-separated names and the required receipt schema.
+    const matches = (expected: unknown, actual: unknown): boolean => {
+      if (!Array.isArray(expected) || !Array.isArray(actual) || expected.length !== actual.length) return false;
+      return expected.every((e,i) => {
+        const a = actual[i];
+        if (!e || !a || e.name !== a.name || e.type !== a.type || e.description !== a.description
+          || (e.required === true) !== (a.required === true)
+          || e.min_length !== a.min_length || e.max_length !== a.max_length) return false;
+        return matches(e.options ?? [], a.options ?? []);
+      });
+    };
+    if(row?.name!==manifest.name||row.type!==1||!matches(manifest.options,row.options))throw new Error('support registration mismatch');
     registrationStatus.registered=[...new Set([...registrationStatus.registered,manifest.name])];
     registrationStatus.lastRegisteredAt=new Date().toISOString();
     registrationStatus.lastError=null;

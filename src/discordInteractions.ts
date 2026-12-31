@@ -5,8 +5,8 @@ import { createPublicKey, verify } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { config } from './config.js';
 import { createGameModeStore, gameModeGate, gameModeCard } from './fakeAiModeGate.js';
-import { MAILBOX_COMMAND, MAILBOX_OFF_OPTION, httpMailboxScope, mailboxGate,
-  mailboxBlockedCard, updateMailboxMode, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
+import { MAILBOX_COMMAND, httpMailboxScope, mailboxGate,
+  mailboxBlockedCard, handleMailboxAction, isMailboxOffControl, parseMailboxAction, createSupabaseMailboxStore, type StoreFactory } from './mailboxMode.js';
 import { getSupabaseClient } from './supabase.js';
 import { enqueueJob } from './muelJobs.js';
 import {
@@ -22,6 +22,7 @@ import { ARCHIVE_POLICY_COMMAND_NAME, buildArchivePolicyHttpResponse } from './a
 
 const INTERACTION_PING = 1;
 const INTERACTION_APPLICATION_COMMAND = 2;
+const INTERACTION_MESSAGE_COMPONENT = 3;
 const EPHEMERAL_FLAG = 1 << 6;
 
 const readRawBody = async (request: IncomingMessage): Promise<Buffer> => {
@@ -112,9 +113,13 @@ export const handleDiscordInteractions = async (request: IncomingMessage, respon
     }
   }
   if (interaction.type === INTERACTION_APPLICATION_COMMAND && commandName === MAILBOX_COMMAND) {
-    const off = Array.isArray(interaction.data?.options) && interaction.data.options.some(
-      (option: any) => option?.name === MAILBOX_OFF_OPTION && option?.value === true);
-    const card = await updateMailboxMode(scope, off, interaction.id, store);
+    const card = await handleMailboxAction(scope, parseMailboxAction(interaction.data?.options), interaction.id, store);
+    json(response, 200, { type: 4, data: httpCard(card) });
+    return;
+  }
+  if (interaction.type === INTERACTION_MESSAGE_COMPONENT && interaction.data?.component_type === 2
+    && isMailboxOffControl(interaction.data?.custom_id)) {
+    const card = await handleMailboxAction(scope, 'disable', interaction.id, store);
     json(response, 200, { type: 4, data: httpCard(card) });
     return;
   }
