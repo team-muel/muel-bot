@@ -393,12 +393,14 @@ const optionalFalse = (value: unknown): boolean => value === undefined || value 
 // the builder, so a future builder drift cannot broaden the narrow rollout.
 const matchesFakeAiManifest = (value: unknown, manifest: RESTPostAPIApplicationCommandsJSONBody): boolean => {
   const row = commandRecord(value);
-  const expectedOption = commandRecord(manifest.options?.[0]);
+  const expected = commandRecord(manifest);
+  const expectedOption = Array.isArray(expected?.options) && expected.options.length === 1
+    ? commandRecord(expected.options[0]) : null;
   const option = Array.isArray(row?.options) && row.options.length === 1 ? commandRecord(row.options[0]) : null;
   const choice = Array.isArray(option?.choices) && option.choices.length === 1 ? commandRecord(option.choices[0]) : null;
-  return !!row && !!expectedOption && !!option && !!choice
-    && row.name === FAKE_AI_COMMAND_NAME && row.name === manifest.name
-    && row.description === manifest.description && row.type === 1
+  return !!row && !!expected && !!expectedOption && !!option && !!choice
+    && row.name === FAKE_AI_COMMAND_NAME && row.name === expected.name
+    && row.description === expected.description && row.type === 1
     && Array.isArray(row.contexts) && row.contexts.length === 1 && row.contexts[0] === 1
     && Array.isArray(row.integration_types) && row.integration_types.length === 1 && row.integration_types[0] === 0
     && row.default_member_permissions == null && optionalFalse(row.nsfw)
