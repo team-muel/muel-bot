@@ -82,9 +82,19 @@ operator requests it or has explicitly authorized an automated notification.
 ## Personal mailbox mode
 
 The configured operator can use `/편지함` in the one-to-one Muel bot DM to
-view status without changing it, explicitly `/편지함 동작:켜기` to enable mailbox-only mode,
+view status without changing it, explicitly `/편지함 동작:켜기` (or the inactive
+status card's 켜기 button) to enable mailbox-only mode,
 or `/편지함 동작:끄기` (or the active card's 끄기 button) to disable it.
 Cached legacy `끄기:true` can only disable; false or omitted never enables.
+Legacy pickers without `동작` can still show the read-only status and then use
+its explicit 켜기 button; no command re-registration is needed for this path.
+The button carries the original status interaction's ordered revision, and the
+server checks that the click is later, the caller is the registered operator
+in BOT_DM, and the current mailbox is off. The existing atomic revision check
+rejects a stale offer after any later confirmed toggle; repeated clicks cannot
+re-enable after a later off. A failed storage read never offers enable. The
+existing off button remains an explicit escape action, even when storage is
+unavailable.
 An unrecognized or conflicting action is a private error and never mutates state. The command is
 registered for BOT_DM only; a separate server-side gate requires the configured
 operator and prevents other handled commands/components and conversational AI
