@@ -10,6 +10,11 @@ export class GroqRequestBudget {
 
   constructor(private readonly now: () => Date = () => new Date()) {}
 
+  /** Requests this process has sent in the current UTC day. */
+  used(): number {
+    return this.day === this.now().toISOString().slice(0, 10) ? this.count : 0;
+  }
+
   admit(limit: number, enforce: boolean): boolean {
     const day = this.now().toISOString().slice(0, 10);
     if (day !== this.day) {
