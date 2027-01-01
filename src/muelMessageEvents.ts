@@ -96,7 +96,7 @@ export const registerMuelMessageEvents = (client: Client): void => {
 
   onSafeDiscordEvent(client, Events.MessageUpdate, async (oldMessage, newMessage) => {
     // Link previews also fire updates; only a real edit makes the kept text stale.
-    if (newMessage.editedTimestamp) getConversationWindows().forgetMessage(newMessage.id);
+    if (newMessage.editedTimestamp) getConversationWindows().forgetMessage(newMessage.id, !newMessage.guildId);
     try {
       await archiveMessageUpdate(oldMessage, newMessage);
     } catch (error) {
@@ -105,7 +105,7 @@ export const registerMuelMessageEvents = (client: Client): void => {
   });
 
   onSafeDiscordEvent(client, Events.MessageDelete, async (message) => {
-    getConversationWindows().forgetMessage(message.id);
+    getConversationWindows().forgetMessage(message.id, !message.guildId);
     try {
       await archiveMessageDelete(message);
     } catch (error) {

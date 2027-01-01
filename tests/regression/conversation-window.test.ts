@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { ChannelType, MessageType } from 'discord.js';
 import {
   ConversationWindows, WINDOW_HINT, clipTurn, createSupabaseWindowPrefs, formatWindowBackground, smallerContext, handleWindowCommand,
-  pairExchanges, startsNewTopic, windowCommandOf, windowScopeOf, type Exchange, type WindowPrefs,
+  pairExchanges, startsNewTopic, windowCommandOf, windowScopeOf, createSupabaseSavedSummaries, isSummaryStale,
+  type DmHistory, type Exchange, type SavedSummary, type SavedSummaryStore, type WindowPrefs,
 } from '../../src/conversationWindow.js';
 import { MemoryWindowStore, channelScope, dmScope, type MemoryWindowSummarizer } from '../../src/memoryWindow.js';
 
@@ -17,7 +18,7 @@ const OTHER = '100000000000000002';
 const START = Date.parse('2026-12-28T00:00:00Z');
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-const setup = (options: { released?: boolean; summarize?: MemoryWindowSummarizer } = {}) => {
+const setup = (options: { released?: boolean; summarize?: MemoryWindowSummarizer; saved?: SavedSummaryStore } = {}) => {
   let now = START;
   let sequence = 0;
   const rows = new Map<string, WindowPrefs>();
@@ -26,6 +27,7 @@ const setup = (options: { released?: boolean; summarize?: MemoryWindowSummarizer
   const windows = new ConversationWindows({
     now: () => now,
     foldDelayMs: 0,
+    ...(options.saved ? { saved: options.saved } : {}),
     ...(options.released === undefined ? { isReleased: () => true } : { isReleased: () => options.released! }),
     summarize: async (input) => {
       calls.summarize += 1;
@@ -49,7 +51,7 @@ const setup = (options: { released?: boolean; summarize?: MemoryWindowSummarizer
     now += 1_000;
     return windows.prepare({
       scope: extra.scope ?? dmScope(userId), userId, messageId: `m${++sequence}`, text, at: now,
-      ...(extra.history ? { loadHistory: async () => ({ exchanges: extra.history!, hinted: true }) } : {}),
+      ...(extra.history ? { loadHistory: async () => ({ exchanges: extra.history!, hinted: true, messages: [], complete: false }) } : {}),
     });
   };
   const turn = async (text: string, reply: string, extra: Parameters<typeof prepare>[1] = {}) => {
@@ -71,7 +73,7 @@ test('channels are still held in production: no opt-out read, no history read, n
   const scope = channelScope(OTHER);
   assert.equal(await windows.prepare({
     scope, userId: USER, messageId: 'm', text: '안녕', at: START,
-    loadHistory: async () => { touched++; return { exchanges: [], hinted: false }; },
+    loadHistory: async () => { touched++; return { exchanges: [], hinted: false, messages: [], complete: true }; },
   }), null);
   assert.equal(touched, 0);
   assert.equal(windows.isReleased(scope), false);
@@ -175,7 +177,7 @@ test('the hint is shown once per DM, never to someone who already used a control
     const s = setup();
     s.rows.set(USER, { optedOut: false, forgetBefore });
     return (await s.windows.prepare({ scope: dmScope(USER), userId: USER, messageId: 'm', text: '안녕', at: s.now(),
-      loadHistory: async () => ({ exchanges: [], hinted }) }))!.hint;
+      loadHistory: async () => ({ exchanges: [], hinted, messages: [], complete: true }) }))!.hint;
   };
   assert.deepEqual([await first(false, 0), await first(true, 0), await first(false, 1)], [true, false, false]);
   const base = { createdTimestamp: START, embeds: [] };
@@ -184,6 +186,163 @@ test('the hint is shown once per DM, never to someone who already used a control
     { ...base, id: '2', author: { id: 'bot', bot: true }, type: MessageType.Reply, content: `안녕!\n${WINDOW_HINT}`, reference: { messageId: '1' } },
   ] as any, 'bot');
   assert.equal(pair!.replyText, '안녕!');
+});
+
+const savedRows = () => {
+  const rows = new Map<string, SavedSummary>();
+  const fail = { write: false, load: false };
+  const check = () => { if (fail.write) throw Error('synthetic outage'); };
+  const store: SavedSummaryStore = {
+    async load(userId) {
+      if (fail.load) throw Error('synthetic outage');
+      return [...rows].filter(([key]) => key.startsWith(`${userId}:`)).map(([, row]) => structuredClone(row));
+    },
+    async save(userId, row) { check(); rows.set(`${userId}:${row.topic}`, structuredClone(row)); },
+    async remove(userId, topic) {
+      check();
+      for (const key of rows.keys()) if (topic === undefined ? key.startsWith(`${userId}:`) : key === `${userId}:${topic}`) rows.delete(key);
+    },
+    async removeByMessage(id) { check(); for (const [key, row] of rows) if (row.messageIds.includes(id)) rows.delete(key); },
+  };
+  return { rows, fail, store };
+};
+const dm = (messages: DmHistory['messages'] = [], exchanges: Exchange[] = [], complete = false): DmHistory =>
+  ({ exchanges, hinted: true, messages, complete });
+const restart = (s: ReturnType<typeof setup>, saved: SavedSummaryStore) => {
+  const next = setup({ saved });
+  next.advance(s.now() - START + 60_000);
+  for (const [user, row] of s.rows) next.rows.set(user, row);
+  return next;
+};
+const talk = async (s: ReturnType<typeof setup>, history = dm()) => {
+  const ticket = await s.windows.prepare({
+    scope: dmScope(USER), userId: USER, messageId: '999', text: '아까 라면 물 양 뭐였지?', at: s.now(), loadHistory: async () => history,
+  });
+  if (ticket) s.windows.abandon(ticket);
+  return ticket;
+};
+/** Two topics, both summarized: ramen (t1, folded) and a trip (t2, open). */
+const twoTopics = async (saved: SavedSummaryStore) => {
+  const s = setup({ saved });
+  await s.turn('라면 물 양 알려줘', '550ml야');
+  await s.turn('그나저나 제주도 2박 3일 짜줘', '좋아');
+  await settle();
+  s.advance(5 * HOUR);
+  await s.windows.sweep();
+  await settle();
+  return s;
+};
+
+test('summaries, and only summaries, survive a restart with their topics', async () => {
+  const saved = savedRows();
+  const s = await twoTopics(saved.store);
+  assert.deepEqual([...saved.rows.keys()], [`${USER}:1`, `${USER}:2`]);
+  assert.deepEqual(Object.keys([...saved.rows.values()][0]!).sort(), ['foldedEntries', 'messageIds', 'startedAt', 'text', 'topic', 'updatedAt']);
+
+  const next = restart(s, saved.store);
+  const repeated = { userMessageId: 'm2', userText: '그나저나 제주도 2박 3일 짜줘', at: s.now() - HOUR, replyMessageId: 'r2', replyText: '좋아', replyAt: s.now() - HOUR };
+  const fresh = { userMessageId: 'x', userText: '둘째 날은?', at: s.now(), replyMessageId: 'y', replyText: '한라산', replyAt: s.now() };
+  const ticket = await talk(next, dm([], [repeated, fresh]));
+  assert.match(ticket!.context.summary!, /제주도/);
+  assert.match(ticket!.context.related!, /550ml/);
+  assert.deepEqual(texts(ticket), ['둘째 날은?', '한라산'], 'an exchange already in the summary is not repeated');
+
+  const shown = restart(s, saved.store);
+  assert.match((await handleWindowCommand(shown.windows, {
+    scope: dmScope(USER), userId: USER, text: '맥락 보기', at: shown.now(), loadHistory: async () => dm(),
+  }))!, /제주도/, '"맥락 보기" right after a restart shows what is saved');
+  shown.advance(25 * HOUR);
+  const old = restart(shown, saved.store);
+  assert.equal((await talk(old))!.context.summary, null, 'a restart does not extend the time');
+  await settle();
+  assert.equal(saved.rows.size, 0);
+});
+
+test('clear and off delete saved summaries; a failed delete is reported and still refused when read', async () => {
+  for (const text of ['맥락 지우기', '맥락 끄기']) {
+    const saved = savedRows();
+    const s = await twoTopics(saved.store);
+    const answer = () => handleWindowCommand(s.windows, { scope: dmScope(USER), userId: USER, text, at: s.now() });
+    saved.fail.write = true;
+    assert.match((await answer())!, /확인하지 못했어/);
+    assert.equal(saved.rows.size, 2);
+    const next = restart(s, saved.store);
+    await next.windows.optIn(USER, s.rows.get(USER)!.forgetBefore);
+    assert.equal((await talk(next))!.context.summary, null);
+    saved.fail.write = false;
+    assert.doesNotMatch((await answer())!, /확인하지 못했어/);
+    assert.equal(saved.rows.size, 0);
+  }
+});
+
+test('a save still waiting when the person clears cannot write the summary back', async () => {
+  const saved = savedRows();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const s = setup({ saved: { ...saved.store, save: async (user, row) => { await gate; await saved.store.save(user, row); } } });
+  await s.turn('비밀', '응');
+  s.advance(5 * HOUR);
+  await s.windows.sweep();
+  const clearing = s.windows.clear(USER, s.now());
+  release();
+  await clearing;
+  await settle();
+  assert.equal(saved.rows.size, 0);
+});
+
+test('deleting a message removes saved summaries that used it, after a restart and while the bot is down', async () => {
+  const saved = savedRows();
+  const s = await twoTopics(saved.store);
+  const next = restart(s, saved.store);
+  next.windows.forgetMessage('m1');
+  await settle();
+  assert.equal(saved.rows.size, 2, 'a server message never touches the saved rows');
+  saved.fail.write = true;
+  next.windows.forgetMessage('m1', true);
+  await settle();
+  assert.equal((await talk(next))!.context.related, null, 'refused even before the row is gone');
+  saved.fail.write = false;
+  await next.windows.sweep();
+  await settle();
+  assert.deepEqual([...saved.rows.keys()], [`${USER}:2`]);
+
+  const summary: SavedSummary = { topic: 1, text: 's', foldedEntries: 2, messageIds: ['10', '20'], startedAt: 1, updatedAt: 100 };
+  const now = (ids: Array<[string, number | null]>, complete = false) => dm(ids.map(([id, editedAt]) => ({ id, editedAt })), [], complete);
+  assert.equal(isSummaryStale(summary, now([['10', null], ['20', 50]])), false);
+  assert.equal(isSummaryStale(summary, now([['10', null], ['20', 101]])), true, 'edited');
+  assert.equal(isSummaryStale(summary, now([['10', null], ['30', null]])), true, 'deleted');
+  assert.equal(isSummaryStale(summary, now([['30', null]])), false, 'older than what was read');
+  assert.equal(isSummaryStale(summary, now([['30', null]], true)), true, 'the whole DM was read');
+});
+
+test('a failed save is retried; an unreadable store means current text only, then a retry', async () => {
+  const saved = savedRows();
+  saved.fail.write = true;
+  const s = await twoTopics(saved.store);
+  assert.equal(saved.rows.size, 0);
+  saved.fail.write = false;
+  await s.windows.sweep();
+  await settle();
+  assert.equal(saved.rows.size, 2);
+  const next = restart(s, saved.store);
+  saved.fail.load = true;
+  assert.equal(await talk(next), null);
+  saved.fail.load = false;
+  assert.match((await talk(next))!.context.summary!, /제주도/);
+});
+
+test('the saved-summary adapter caps the expiry and reports errors', async () => {
+  const writes: any[] = [];
+  let error: any = null;
+  const client = { from: () => ({ upsert: async (row: any) => { writes.push(row); return { error }; } }) };
+  const store = createSupabaseSavedSummaries(() => client as any);
+  const row = { topic: 1, text: 's', foldedEntries: 2, messageIds: ['1'], startedAt: START, updatedAt: START + HOUR };
+  await store.save(USER, row);
+  assert.equal(Date.parse(writes[0].expires_at), START + 25 * HOUR);
+  await store.save(USER, { ...row, updatedAt: START + 70 * HOUR });
+  assert.equal(Date.parse(writes[1].expires_at), START + 72 * HOUR);
+  error = { message: 'x' };
+  await assert.rejects(store.save(USER, row));
 });
 
 test('raw turns and even a continually refreshed summary expire', async () => {
@@ -337,7 +496,7 @@ test('released copy is honest, is the live default and fits one Discord message'
   assert.ok(privacyNotice(true, true).length <= 2_000);
   assert.doesNotMatch(privacyNotice(true, true), /바로 앞 알림도 자동으로 읽지 않아/);
   assert.equal(privacyNotice(true), privacyNotice(true, true));
-  for (const fact of [/최대 6시간/, /최대 72시간/, /맥락 끄기/, /서버 채널에서는 지금도 현재 텍스트만/]) assert.match(privacyNotice(true), fact);
+  for (const fact of [/최대 6시간/, /데이터베이스에 최대 72시간/, /맥락 끄기/, /서버 채널에서는 지금도 현재 텍스트만/]) assert.match(privacyNotice(true), fact);
   assert.doesNotMatch(privacyNotice(true, false), /맥락/);
 });
 

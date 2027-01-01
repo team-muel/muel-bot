@@ -156,6 +156,7 @@ const handlePrivacyLimitedMention = async (client: Client<true>, message: Messag
   const scope = windowScopeOf(message);
   const control = await handleWindowCommand(windows, {
     scope, userId: message.author.id, text, at: message.createdTimestamp,
+    loadHistory: () => loadDmHistory(message, client.user.id),
   });
   if (control) {
     await message.reply({ content: control, allowedMentions: { parse: [], repliedUser: false } });

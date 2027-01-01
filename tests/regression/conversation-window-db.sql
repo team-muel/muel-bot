@@ -18,3 +18,23 @@ do $$ begin
   exception when check_violation then null; end;
 end $$;
 reset role;
+
+do $$ begin
+  if has_table_privilege('anon','public.muel_context_window_summaries','select')
+    or has_table_privilege('authenticated','public.muel_context_window_summaries','select')
+    or has_table_privilege('service_role','public.muel_context_window_summaries','truncate') then raise exception 'ACL violation'; end if;
+  if not (select relrowsecurity from pg_class where oid='public.muel_context_window_summaries'::regclass) then raise exception 'RLS off'; end if;
+end $$;
+set role service_role;
+insert into public.muel_context_window_summaries values
+  ('100000000000000001',1,'synthetic',2,array['1','2'],now(),now(),now()+interval '24 hours');
+do $$ begin
+  begin
+    insert into public.muel_context_window_summaries values
+      ('100000000000000001',2,'too long',2,array['3'],now()-interval '60 hours',now(),now()+interval '24 hours');
+    raise exception 'kept past 72 hours';
+  exception when check_violation then null; end;
+  delete from public.muel_context_window_summaries where message_ids @> array['2'];
+  if exists (select 1 from public.muel_context_window_summaries) then raise exception 'deleted message kept its summary'; end if;
+end $$;
+reset role;
