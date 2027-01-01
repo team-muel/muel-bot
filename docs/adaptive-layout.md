@@ -16,8 +16,14 @@ The choice is made by rules; no model call is added.
 | `DISCORD_ADAPTIVE_LAYOUT` | `off`, `shadow` (default), `on` | `shadow` sends the fixed card and records the choice. `on` sends the adaptive card. |
 | `DISCORD_COLLAPSIBLE` | `false` (default), `true` | Puts the rest of a long post in a Collapsible instead of a thread. Needs `on`. |
 
-Both need `DISCORD_COMPONENTS_V2` to be `community` or `cards`. To go back, set
-`DISCORD_ADAPTIVE_LAYOUT` to `shadow` or `off`; no migration or data change is involved.
+Both need `DISCORD_COMPONENTS_V2` to be `community` or `cards`. No migration or data change is
+involved in going back, but the two values differ:
+
+- `shadow` returns community posts to the fixed card and keeps recording. The Home
+  pilot below stays on if `DISCORD_ADAPTIVE_HOME_ENABLED=true`.
+- `off` stops every adaptive path, including the Home pilot and `/위키`.
+
+Change `render.yaml` to the same value when the change is meant to last.
 
 ## What the rules do
 
@@ -65,10 +71,13 @@ Use server-only `DISCORD_ADAPTIVE_HOME_ENABLED=true` with the already provisione
 `MUEL_MEMBER_LEFT_HOME_GUILD_ID` and `MUEL_MEMBER_LEFT_HOME_CHANNEL_ID`. Both
 must match the previously approved Home constants and the **actual** interaction/delivery destination. An otherwise valid but unapproved configured pair fails closed. Missing/malformed IDs
 fail closed; a DM, other channel or other guild never enters this override.
-Keep the global `DISCORD_ADAPTIVE_LAYOUT=shadow`, `DISCORD_COLLAPSIBLE=false`
-and Components V2 enabled. With IDs configured but pilot disabled, wiki plans
-are shadow-built, not sent. Set the pilot flag to false to roll back; explicit
-global off also disables it.
+The global `DISCORD_ADAPTIVE_LAYOUT` is `on` in production since 2026-12-31, so
+eligible community posts try the adaptive card first, in any channel, and use the
+fixed card when no adaptive plan is usable or Discord refuses it. While it is `on`,
+this pilot changes only /위키. Keep `DISCORD_COLLAPSIBLE=false` and Components V2 enabled. With IDs configured but pilot disabled, wiki plans
+are shadow-built, not sent. Set the pilot flag to false to roll back the
+pilot; this does not turn off community cards while the global value is `on`.
+Explicit global `off` disables both.
 
 Home YouTube community deliveries may use adaptive (non-collapsible) cards.
 Only Home /위키 detailed pages test native Collapsible for the existing bounded,
