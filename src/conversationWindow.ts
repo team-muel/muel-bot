@@ -4,10 +4,11 @@
  *
  * - Nothing here runs until the scope's privacy stage is released in
  *   privacyHold.ts (1:1 DM = L2, everything else = L3).
- * - Conversation text lives in process memory only. After a restart a DM window
- *   is rebuilt from that DM's own recent Discord messages.
- * - The database holds one small row per person who used a control: opted out
- *   or not, and the time before which nothing may be read back.
+ * - Raw conversation text lives in process memory only. DM summaries are also
+ *   saved for at most 72 hours, so a restart does not lose them; the raw part is
+ *   rebuilt from that DM's own recent Discord messages.
+ * - One small row per person who used a control: opted out or not, and the time
+ *   before which nothing may be read back.
  * - See docs/conversation-window.md.
  */
 import { generateText } from 'ai';
@@ -15,7 +16,7 @@ import { ChannelType, MessageType, type Message } from 'discord.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   MemoryWindowStore, channelScope, dmScope,
-  type MemoryWindowEntry, type MemoryWindowScope, type MemoryWindowSnapshot, type MemoryWindowSummarizer,
+  type MemoryWindowEntry, type MemoryWindowScope, type MemoryWindowSnapshot, type MemoryWindowSummarizer, type MemoryWindowSummary,
 } from './memoryWindow.js';
 import { config } from './config.js';
 import { groqRequestBudget } from './groqRouting.js';
@@ -62,7 +63,10 @@ const PROMPT_WINDOW_CHARS = 4_200;
 export const WINDOW_HINT = '-# 이 DM에서는 이어지는 대화를 알아듣도록 최근 대화를 짧게 기억해. 끄려면 “맥락 끄기”, 자세한 안내는 /개인정보';
 
 const PREFS_TIMEOUT_MS = 1_000;
-const HISTORY_TIMEOUT_MS = 2_000;
+const HISTORY_TIMEOUT_MS = 2_500;
+const SAVED_TIMEOUT_MS = 3_000;
+const SUMMARY_TTL_MS = 24 * HOUR;
+const SUMMARY_MAX_AGE_MS = 72 * HOUR;
 const SWEEP_INTERVAL_MS = 5 * 60_000;
 
 export type WindowTurn = { role: 'user' | 'assistant'; text: string };
@@ -77,6 +81,17 @@ export type WindowPrefs = { optedOut: boolean; forgetBefore: number };
 export type WindowPrefsStore = {
   get(userId: string): Promise<WindowPrefs>;
   save(userId: string, change: { optedOut?: boolean; forgetBefore?: number }): Promise<void>;
+};
+
+export type SavedSummary = MemoryWindowSummary & { topic: number; messageIds: string[] };
+/** DM summaries kept across restarts. Never raw messages. */
+export type SavedSummaryStore = {
+  load(userId: string): Promise<SavedSummary[]>;
+  save(userId: string, summary: SavedSummary): Promise<void>;
+  /** All of the person's summaries, or one topic. */
+  remove(userId: string, topic?: number): Promise<void>;
+  /** Every summary that used this Discord message. */
+  removeByMessage(messageId: string): Promise<void>;
 };
 
 export type Exchange = {
@@ -97,7 +112,25 @@ export type WindowTicket = {
   hint: boolean;
 };
 
-export type DmHistory = { exchanges: Exchange[]; hinted: boolean };
+export type DmHistory = {
+  exchanges: Exchange[];
+  hinted: boolean;
+  /** What is in the DM now, to notice messages deleted or edited while the bot was down. */
+  messages: Array<{ id: string; editedAt: number | null }>;
+  /** True when `messages` reaches back to the start of the DM. */
+  complete: boolean;
+};
+
+/** True when a message this summary used was deleted or edited after it was made. */
+export const isSummaryStale = (summary: SavedSummary, history: DmHistory): boolean => {
+  const present = new Map(history.messages.map((message) => [message.id, message.editedAt]));
+  const oldest = history.messages.reduce<bigint | null>((min, { id }) =>
+    min === null || BigInt(id) < min ? BigInt(id) : min, null);
+  return summary.messageIds.some((id) => {
+    if (present.has(id)) return (present.get(id) ?? 0) > summary.updatedAt;
+    return history.complete || (oldest !== null && BigInt(id) > oldest);
+  });
+};
 
 export const windowScopeOf = (message: Pick<Message, 'channelId' | 'author' | 'channel'>): MemoryWindowScope =>
   message.channel.type === ChannelType.DM ? dmScope(message.author.id) : channelScope(message.channelId);
@@ -213,11 +246,15 @@ type ScopeState = {
   seeding: Promise<void> | null;
   /** Closed topics whose raw turns still wait for a summary. */
   toFold: Set<string>;
+  /** Summaries whose save failed; the sweep tries again. */
+  unsaved: Set<string>;
   timer: NodeJS.Timeout | null;
 };
 
 export type ConversationWindowsOptions = {
   prefs: WindowPrefsStore;
+  /** Left out, summaries stay in memory only. */
+  saved?: SavedSummaryStore;
   summarize: MemoryWindowSummarizer;
   now?: () => number;
   foldDelayMs?: number;
@@ -232,6 +269,11 @@ export class ConversationWindows {
   private readonly scopes = new Map<string, ScopeState>();
   /** Replies being written now. Clearing cancels the matching ones so they cannot write back. */
   private readonly tickets = new Set<WindowTicket>();
+  /** One writer at a time, so a save that started before a deletion cannot land after it. */
+  private writes: Promise<unknown> = Promise.resolve();
+  private readonly unforgotten = new Set<string>();
+  /** Messages deleted while a saved window is being read; one set per read. */
+  private readonly seeds = new Set<Set<string>>();
   private readonly now: () => number;
   private readonly foldDelayMs: number;
   private readonly released: (scope: MemoryWindowScope) => boolean;
@@ -254,7 +296,9 @@ export class ConversationWindows {
     const key = scopeKey(scope);
     let state = this.scopes.get(key);
     if (!state) {
-      state = { scope, topic: 't1', sequence: 1, lastAt: null, folded: [], seeding: null, toFold: new Set(), timer: null };
+      state = {
+        scope, topic: 't1', sequence: 1, lastAt: null, folded: [], seeding: null, toFold: new Set(), unsaved: new Set(), timer: null,
+      };
       this.scopes.set(key, state);
     }
     return state;
@@ -296,33 +340,123 @@ export class ConversationWindows {
     }
     this.store.optInUser(userId);
 
-    const known = this.scopes.has(scopeKey(scope));
-    const state = this.stateOf(scope);
-    if (!known && scope.kind === 'dm' && loadHistory) {
-      state.seeding = this.seed(ticket, prefs.forgetBefore, loadHistory);
-    }
-    if (state.seeding) await state.seeding;
-    if (ticket.cancelled) return false;
+    const state = await this.ready(ticket, prefs.forgetBefore, loadHistory);
+    if (!state) return false;
     ticket.context = this.contextFor(scope, state, text);
     return true;
   }
 
+  /** The scope's window, rebuilt first if this process has not seen it. Null: cleared or unreadable. */
+  private async ready(
+    ticket: WindowTicket, forgetBefore: number, loadHistory?: () => Promise<DmHistory>,
+  ): Promise<ScopeState | null> {
+    const key = scopeKey(ticket.scope);
+    const known = this.scopes.has(key);
+    const state = this.stateOf(ticket.scope);
+    if (!known && ticket.scope.kind === 'dm' && loadHistory) {
+      state.seeding = this.seed(ticket, state, forgetBefore, loadHistory);
+    }
+    if (state.seeding) await state.seeding;
+    return !ticket.cancelled && this.scopes.get(key) === state ? state : null;
+  }
+
   private async seed(
-    ticket: WindowTicket, forgetBefore: number, loadHistory: () => Promise<DmHistory>,
+    ticket: WindowTicket, state: ScopeState, forgetBefore: number, loadHistory: () => Promise<DmHistory>,
   ): Promise<void> {
+    const forgotten = new Set<string>();
+    this.seeds.add(forgotten);
     try {
-      const { exchanges, hinted } = await withDeadline(loadHistory(), HISTORY_TIMEOUT_MS, 'window history read');
-      if (ticket.cancelled) return;
+      const [history, saved] = await Promise.all([
+        withDeadline(loadHistory(), HISTORY_TIMEOUT_MS, 'window history read'),
+        withDeadline(this.options.saved?.load(ticket.userId) ?? Promise.resolve([]), HISTORY_TIMEOUT_MS, 'window summary read'),
+      ]);
+      if (ticket.cancelled) throw Error('cleared while reading');
+      const { exchanges, hinted } = history;
+      const summarized = this.restore(ticket, state, saved, (summary) => summary.startedAt > forgetBefore
+        && !summary.messageIds.some((id) => forgotten.has(id) || this.unforgotten.has(id))
+        && !isSummaryStale(summary, history));
       // Anyone who has used a control already knows about them.
       ticket.hint = !hinted && forgetBefore === 0;
       const cutoff = Math.max(forgetBefore, this.now() - HISTORY_MAX_AGE_MS);
       for (const exchange of [...exchanges].sort((a, b) => a.at - b.at)) {
         if (exchange.at <= cutoff || exchange.userMessageId === ticket.messageId) continue;
+        if (summarized.has(exchange.userMessageId) || forgotten.has(exchange.userMessageId)
+          || forgotten.has(exchange.replyMessageId)) continue;
         this.append(ticket.scope, ticket.userId, exchange);
       }
     } catch {
-      console.warn('[conversation-window] recent DM history unavailable; starting an empty window');
+      // Answer this one from the current text; the next message tries again.
+      console.warn('[conversation-window] DM window unavailable; using the current message only');
+      if (this.scopes.get(scopeKey(ticket.scope)) === state) this.scopes.delete(scopeKey(ticket.scope));
+    } finally {
+      this.seeds.delete(forgotten);
+      state.seeding = null;
     }
+  }
+
+  /** Puts usable saved summaries back and deletes the rest. Returns the message ids they cover. */
+  private restore(
+    ticket: WindowTicket, state: ScopeState, saved: SavedSummary[], usable: (summary: SavedSummary) => boolean,
+  ): Set<string> {
+    const covered = new Set<string>();
+    for (const summary of [...saved].sort((a, b) => a.topic - b.topic)) {
+      const { topic: sequence, ...body } = summary;
+      const topic = `t${sequence}`;
+      // The newest topic is the open one, even if its summary can no longer be used.
+      if (state.lastAt !== null && this.store.snapshot(ticket.scope, state.topic).status === 'ok') state.folded.push(state.topic);
+      state.sequence = sequence;
+      state.topic = topic;
+      state.lastAt = Math.max(state.lastAt ?? 0, summary.updatedAt);
+      const expired = this.now() - summary.updatedAt > SUMMARY_TTL_MS || this.now() - summary.startedAt > SUMMARY_MAX_AGE_MS;
+      if (expired || !usable(summary)) {
+        this.removeSaved(ticket.userId, sequence);
+        continue;
+      }
+      this.store.restoreSummary(ticket.scope, topic, ticket.userId, body);
+      for (const id of summary.messageIds) covered.add(id);
+    }
+    return covered;
+  }
+
+  // ---- saved summaries ----
+
+  private write(work: (saved: SavedSummaryStore) => Promise<void>): Promise<void> {
+    const { saved } = this.options;
+    if (!saved) return Promise.resolve();
+    const run = this.writes.then(() => withDeadline(work(saved), SAVED_TIMEOUT_MS, 'window summary write'));
+    this.writes = run.catch(() => {});
+    return run;
+  }
+
+  /** Saves what the window holds when its turn comes, not what it held when queued. */
+  private persist(state: ScopeState, topic: string): void {
+    const { scope } = state;
+    if (scope.kind !== 'dm') return;
+    const sequence = Number(topic.slice(1));
+    state.unsaved.delete(topic);
+    this.write(async (saved) => {
+      if (this.scopes.get(scopeKey(scope)) !== state) return;
+      const summary = this.store.exportSummary(scope, topic);
+      if (summary) await saved.save(scope.id, { topic: sequence, ...summary });
+      else await saved.remove(scope.id, sequence);
+    }).catch(() => {
+      state.unsaved.add(topic);
+      console.warn('[conversation-window] summary not saved; will retry');
+    });
+  }
+
+  /** A row that could not be removed is refused again when read, and expires by itself. */
+  private removeSaved(userId: string, topic: number): void {
+    this.write((saved) => saved.remove(userId, topic)).catch(() => {
+      console.warn('[conversation-window] an unused summary was not removed; it expires by itself');
+    });
+  }
+
+  private forgetSavedMessage(messageId: string): void {
+    this.unforgotten.add(messageId);
+    this.write((saved) => saved.removeByMessage(messageId)).then(() => { this.unforgotten.delete(messageId); }, () => {
+      console.warn('[conversation-window] a deleted message\'s summary was not removed; will retry');
+    });
   }
 
   private contextFor(scope: MemoryWindowScope, state: ScopeState, text: string): ConversationWindowContext {
@@ -371,6 +505,8 @@ export class ConversationWindows {
       while (state.folded.length > MAX_FOLDED_TOPICS) {
         const dropped = state.folded.shift()!;
         state.toFold.delete(dropped);
+        state.unsaved.delete(dropped);
+        if (scope.kind === 'dm') this.removeSaved(scope.id, Number(dropped.slice(1)));
         this.store.deleteTopic(scope, dropped);
       }
       state.toFold.add(closed);
@@ -419,17 +555,20 @@ export class ConversationWindows {
       const closed = this.store.snapshot(scope, topic).recent;
       const result = await this.store.compact(scope, this.options.summarize, topic, batchKeep(closed, 0));
       if (!result.compacted && result.reason === 'summarizer-failed') return this.foldFailed();
+      if (result.compacted) this.persist(state, topic);
       // Not finished yet: a further batch, or another summary of it is still running.
       if (this.store.snapshot(scope, topic).recent.length) return this.foldRestLater(state);
       state.toFold.delete(topic);
     }
     const recent = this.store.snapshot(scope, state.topic).recent;
     if (keepRaw === undefined && !needsFold(recent)) return true;
+    const open = state.topic;
     const keep = Math.min(keepRaw ?? Infinity, entriesToKeep(recent));
     const result = await this.store.compact(
       scope, this.options.summarize, state.topic, batchKeep(recent, keep),
     );
     if (!result.compacted && result.reason === 'summarizer-failed') return this.foldFailed();
+    if (result.compacted) this.persist(state, open);
     return needsFold(this.store.snapshot(scope, state.topic).recent) ? this.foldRestLater(state) : true;
   }
 
@@ -438,9 +577,12 @@ export class ConversationWindows {
     return false;
   }
 
-  forgetMessage(messageId: string): void {
+  /** `dm`: saved summaries exist only for DMs, so server deletions never reach the database. */
+  forgetMessage(messageId: string, dm = false): void {
     for (const ticket of this.tickets) if (ticket.messageId === messageId) ticket.cancelled = true;
+    for (const seed of this.seeds) seed.add(messageId);
     this.store.deleteMessage(messageId);
+    if (dm && this.options.saved) this.forgetSavedMessage(messageId);
   }
 
   private forgetUser(userId: string): void {
@@ -452,17 +594,25 @@ export class ConversationWindows {
     this.scopes.delete(key);
   }
 
+  /** Saved summaries and the cut-off time are written independently: either one alone keeps old text out. */
+  private async eraseSaved(userId: string, change: { optedOut?: boolean; forgetBefore: number }): Promise<void> {
+    const results = await Promise.allSettled([
+      this.options.prefs.save(userId, change), this.write((saved) => saved.remove(userId)),
+    ]);
+    if (results.some((result) => result.status === 'rejected')) throw Error('window erase not confirmed');
+  }
+
   /** Memory is cleared first; a failed save rejects so the caller can say so. */
   async clear(userId: string, at: number): Promise<void> {
     this.forgetUser(userId);
-    await this.options.prefs.save(userId, { forgetBefore: at });
+    await this.eraseSaved(userId, { forgetBefore: at });
     this.forgetUser(userId);
   }
 
   async optOut(userId: string, at: number): Promise<void> {
     this.forgetUser(userId);
     this.store.optOutUser(userId);
-    await this.options.prefs.save(userId, { optedOut: true, forgetBefore: at });
+    await this.eraseSaved(userId, { optedOut: true, forgetBefore: at });
     this.forgetUser(userId);
   }
 
@@ -473,11 +623,21 @@ export class ConversationWindows {
     this.store.optInUser(userId);
   }
 
-  async inspect(scope: MemoryWindowScope, userId: string): Promise<{
+  async inspect(scope: MemoryWindowScope, userId: string, loadHistory?: () => Promise<DmHistory>): Promise<{
     optedOut: boolean; summary: string | null; recentCount: number; foldedTopics: number;
   }> {
-    const { optedOut } = await this.options.prefs.get(userId);
-    const state = this.scopes.get(scopeKey(scope));
+    const { optedOut, forgetBefore } = await this.options.prefs.get(userId);
+    let state = this.scopes.get(scopeKey(scope)) ?? null;
+    if (!optedOut && loadHistory) {
+      // After a restart the answer must include what is saved, not only what is in memory.
+      const ticket: WindowTicket = {
+        scope, userId, messageId: '', text: '', at: this.now(), cancelled: false, hint: false,
+        context: { summary: null, recent: [], related: null },
+      };
+      this.tickets.add(ticket);
+      state = await this.ready(ticket, forgetBefore, loadHistory).finally(() => this.tickets.delete(ticket));
+      if (!state) throw Error('window unavailable');
+    }
     const current = state && !optedOut ? this.store.snapshot(scope, state.topic) : null;
     return {
       optedOut,
@@ -495,8 +655,10 @@ export class ConversationWindows {
   async sweep(): Promise<void> {
     this.store.sweep();
     for (const [key, state] of this.scopes) {
-      if (state.lastAt !== null && this.now() - state.lastAt > 72 * HOUR) this.scopes.delete(key);
+      if (state.lastAt !== null && this.now() - state.lastAt > SUMMARY_MAX_AGE_MS) this.scopes.delete(key);
     }
+    for (const state of this.scopes.values()) for (const topic of [...state.unsaved]) this.persist(state, topic);
+    for (const messageId of [...this.unforgotten]) this.forgetSavedMessage(messageId);
     let folds = 0;
     for (const state of [...this.scopes.values()]) {
       if (folds >= FOLDS_PER_SWEEP) return;
@@ -527,7 +689,7 @@ export const windowCommandOf = (text: string): 'show' | 'clear' | 'off' | 'on' |
 
 /** Null when the text is not a control, or while the feature is still held. */
 export const handleWindowCommand = async (windows: ConversationWindows, input: {
-  scope: MemoryWindowScope; userId: string; text: string; at: number;
+  scope: MemoryWindowScope; userId: string; text: string; at: number; loadHistory?: () => Promise<DmHistory>;
 }): Promise<string | null> => {
   const command = windowCommandOf(input.text);
   if (!command || !windows.isReleased(dmScope(input.userId))) return null;
@@ -545,7 +707,7 @@ export const handleWindowCommand = async (windows: ConversationWindows, input: {
       return '대화 맥락을 켰어. 지금부터 나눈 대화만 짧게 기억할게.';
     }
     if (input.scope.kind !== 'dm') return '기억하는 대화는 나와의 1:1 DM에서만 보여줄 수 있어.';
-    const view = await windows.inspect(input.scope, input.userId);
+    const view = await windows.inspect(input.scope, input.userId, input.loadHistory);
     if (view.optedOut) return '대화 맥락은 꺼져 있어. 켜려면 “맥락 켜기”라고 해줘.';
     if (!view.recentCount && !view.summary && !view.foldedTopics) return '지금 기억하는 대화가 없어.';
     return [
@@ -589,11 +751,13 @@ export const pairExchanges = (messages: Array<Pick<Message,
 };
 
 export const loadDmHistory = async (message: Message, botId: string): Promise<DmHistory> => {
-  if (message.channel.type !== ChannelType.DM) return { exchanges: [], hinted: true };
+  if (message.channel.type !== ChannelType.DM) return { exchanges: [], hinted: true, messages: [], complete: false };
   const fetched = [...(await message.channel.messages.fetch({ limit: HISTORY_MESSAGES, before: message.id })).values()];
   return {
     exchanges: pairExchanges(fetched, botId),
     hinted: fetched.some((entry) => entry.author.id === botId && entry.content.includes(WINDOW_HINT)),
+    messages: fetched.map((entry) => ({ id: entry.id, editedAt: entry.editedTimestamp })),
+    complete: fetched.length < HISTORY_MESSAGES,
   };
 };
 
@@ -617,6 +781,41 @@ export const createSupabaseWindowPrefs = (client: () => SupabaseClient): WindowP
       ...(change.forgetBefore === undefined ? {} : { forget_before: new Date(change.forgetBefore).toISOString() }),
     }, { onConflict: 'user_id' });
     if (error) throw Error('window prefs save failed');
+  },
+});
+
+const SUMMARIES_TABLE = 'muel_context_window_summaries';
+
+export const createSupabaseSavedSummaries = (client: () => SupabaseClient): SavedSummaryStore => ({
+  async load(userId) {
+    const { data, error } = await client().from(SUMMARIES_TABLE)
+      .select('topic,summary,folded_entries,message_ids,started_at,updated_at')
+      .eq('user_id', userId).gt('expires_at', new Date().toISOString());
+    if (error) throw Error('window summary read failed');
+    return (data ?? []).map((row) => ({
+      topic: row.topic, text: row.summary, foldedEntries: row.folded_entries, messageIds: row.message_ids,
+      startedAt: Date.parse(row.started_at), updatedAt: Date.parse(row.updated_at),
+    }));
+  },
+  async save(userId, summary) {
+    const { error } = await client().from(SUMMARIES_TABLE).upsert({
+      user_id: userId, topic: summary.topic, summary: summary.text, folded_entries: summary.foldedEntries,
+      message_ids: summary.messageIds,
+      started_at: new Date(summary.startedAt).toISOString(),
+      updated_at: new Date(summary.updatedAt).toISOString(),
+      expires_at: new Date(Math.min(
+        summary.startedAt + SUMMARY_MAX_AGE_MS, summary.updatedAt + SUMMARY_TTL_MS)).toISOString(),
+    }, { onConflict: 'user_id,topic' });
+    if (error) throw Error('window summary save failed');
+  },
+  async remove(userId, topic) {
+    const all = client().from(SUMMARIES_TABLE).delete().eq('user_id', userId);
+    const { error } = await (topic === undefined ? all : all.eq('topic', topic));
+    if (error) throw Error('window summary delete failed');
+  },
+  async removeByMessage(messageId) {
+    const { error } = await client().from(SUMMARIES_TABLE).delete().contains('message_ids', [messageId]);
+    if (error) throw Error('window summary delete failed');
   },
 });
 
@@ -659,6 +858,7 @@ export const getConversationWindows = (): ConversationWindows => {
   if (!shared) {
     const windows = new ConversationWindows({
       prefs: createSupabaseWindowPrefs(getSupabaseClient),
+      saved: createSupabaseSavedSummaries(getSupabaseClient),
       summarize: summarizeWithPrivateModel,
     });
     setInterval(() => { void windows.sweep(); }, SWEEP_INTERVAL_MS).unref();

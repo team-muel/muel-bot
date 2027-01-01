@@ -11,8 +11,8 @@
  *   옵트아웃(기록 거부 + 기존분 파기)을 제공한다.
  * - privacyHold fail-closed: hold 중에는 기록·요약·검색·스냅샷 전부 차단.
  *   삭제/옵트아웃만 hold 중에도 허용한다(지우는 권리는 막지 않는다).
- * - 저장소는 프로세스 메모리뿐이다. 재시작하면 사라지는 것이 의도된 상한이며,
- *   영속화가 필요해지면 이 인터페이스 뒤에 어댑터를 붙인다.
+ * - 원문은 프로세스 메모리에만 둔다. 요약은 exportSummary/restoreSummary로 내보내고
+ *   되살릴 수 있으며, 어디에 얼마나 저장할지는 conversationWindow.ts 가 정한다.
  *
  * DM 직전 기록 참조 연결점: `buildDmPreviousContextSection()` — hold가 풀리고
  * 동의/보존 정책이 확정된 뒤 mentionHandler의 DM 경로에서 호출하면 된다.
@@ -301,6 +301,25 @@ export class MemoryWindowStore {
     state.entries = state.entries.filter((entry) => !folded.has(entry));
     state.lastTouchedAt = now;
     return { compacted: true, foldedEntries: folding.length, keptRecent: state.entries.length };
+  }
+
+  /** 저장용 요약. 그 요약에 섞인 메시지 id를 함께 준다(삭제 때 찾기 위해). */
+  exportSummary(scope: MemoryWindowScope, topic: string): (MemoryWindowSummary & { messageIds: string[] }) | null {
+    if (this.snapshot(scope, topic).status !== 'ok') return null;
+    const state = this.windows.get(windowKey(scope, topic))!;
+    return state.summary ? { ...state.summary, messageIds: [...state.summaryMessageIds] } : null;
+  }
+
+  /** 저장해 둔 요약을 되살린다. 시각을 그대로 넘겨받으므로 보존 기간이 늘지 않는다. */
+  restoreSummary(
+    scope: MemoryWindowScope, topic: string, userId: string,
+    { messageIds, ...summary }: MemoryWindowSummary & { messageIds: string[] },
+  ): void {
+    if (this.holdActive(scope) || this.isOptedOut(scope)) return;
+    const state = this.getOrCreate(scope, topic, this.now());
+    state.summary = summary;
+    state.summaryUserIds = new Set([userId]);
+    state.summaryMessageIds = new Set(messageIds);
   }
 
   /** 요약 1개 + 최근 원문 스냅샷. hold/옵트아웃이면 내용 없이 상태만 돌려준다. */
