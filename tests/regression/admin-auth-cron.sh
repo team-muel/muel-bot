@@ -7,7 +7,7 @@ test -n "$job"
 n "set role $CREATOR; select cron.schedule('muel_admin_auth_purge','5 seconds','select public.muel_admin_auth_purge()')" | grep -Fx "$job"
 # No login or direct purge allowed after seeding. Hold an expired row long enough
 # to force a scheduled lock timeout, with the second scheduler pass recovering.
-PGAPPNAME=auth_cleanup_lock n "begin; lock table public.muel_admin_oauth_transactions in access exclusive mode; insert into public.muel_admin_oauth_transactions values(repeat('e',64),repeat('a',64),'sealed',clock_timestamp()-interval '6 minutes',clock_timestamp()-interval '1 minute'); insert into public.muel_admin_sessions values(repeat('e',64),repeat('a',64),'sealed',clock_timestamp()-interval '31 minutes',clock_timestamp()-interval '1 minute'); select pg_sleep(12); commit" >/dev/null &
+PGAPPNAME=auth_cleanup_lock n "begin; lock table public.muel_admin_oauth_transactions in access exclusive mode; insert into public.muel_admin_oauth_transactions values(repeat('e',64),repeat('a',64),'sealed',now()-interval '6 minutes',now()-interval '1 minute'); insert into public.muel_admin_sessions values(repeat('e',64),repeat('a',64),'sealed',now()-interval '31 minutes',now()-interval '1 minute'); select pg_sleep(12); commit" >/dev/null &
 holder=$!
 for i in $(seq 1 30); do
   if n "select count(*) from pg_stat_activity where application_name='auth_cleanup_lock' and wait_event='PgSleep'" | grep -Fx 1; then break; fi
