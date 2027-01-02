@@ -19,6 +19,7 @@ alter table mafia.match_players enable row level security;
 create policy p on mafia.match_players for select to authenticated using(mafia_private.is_match_participant(match_id));
 grant select on mafia.match_players,mafia.matches to authenticated,service_role;
 grant select (role,faction,engine_state) on mafia.match_players to authenticated;
+grant select on mafia.match_players to anon;
 create publication supabase_realtime for table mafia.match_players,mafia.matches;
 -- Create real previous view before migration, with the canonical column types.
 \i supabase/migrations/20260627200000_gomdori_luru_day_target_bonus.sql
@@ -28,6 +29,7 @@ insert into mafia.matches values ('00000000-0000-0000-0000-000000000001','day'),
 insert into mafia.match_players(match_id,user_id,role,faction,engine_state) values
  ('00000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000001','original','angel','{"currentRole":"effective","circleChat":true,"counters":{"dayTargetBonus":2,"roarBonus":3}}'),
  ('00000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000002','hidden','demon','{"circleKnown":true}'),
+ ('00000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000004','demonAlly','demon','{"currentRole":"allyEffective"}'),
  ('00000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000001','selfEnded','angel','{}'),
  ('00000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000002','revealed','demon','{}'),
  ('00000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000003','foreign','demon','{}');
@@ -42,7 +44,7 @@ end$$;
 set role authenticated;
 select set_config('fixture.actor','10000000-0000-0000-0000-000000000001',false);
 do $$begin
- assert (select count(*) from mafia.match_players_visible)=4;
+ assert (select count(*) from mafia.match_players_visible)=5;
  assert (select role='effective' and circle_chat and day_target_bonus=2 and target_bonus=3 from mafia.match_players_visible where match_id='00000000-0000-0000-0000-000000000001' and user_id='10000000-0000-0000-0000-000000000001');
  assert (select role is null and faction is null and day_target_bonus is null and circle_chat is null and target_bonus is null from mafia.match_players_visible where match_id='00000000-0000-0000-0000-000000000001' and user_id='10000000-0000-0000-0000-000000000002');
  assert (select role='revealed' from mafia.match_players_visible where match_id='00000000-0000-0000-0000-000000000002' and user_id='10000000-0000-0000-0000-000000000002');
@@ -52,6 +54,7 @@ do $$begin
 end$$;
 select set_config('fixture.actor','10000000-0000-0000-0000-000000000002',false);
 do $$ begin
+ assert (select role='allyEffective' and faction='demon' from mafia.match_players_visible where match_id='00000000-0000-0000-0000-000000000001' and user_id='10000000-0000-0000-0000-000000000004');
  assert (select role='hidden' from mafia.match_players_visible where match_id='00000000-0000-0000-0000-000000000001' and user_id='10000000-0000-0000-0000-000000000002');
  assert (select role is null from mafia.match_players_visible where match_id='00000000-0000-0000-0000-000000000001' and user_id='10000000-0000-0000-0000-000000000001');
 end $$;
@@ -59,5 +62,5 @@ select set_config('fixture.actor','',false);
 do $$begin assert (select count(*) from mafia.match_players_visible)=0; end$$;
 reset role;
 set role service_role;
-do $$begin assert (select count(*) from mafia.match_players)=5; assert (select count(*) from mafia.match_players_visible)=5; end$$;
+do $$begin assert (select count(*) from mafia.match_players)=6; assert (select count(*) from mafia.match_players_visible)=6; end$$;
 reset role;
