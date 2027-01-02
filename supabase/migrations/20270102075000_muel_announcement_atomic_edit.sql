@@ -110,10 +110,15 @@ end $$;
 create function public.muel_announcement_legacy_write_guard()
 returns trigger language plpgsql set search_path = pg_catalog as $$
 begin
-  if current_user='service_role' and new.kind='announcement' and new.status='pending' then
+  if current_user='service_role' and new.kind='announcement' then
     if tg_op='INSERT' then raise exception 'announcement claim must use RPC'; end if;
-    if old.status<>'pending' or new.claimed_at is distinct from old.claimed_at
-      or new.attempts is distinct from old.attempts then raise exception 'announcement claim must use RPC'; end if;
+    if old.status<>'pending' or new.status='pending'
+      or new.claimed_at is distinct from old.claimed_at or new.attempts is distinct from old.attempts
+      or new.kind is distinct from old.kind or new.ref_id is distinct from old.ref_id
+      or new.guild_id is distinct from old.guild_id or new.channel_id is distinct from old.channel_id
+      or new.occurrence_key is distinct from old.occurrence_key then
+      raise exception 'announcement mutation must use RPC';
+    end if;
   end if;
   return new;
 end $$;
