@@ -12,6 +12,9 @@ permissions:
 jobs:
   db:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        creator: [postgres, supabase_admin]
     services:
       postgres:
         image: postgres:17
@@ -32,10 +35,16 @@ jobs:
       PGDATABASE: announcement_test
     steps:
       - uses: actions/checkout@v4
-      - run: psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create role service_role bypassrls; alter default privileges grant execute on functions to anon,authenticated,service_role; alter default privileges grant select,insert,update,delete on tables to anon,authenticated,service_role;"
-      - run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261220090000_muel_qotd_announcements.sql
-      - run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261226233129_announcement_local_day_guard.sql
-      - run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20270102075000_muel_announcement_atomic_edit.sql
+      - name: Reproduce permissive creator defaults
+        run: |
+          psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create role service_role bypassrls; create role supabase_admin;"
+          psql -v ON_ERROR_STOP=1 -c "alter database announcement_test owner to ${{ matrix.creator }};"
+          psql -v ON_ERROR_STOP=1 -c "set role ${{ matrix.creator }}; alter default privileges grant execute on functions to anon,authenticated,service_role; alter default privileges grant select,insert,update,delete,truncate on tables to anon,authenticated,service_role;"
+      - run: |
+          export PGOPTIONS="-c role=${{ matrix.creator }}"
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261220090000_muel_qotd_announcements.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261226233129_announcement_local_day_guard.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20270102075000_muel_announcement_atomic_edit.sql
       - run: psql -v ON_ERROR_STOP=1 -f tests/regression/announcement-atomic-db.sql
 
       - name: Both independent claim/edit orderings
