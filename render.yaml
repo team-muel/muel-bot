@@ -95,6 +95,12 @@ services:
         value: "false"
       - key: MENTION_REPLY_TIMEOUT_MS
         value: "15000"
+      - key: AIQ_ENABLED
+        value: "true"
+      - key: AIQ_SERVER_URL
+        sync: false
+      - key: AIQ_AUTH_TOKEN
+        sync: false
       - key: AIQ_POLL_TIMEOUT_MS
         value: "2700000"
       - key: OWNED_GUILD_ID
