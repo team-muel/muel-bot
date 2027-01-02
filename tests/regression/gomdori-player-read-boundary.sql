@@ -18,11 +18,12 @@ create function mafia_private.is_demon_circle_known(target_match_id uuid) return
 alter table mafia.match_players enable row level security;
 create policy p on mafia.match_players for select to authenticated using(mafia_private.is_match_participant(match_id));
 grant select on mafia.match_players,mafia.matches to authenticated,service_role;
-grant select (role,faction,engine_state) on mafia.match_players to authenticated;
+grant select (role,faction,engine_state), update (role) on mafia.match_players to authenticated;
 grant select on mafia.match_players to anon;
 create publication supabase_realtime for table mafia.match_players,mafia.matches;
 -- Create real previous view before migration, with the canonical column types.
 \i supabase/migrations/20260627200000_gomdori_luru_day_target_bonus.sql
+grant insert, update, delete on mafia.match_players_visible to authenticated;
 -- Cutover preflight has zero live games.
 \i supabase/migrations/20270102130000_gomdori_player_read_boundary.sql
 insert into mafia.matches values ('00000000-0000-0000-0000-000000000001','day'),('00000000-0000-0000-0000-000000000002','ended'),('00000000-0000-0000-0000-000000000003','ended');
@@ -34,7 +35,8 @@ insert into mafia.match_players(match_id,user_id,role,faction,engine_state) valu
  ('00000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000002','revealed','demon','{}'),
  ('00000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000003','foreign','demon','{}');
 do $$begin
- assert not has_any_column_privilege('authenticated','mafia.match_players','select');
+ assert not has_any_column_privilege('authenticated','mafia.match_players','select,insert,update,references');
+ assert not has_table_privilege('authenticated','mafia.match_players_visible','insert,update,delete');
  assert not has_any_column_privilege('anon','mafia.match_players','select');
  assert not has_table_privilege('anon','mafia.match_players_visible','select');
  assert has_table_privilege('service_role','mafia.match_players','select');
