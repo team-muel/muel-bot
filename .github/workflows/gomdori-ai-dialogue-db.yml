@@ -47,3 +47,9 @@ jobs:
           test "$(cat "$d/4" "$d/5" | sort | tr '\n' ' ')" = 'f t '
           test "$(psql -Atqc "select count(*) from mafia.match_chats where phase_id='00000000-0000-4000-8000-000000000002'")" = 1
           test "$(psql -Atqc "select count(*) from mafia.match_actions where phase_id='00000000-0000-4000-8000-000000000002'")" = 1
+
+  edge-types:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npx --yes deno@2.6.4 check supabase/functions/match-ai-act/index.ts
