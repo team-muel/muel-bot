@@ -1,0 +1,49 @@
+name: Gomdori solo mercenaries isolated DB
+on:
+  pull_request:
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/functions/**'
+      - 'tests/regression/gomdori-solo-mercenaries-db.sql'
+      - '.github/workflows/gomdori-solo-mercenaries-db.yml'
+permissions:
+  contents: read
+jobs:
+  db:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: gomdori_solo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: synthetic
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGDATABASE: gomdori_solo_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Execute real migration against minimal matching schema
+        run: psql -v ON_ERROR_STOP=1 -f tests/regression/gomdori-solo-mercenaries-db.sql
+      - name: Concurrent independent sessions (same lobby, duplicate admission)
+        run: |
+          set -euo pipefail
+          sql="select count(*) from mafia.invite_mercenaries('20000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000001',11)"
+          psql -v ON_ERROR_STOP=1 -c "$sql" & a=$!
+          psql -v ON_ERROR_STOP=1 -c "$sql" & b=$!
+          wait "$a"
+          wait "$b"
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          do $$ begin
+            if (select count(*) from mafia.match_players where match_id='20000000-0000-0000-0000-000000000002')<>12 then raise exception 'race overfill'; end if;
+            if (select count(*) from mafia.match_events where match_id='20000000-0000-0000-0000-000000000002' and event_type='player_joined')<>11 then raise exception 'race duplicate event'; end if;
+          end $$;
+          SQL
