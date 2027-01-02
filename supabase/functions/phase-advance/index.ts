@@ -1,6 +1,7 @@
 import { preflight, jsonResponse } from "../_shared/cors.ts";
 import { withErrorHandling } from "../_shared/errors.ts";
 import { getSupabaseAdmin } from "../_shared/supabase-admin.ts";
+import { verifyCronHeader } from "../_shared/cron-auth.ts";
 import { reassignLobbyHostOrAbort } from "../_shared/game.ts";
 import {
   TAG_SUSPECTED,
@@ -441,10 +442,9 @@ Deno.serve((req: Request) => {
       );
     }
 
-    // H-2: required shared-secret gate for this public (verify_jwt=false) endpoint.
-    // Set PHASE_ADVANCE_CRON_SECRET and send it as x-cron-key from pg_cron to enforce.
-    const cronSecret = Deno.env.get("PHASE_ADVANCE_CRON_SECRET");
-    if (!cronSecret || req.headers.get("x-cron-key") !== cronSecret) {
+    // Vault-backed H-2 gate before any game-side effects; fail closed.
+    if (!(await verifyCronHeader(req.headers.get("x-cron-key"), (digest, signal) =>
+      getSupabaseAdmin().rpc("verify_phase_advance_cron_digest", { p_digest: digest }).abortSignal(signal)))) {
       return jsonResponse(
         { error: { code: "forbidden", message: "Invalid cron key." } },
         { status: 403, origin },

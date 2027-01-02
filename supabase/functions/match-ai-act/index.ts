@@ -1,6 +1,7 @@
 import { preflight, jsonResponse } from "../_shared/cors.ts";
 import { withErrorHandling } from "../_shared/errors.ts";
 import { getSupabaseAdmin } from "../_shared/supabase-admin.ts";
+import { verifyCronHeader } from "../_shared/cron-auth.ts";
 import { readJsonObject } from "../_shared/game.ts";
 import {
   effectiveRole,
@@ -89,9 +90,9 @@ Deno.serve((req: Request) => {
     const origin = req.headers.get("Origin");
     const pre = preflight(req);
     if (pre) return pre;
-    const cronSecret = Deno.env.get("PHASE_ADVANCE_CRON_SECRET");
-    if (!cronSecret || req.headers.get("x-cron-key") !== cronSecret) return jsonResponse({ error: { code: "forbidden", message: "Invalid cron key." } }, { status: 403, origin });
     if (req.method !== "POST") return jsonResponse({ error: { code: "method_not_allowed", message: "POST only." } }, { status: 405, origin });
+    if (!(await verifyCronHeader(req.headers.get("x-cron-key"), (digest, signal) =>
+      getSupabaseAdmin().rpc("verify_phase_advance_cron_digest", { p_digest: digest }).abortSignal(signal)))) return jsonResponse({ error: { code: "forbidden", message: "Invalid cron key." } }, { status: 403, origin });
 
     const supabase = getSupabaseAdmin();
     const body = req.method === "POST"
