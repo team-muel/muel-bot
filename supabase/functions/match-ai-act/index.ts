@@ -10,6 +10,8 @@ import {
   submitMatchAction,
 } from "../_shared/match-action-core.ts";
 import { decideChoice, generateChatLine } from "../_shared/ai-decide.ts";
+import { GOMDORI_RULES } from "../_shared/gomdori-rules.ts";
+const NIGHT_LLM_WINDOW_MS = 4_000;
 
 // match-ai-act (ADR-005, Increment 2) — AI 용병의 행동을 채운다.
 // 사람과 동일한 검증 코어(submitMatchAction)를 거치고, LLM(MindLogic) 결정은
@@ -69,6 +71,7 @@ type PlayerRow = {
   alive: boolean;
   is_ai: boolean;
   ai_provider: string | null;
+  eliminated_phase_number: number | null;
   engine_state: Record<string, unknown> | null;
 };
 
@@ -86,6 +89,9 @@ Deno.serve((req: Request) => {
     const origin = req.headers.get("Origin");
     const pre = preflight(req);
     if (pre) return pre;
+    const cronSecret = Deno.env.get("PHASE_ADVANCE_CRON_SECRET");
+    if (!cronSecret || req.headers.get("x-cron-key") !== cronSecret) return jsonResponse({ error: { code: "forbidden", message: "Invalid cron key." } }, { status: 403, origin });
+    if (req.method !== "POST") return jsonResponse({ error: { code: "method_not_allowed", message: "POST only." } }, { status: 405, origin });
 
     const supabase = getSupabaseAdmin();
     const body = req.method === "POST"
@@ -208,6 +214,7 @@ async function processMatch(
   if (!phase) return 0;
 
   const status = String(phase.phase_type);
+  if (status === "night" && phase.phase_number === 1 && GOMDORI_RULES.firstNight.skipsAbilities) return 0;
   const leaseHolder = crypto.randomUUID();
   const { data: acquired, error: claimError } = await supabase.rpc(
     "claim_match_ai_act_lease",
@@ -240,7 +247,7 @@ async function processMatch(
     // (2026-06-15) 첫 밤도 능력 사용 — 과거 night phase_number===1 스킵 제거(첫밤 활성화 동기).
     const { data: players } = await supabase
       .from("match_players")
-      .select("user_id, display_name, role, faction, alive, is_ai, ai_provider, engine_state")
+      .select("user_id, display_name, role, faction, alive, is_ai, ai_provider, engine_state, eliminated_phase_number")
       .eq("match_id", matchId);
     if (!players) return 0;
 
@@ -294,7 +301,8 @@ async function processMatch(
         phase.id,
         phase.started_at ?? null,
         verdictCandidateId,
-        phaseState.remainingMs > llmBudgetMs,
+        phaseState.remainingMs > llmBudgetMs && allPlayers.filter((p) => p.is_ai).length <= 3 && (status !== "night" || Date.now() - Date.parse(String(phase.started_at)) <= NIGHT_LLM_WINDOW_MS),
+        Number(phase.phase_number),
       );
       return { current: true, ok };
     };
@@ -356,6 +364,7 @@ async function actForAi(
   phaseStartedAt: string | null,
   verdictCandidateId: string | null,
   useLlm: boolean,
+  phaseNumber: number,
 ): Promise<boolean> {
   const aliveOthers = players.filter((p) => p.alive && p.user_id !== ai.user_id);
   const dead = players.filter((p) => !p.alive);
@@ -496,7 +505,8 @@ async function actForAi(
       return await submit(actionType, null);
     }
     if (REVIVE_ACTIONS.includes(actionType)) {
-      const target = await choose(dead, "부활시킬 탈락자를 고를까?", true, () => pick(dead)?.user_id ?? null);
+      const revivable = dead.filter((p) => p.eliminated_phase_number == null || phaseNumber - p.eliminated_phase_number >= 2);
+      const target = await choose(revivable, "부활시킬 탈락자를 고를까?", true, () => pick(revivable)?.user_id ?? null);
       return target ? await submit(actionType, target) : false;
     }
     // 처치류는 아군(악마 진영)을 피한다(전략·합법성).
