@@ -15,6 +15,15 @@
 -- Service role only. Additive; drop both tables and the three functions, and
 -- unschedule muel_admin_auth_purge, to revert (everyone signs in again).
 
+begin;
+
+-- Never leave the login store partially installed without idle expiry.
+do $$ begin
+  if not exists (select 1 from pg_extension where extname = 'pg_cron') then
+    raise exception 'admin auth requires pg_cron before migration';
+  end if;
+end $$;
+
 create table if not exists public.muel_admin_oauth_transactions (
   handle_hash text primary key check (handle_hash ~ '^[0-9a-f]{64}$'),
   state_hash text not null check (state_hash ~ '^[0-9a-f]{64}$'),
@@ -137,3 +146,5 @@ do $$ begin
   end if;
   perform cron.schedule('muel_admin_auth_purge', '*/5 * * * *', 'select public.muel_admin_auth_purge()');
 end $$;
+
+commit;
