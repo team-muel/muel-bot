@@ -62,39 +62,20 @@ const toClaimed = (row: { id: string; claimed_at: string; attempts: number }): C
   attempts: row.attempts,
 });
 
-/**
- * Close an announcement's local day without posting it. Write this before the
- * schedule change that would make it newly overdue. A posted claim is left as
- * is; a pending or released one can no longer be retried at the new time.
- */
-export const skipAnnouncementOccurrence = async (
+/** Atomically edit or delete against a specific revision; null means conflict. */
+export const editAnnouncement = async (
   supabase: SupabaseClient,
-  row: { id: number; guild_id: string; channel_id: string },
-  occurrenceKey: string,
-): Promise<void> => {
-  const { error } = await supabase.from('muel_scheduled_runs').insert({
-    kind: 'announcement',
-    ref_id: String(row.id),
-    occurrence_key: occurrenceKey,
-    guild_id: row.guild_id,
-    channel_id: row.channel_id,
-    status: 'failed',
-    attempts: 1,
-    last_error: 'skipped: the schedule was changed after this time had passed',
+  row: { id: number; guild_id: string; updated_at?: string },
+  values: Record<string, unknown> | null,
+): Promise<boolean> => {
+  if (!row.updated_at) return false;
+  const { data, error } = await supabase.rpc('muel_edit_announcement', {
+    p_guild_id: row.guild_id, p_id: row.id,
+    p_expected_updated_at: row.updated_at, p_values: values, p_skip_date: null,
   });
-  if (error?.code !== '23505') {
-    throwIfError(error, 'skip occurrence failed');
-    return;
-  }
-  // Another claim owns this day, possibly under a legacy date-and-time key. Use
-  // up its attempts in one statement: a send in flight may still finish, but
-  // neither its failure nor an already released claim can be retried later.
-  const { error: closeError } = await supabase.from('muel_scheduled_runs')
-    .update({ attempts: MAX_RUN_ATTEMPTS, last_error: 'skipped: the schedule was changed after this time had passed' })
-    .eq('kind', 'announcement').eq('ref_id', String(row.id))
-    .like('occurrence_key', `${occurrenceKey}%`)
-    .in('status', ['pending', 'released']);
-  throwIfError(closeError, 'close claimed occurrence failed');
+  throwIfError(error, 'announcement edit failed');
+  if (data !== 'ok' && data !== 'conflict') throw new Error('unexpected announcement edit result');
+  return data === 'ok';
 };
 
 export const createSupabaseScheduledPostStore = (supabase: SupabaseClient): ScheduledPostStore => ({
@@ -109,7 +90,7 @@ export const createSupabaseScheduledPostStore = (supabase: SupabaseClient): Sche
   async listAnnouncements() {
     const { data, error } = await supabase
       .from('muel_announcements')
-      .select('id,guild_id,channel_id,title,body,days_mask,post_hour,post_minute,timezone,mention_role_id,created_at')
+      .select('id,guild_id,channel_id,title,body,days_mask,post_hour,post_minute,timezone,mention_role_id,created_at,updated_at')
       .eq('enabled', true);
     throwIfError(error, 'announcement list failed');
     return (data ?? []) as AnnouncementRow[];
@@ -136,16 +117,16 @@ export const createSupabaseScheduledPostStore = (supabase: SupabaseClient): Sche
     throwIfError(error, 'mark question used failed');
   },
   async claimRun(input) {
-    // Old deployments used YYYY-MM-DDTHH:MM for announcements. Treat any
-    // existing legacy claim on this local day as closed for the new key,
-    // including uncertain/released rows; never create a second delivery from
-    // old history. This check is not needed for ordinary QOTD or manual posts.
-    if (input.kind === 'announcement' && /^\d{4}-\d{2}-\d{2}$/.test(input.occurrenceKey)) {
-      const { data: legacy, error: legacyError } = await supabase.from('muel_scheduled_runs')
-        .select('id').eq('kind', input.kind).eq('ref_id', input.refId)
-        .like('occurrence_key', `${input.occurrenceKey}T%`).limit(1);
-      throwIfError(legacyError, 'legacy announcement claim lookup failed');
-      if (legacy?.length) return null;
+    if (input.kind === 'announcement') {
+      if (!input.expectedUpdatedAt) return null;
+      const { data, error } = await supabase.rpc('muel_claim_announcement', {
+        p_guild_id: input.guildId, p_id: input.refId,
+        p_expected_updated_at: input.expectedUpdatedAt,
+        p_occurrence_key: input.occurrenceKey, p_channel_id: input.channelId,
+      });
+      throwIfError(error, 'announcement claim failed');
+      const row = (data ?? [])[0] as { id: string; claimed_at: string; attempts: number } | undefined;
+      return row ? toClaimed(row) : null;
     }
     const row = {
       kind: input.kind,

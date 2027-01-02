@@ -1,0 +1,79 @@
+name: Announcement atomic edit isolated DB
+on:
+  pull_request:
+    paths:
+      - 'src/scheduledPosts/**'
+      - 'src/announcementHandler.ts'
+      - 'supabase/migrations/20270102075000_muel_announcement_atomic_edit.sql'
+      - 'tests/regression/announcement-atomic-db.sql'
+      - '.github/workflows/announcement-atomic-db.yml'
+permissions:
+  contents: read
+jobs:
+  db:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        creator: [postgres, supabase_admin]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: announcement_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: synthetic
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGDATABASE: announcement_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reproduce permissive creator defaults
+        run: |
+          psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create role service_role bypassrls; create role supabase_admin;"
+          psql -v ON_ERROR_STOP=1 -c "alter database announcement_test owner to ${{ matrix.creator }};"
+          psql -v ON_ERROR_STOP=1 -c "set role ${{ matrix.creator }}; alter default privileges grant execute on functions to anon,authenticated,service_role; alter default privileges grant select,insert,update,delete,truncate on tables to anon,authenticated,service_role;"
+      - run: |
+          export PGOPTIONS="-c role=${{ matrix.creator }}"
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261220090000_muel_qotd_announcements.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261226233129_announcement_local_day_guard.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20270102075000_muel_announcement_atomic_edit.sql
+      - run: psql -v ON_ERROR_STOP=1 -f tests/regression/announcement-atomic-db.sql
+
+      - name: Both independent claim/edit orderings
+        run: |
+          set -eu
+          psql -v ON_ERROR_STOP=1 -qAtc "update public.muel_announcements set enabled=true,post_hour=extract(hour from clock_timestamp() at time zone 'UTC'),post_minute=extract(minute from clock_timestamp() at time zone 'UTC');"
+          snapshot=$(psql -qAtc "select id||'|'||updated_at::text from public.muel_announcements")
+          id=${snapshot%%|*}
+          rev=${snapshot#*|}
+          claim="select id from public.muel_claim_announcement('100000000000000001',$id,'$rev',to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD'),'100000000000000002')"
+          edit="select public.muel_edit_announcement('100000000000000001',$id,'$rev','{\"body\":\"race winner\"}',null)"
+          wait_sleep() {
+            for i in $(seq 1 30); do
+              if psql -qAtc "select count(*) from pg_stat_activity where application_name='$1' and wait_event='PgSleep'" | grep -Fx 1; then return; fi
+              sleep .1
+            done
+            return 1
+          }
+          PGAPPNAME=claim_holder psql -v ON_ERROR_STOP=1 -qAtc "begin; set role service_role; $claim; select pg_sleep(3); commit;" >/tmp/claim-holder &
+          holder=$!
+          wait_sleep claim_holder
+          psql -v ON_ERROR_STOP=1 -qAtc "set role service_role; $edit;" | grep -Fx conflict
+          wait "$holder"
+          grep -E '^[0-9a-f-]{36}$' /tmp/claim-holder
+          psql -v ON_ERROR_STOP=1 -qAtc "delete from public.muel_scheduled_runs where kind='announcement';"
+          PGAPPNAME=edit_holder psql -v ON_ERROR_STOP=1 -qAtc "begin; set role service_role; $edit; select pg_sleep(3); commit;" >/tmp/edit-holder &
+          holder=$!
+          wait_sleep edit_holder
+          test -z "$(psql -v ON_ERROR_STOP=1 -qAtc "set role service_role; $claim;")"
+          wait "$holder"
+          grep -Fx ok /tmp/edit-holder
+          psql -v ON_ERROR_STOP=1 -qAtc "select count(*) from public.muel_scheduled_runs where kind='announcement';" | grep -Fx 0

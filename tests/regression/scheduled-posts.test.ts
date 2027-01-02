@@ -43,7 +43,7 @@ import {
   type ScheduledPostSender,
   type ScheduledPostStore,
 } from '../../src/scheduledPosts/engine.js';
-import { createSupabaseScheduledPostStore, isMissingRelationError, skipAnnouncementOccurrence, snowflakeFromMs } from '../../src/scheduledPosts/runtime.js';
+import { createSupabaseScheduledPostStore, isMissingRelationError, editAnnouncement, snowflakeFromMs } from '../../src/scheduledPosts/runtime.js';
 import {
   buildQotdPanel,
   buildQotdSetupForm,
@@ -601,43 +601,17 @@ test('newly overdue reschedule closes today without posting and permits the next
   assert.deepEqual(runs.map((r) => r.occurrenceKey), ['2026-12-21', '2026-12-22']);
 });
 
-test('a prior date-and-time ledger claim closes the local day for new workers', async () => {
-  const filters: unknown[] = [];
-  const query = {
-    select: () => query,
-    eq: (name: string, value: string) => { filters.push([name, value]); return query; },
-    like: (name: string, value: string) => { filters.push([name, value]); return query; },
-    limit: async () => ({ data: [{ id: 'old' }], error: null }),
-    insert: () => { throw new Error('must not insert a new claim'); },
-  };
-  const client = { from: () => query } as any;
+test('announcement claims use exact revision RPC and never fall back to direct writes', async () => {
+  const calls: any[] = [];
+  const client = { from: () => { throw new Error('direct access forbidden'); },
+    rpc: async (name: string, params: unknown) => { calls.push([name,params]); return { data: [], error: null }; } } as any;
   const store = createSupabaseScheduledPostStore(client);
-  assert.equal(await store.claimRun({ kind: 'announcement', refId: '5', occurrenceKey: '2026-12-21', guildId: GUILD, channelId: CHANNEL, questionId: null }), null);
-  assert.deepEqual(filters, [['kind', 'announcement'], ['ref_id', '5'], ['occurrence_key', '2026-12-21T%']]);
-});
-
-test('both daily and legacy workers safely skip a local-day unique-index collision', async () => {
-  // Simulate the other worker claiming after the new worker's legacy check.
-  // Postgres rejects the different occurrence key with 23505; the subsequent
-  // exact-key lookup finds no row. Never attempt reclaim or send.
-  for (const occurrenceKey of ['2026-12-21', '2026-12-21T16:00']) {
-    const inserts: unknown[] = [];
-    const lookups: unknown[] = [];
-    const query = {
-      insert: (row: unknown) => { inserts.push(row); return query; },
-      select: () => query,
-      eq: (name: string, value: string) => { lookups.push([name, value]); return query; },
-      like: () => query,
-      limit: async () => ({ data: [], error: null }),
-      single: async () => ({ error: { code: '23505' }, data: null }),
-      maybeSingle: async () => ({ data: null, error: null }),
-      update: () => { throw new Error('no exact released claim to reclaim'); },
-    };
-    const store = createSupabaseScheduledPostStore({ from: () => query } as any);
-    assert.equal(await store.claimRun({ kind: 'announcement', refId: '5', occurrenceKey, guildId: GUILD, channelId: CHANNEL, questionId: null }), null);
-    assert.equal(inserts.length, 1);
-    assert.deepEqual(lookups.at(-1), ['occurrence_key', occurrenceKey]);
-  }
+  const claim = { kind: 'announcement' as const, refId:'5', occurrenceKey:'2026-12-21', guildId:GUILD, channelId:CHANNEL, questionId:null };
+  assert.equal(await store.claimRun(claim),null);
+  assert.equal(calls.length,0);
+  assert.equal(await store.claimRun({...claim,expectedUpdatedAt:'2026-12-20T00:00:00Z'}),null);
+  assert.deepEqual(calls, [['muel_claim_announcement', {p_guild_id:GUILD,p_id:'5',
+    p_expected_updated_at:'2026-12-20T00:00:00Z',p_occurrence_key:'2026-12-21',p_channel_id:CHANNEL}]]);
 });
 
 test('an announcement made after its time waits for the next one', async () => {
@@ -652,90 +626,27 @@ test('an announcement made after its time waits for the next one', async () => {
   assert.equal(await made('2026-12-20T07:09:00Z'), 1, 'an older one still catches up');
 });
 
-test('closing an occurrence tolerates one that already ran, and nothing else', async () => {
-  const inserted: any[] = [];
-  const closed: any[] = [];
-  const client = (error: unknown) => {
-    const query = {
-      insert: async (row: unknown) => { inserted.push(row); return { error }; },
-      update: (patch: unknown) => { closed.push(patch); return query; },
-      eq: () => query,
-      like: () => query,
-      in: async () => ({ error: null }),
-    };
-    return { from: () => query } as any;
-  };
-  const target = { id: 5, guild_id: GUILD, channel_id: CHANNEL };
-  await skipAnnouncementOccurrence(client(null), target, '2026-12-21');
-  assert.equal(inserted[0].status, 'failed', 'a closed row is never re-claimed');
-  assert.equal(closed.length, 0);
-  await skipAnnouncementOccurrence(client({ code: '23505', message: 'duplicate' }), target, '2026-12-21');
-  assert.deepEqual(closed.map((c) => c.attempts), [MAX_RUN_ATTEMPTS]);
-  await assert.rejects(skipAnnouncementOccurrence(client({ code: '08006', message: 'down' }), target, '2026-12-21'));
+test('edit conflict never writes or skips separately', async () => {
+  const calls: any[] = [];
+  const client = { from: () => { throw new Error('direct writes forbidden'); },
+    rpc: async (name: string, params: unknown) => { calls.push([name,params]); return {data:'conflict',error:null}; } } as any;
+  const row = {id:5,guild_id:GUILD,updated_at:'2026-12-20T00:00:00Z'};
+  assert.equal(await editAnnouncement(client,row,{enabled:false}),false);
+  assert.equal(await editAnnouncement(client,row,null),false);
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0],['muel_edit_announcement',{p_id:5,p_guild_id:GUILD,p_expected_updated_at:row.updated_at,p_values:{enabled:false},p_skip_date:null}]);
 });
 
-/** muel_scheduled_runs in memory, with the exact-key and the local-day unique indexes. */
-const fakeRunsTable = () => {
-  const rows: any[] = [];
-  const from = () => {
-    const tests: ((r: any) => boolean)[] = [];
-    let inserted: any = null;
-    let patch: any = null;
-    const run = (): { data: any[] | null; error: any } => {
-      if (inserted) {
-        const day = (r: any) => `${r.ref_id}:${r.occurrence_key.slice(0, 10)}`;
-        if (rows.some((r) => day(r) === day(inserted))) return { data: null, error: { code: '23505' } };
-        const row = { id: `run-${rows.length}`, claimed_at: `claim-${rows.length}`, ...inserted };
-        rows.push(row);
-        return { data: [row], error: null };
-      }
-      const hit = rows.filter((r) => tests.every((t) => t(r)));
-      if (patch) hit.forEach((r) => Object.assign(r, patch));
-      return { data: hit.map((r) => ({ ...r })), error: null };
-    };
-    const one = async () => { const { data, error } = run(); return { data: data?.[0] ?? null, error }; };
-    const query: any = {
-      insert: (row: any) => { inserted = row; return query; },
-      update: (p: any) => { patch = p; return query; },
-      select: () => query,
-      limit: () => query,
-      eq: (k: string, v: unknown) => { tests.push((r) => r[k] === v); return query; },
-      in: (k: string, v: unknown[]) => { tests.push((r) => v.includes(r[k])); return query; },
-      like: (k: string, v: string) => { tests.push((r) => r[k].startsWith(v.replace(/%$/, ''))); return query; },
-      single: one,
-      maybeSingle: one,
-      then: (ok: any, no: any) => Promise.resolve(run()).then(ok, no),
-    };
-    return query;
-  };
-  return { rows, client: { from } as any };
-};
-
-test('a skipped day stays closed when the send in flight fails afterwards', async () => {
-  const { rows, client } = fakeRunsTable();
-  const store = createSupabaseScheduledPostStore(client);
-  const claim = { kind: 'announcement' as const, refId: '5', occurrenceKey: '2026-12-21', guildId: GUILD, channelId: CHANNEL, questionId: null };
-  const run = await store.claimRun(claim);
-  await skipAnnouncementOccurrence(client, { id: 5, guild_id: GUILD, channel_id: CHANNEL }, '2026-12-21');
-  assert.equal(rows[0].status, 'pending', 'the send in flight keeps its claim');
-  await store.releaseRun(run!, 'discord 500', false);
-  assert.equal(await store.claimRun(claim), null);
-  assert.equal(rows.length, 1);
-
-  const next = await store.claimRun({ ...claim, occurrenceKey: '2026-12-22' });
-  await skipAnnouncementOccurrence(client, { id: 5, guild_id: GUILD, channel_id: CHANNEL }, '2026-12-22');
-  await store.markPosted(next!, { messageId: 'm', threadId: null, threadError: null });
-  assert.equal(rows[1].status, 'posted', 'a send in flight may still finish');
-});
-
-test('skipping a day also closes a released claim under a legacy time key', async () => {
-  const { client } = fakeRunsTable();
-  const store = createSupabaseScheduledPostStore(client);
-  const legacy = { kind: 'announcement' as const, refId: '5', occurrenceKey: '2026-12-21T16:00', guildId: GUILD, channelId: CHANNEL, questionId: null };
-  await store.releaseRun((await store.claimRun(legacy))!, 'discord 500', false);
-  const retry = await store.claimRun(legacy);
-  assert.ok(retry, 'without a skip a legacy worker retries');
-  await store.releaseRun(retry!, 'discord 500', false);
-  await skipAnnouncementOccurrence(client, { id: 5, guild_id: GUILD, channel_id: CHANNEL }, '2026-12-21');
-  assert.equal(await store.claimRun(legacy), null);
+test('a stale/busy claim does not poison later announcement attempts in same process', async () => {
+  const {store} = memoryStore({announcements:[announcement]});
+  const claim = store.claimRun.bind(store);
+  let busy = true;
+  store.claimRun = async input => busy ? null : claim(input);
+  const {sender,sent} = recordingSender();
+  const deps:EngineDeps = {store,sender,settled:new Set()};
+  const now=at('2026-12-21T07:10:00Z');
+  assert.equal((await runScheduledPostsTick(deps,now)).posted,0);
+  busy=false;
+  assert.equal((await runScheduledPostsTick(deps,now)).posted,1);
+  assert.equal(sent.length,1);
 });
