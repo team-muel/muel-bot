@@ -112,3 +112,37 @@ insert into public.muel_scheduled_runs(kind,ref_id,guild_id,channel_id,occurrenc
  values('qotd','100000000000000001','100000000000000001','100000000000000002','2026-12-21','pending');
 update public.muel_scheduled_runs set status='posted' where kind='qotd';
 reset role;
+
+-- Simulate inherited table rights surviving an explicit service_role revoke.
+create role fixture_inherited;
+grant update,delete on public.muel_announcements to fixture_inherited;
+grant delete,truncate on public.muel_scheduled_runs to fixture_inherited;
+grant fixture_inherited to service_role;
+insert into public.muel_scheduled_runs(kind,ref_id,guild_id,channel_id,occurrence_key,status)
+ select 'announcement',id::text,guild_id,channel_id,'2000-01-01','released' from public.muel_announcements;
+set role service_role;
+do $$ begin
+ begin
+   update public.muel_announcements set body='bypass';
+   raise exception 'expected guard missing';
+ exception when raise_exception then if sqlerrm<>'announcement edit must use RPC' then raise; end if; end;
+ begin
+   delete from public.muel_announcements;
+   raise exception 'expected guard missing';
+ exception when raise_exception then if sqlerrm<>'announcement edit must use RPC' then raise; end if; end;
+ begin
+   update public.muel_scheduled_runs set kind='qotd' where kind='announcement';
+   raise exception 'expected guard missing';
+ exception when raise_exception then if sqlerrm<>'announcement mutation must use RPC' then raise; end if; end;
+ begin
+   delete from public.muel_scheduled_runs where kind='announcement';
+   raise exception 'expected guard missing';
+ exception when raise_exception then if sqlerrm<>'direct announcement ledger deletion forbidden' then raise; end if; end;
+ begin
+   truncate public.muel_scheduled_runs;
+   raise exception 'expected guard missing';
+ exception when raise_exception then if sqlerrm<>'direct ledger truncate forbidden' then raise; end if; end;
+end $$;
+reset role;
+revoke fixture_inherited from service_role;
+delete from public.muel_scheduled_runs where kind='announcement';
