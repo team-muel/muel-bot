@@ -110,7 +110,7 @@ end $$;
 create function public.muel_announcement_legacy_write_guard()
 returns trigger language plpgsql set search_path = pg_catalog as $$
 begin
-  if current_user='service_role' and new.kind='announcement' then
+  if current_user='service_role' and (new.kind='announcement' or (tg_op='UPDATE' and old.kind='announcement')) then
     if tg_op='INSERT' then raise exception 'announcement claim must use RPC'; end if;
     if old.status<>'pending' or new.status='pending'
       or new.claimed_at is distinct from old.claimed_at or new.attempts is distinct from old.attempts
@@ -125,6 +125,17 @@ end $$;
 create trigger muel_announcement_legacy_write_guard
   before insert or update on public.muel_scheduled_runs
   for each row execute function public.muel_announcement_legacy_write_guard();
+-- Belt-and-suspenders even if an inherited role later grants table writes.
+create function public.muel_announcement_direct_edit_guard()
+returns trigger language plpgsql set search_path = pg_catalog as $
+begin
+  if current_user='service_role' then raise exception 'announcement edit must use RPC'; end if;
+  if tg_op='DELETE' then return old; end if;
+  return new;
+end $;
+create trigger muel_announcement_direct_edit_guard before update or delete on public.muel_announcements
+  for each row execute function public.muel_announcement_direct_edit_guard();
+revoke all on function public.muel_announcement_direct_edit_guard() from public,anon,authenticated,service_role;
 revoke update,delete on public.muel_announcements from service_role;
 revoke all on function public.muel_announcement_due(public.muel_announcements,timestamptz) from public,anon,authenticated,service_role;
 revoke all on function public.muel_announcement_legacy_write_guard() from public,anon,authenticated,service_role;
