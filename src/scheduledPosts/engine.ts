@@ -67,6 +67,7 @@ export type AnnouncementRow = {
   timezone: string;
   mention_role_id: string | null;
   created_at?: string;
+  updated_at?: string;
 };
 
 export type QotdQuestion = { id: number; question: string };
@@ -78,6 +79,7 @@ export type ClaimInput = {
   guildId: string;
   channelId: string;
   questionId: number | null;
+  expectedUpdatedAt?: string;
 };
 
 export type ClaimedRun = { id: string; claimedAt: string; attempts: number };
@@ -175,10 +177,11 @@ export const postOccurrence = async (
   options: { threadName?: string; label: string },
 ): Promise<{ outcome: PostOutcome; result?: PostResult; error?: string }> => {
   const key = settledKey(claim);
-  if (deps.settled?.has(key)) return { outcome: 'skipped' };
+  if (claim.kind !== 'announcement' && deps.settled?.has(key)) return { outcome: 'skipped' };
   const run = await deps.store.claimRun(claim);
   if (!run) {
-    deps.settled?.add(key);
+    // A stale revision, busy row or temporarily released claim is not settled.
+    if (claim.kind !== 'announcement') deps.settled?.add(key);
     return { outcome: 'skipped' };
   }
 
@@ -269,6 +272,7 @@ export const postAnnouncement = async (deps: EngineDeps, row: AnnouncementRow, o
       guildId: row.guild_id,
       channelId: row.channel_id,
       questionId: null,
+      expectedUpdatedAt: row.updated_at,
     },
     buildAnnouncementPayload({ id: row.id, title: row.title, body: row.body, mentionRoleId: row.mention_role_id }),
     { label: `반복 공지 #${row.id}` },
