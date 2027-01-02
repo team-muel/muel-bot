@@ -14,7 +14,9 @@ export function townDialogue(seats: PublicSeat[], recent: TownMessage[], speaker
   const alive = seats.filter(p => p.alive).length;
   const dead = seats.length - alive;
   const living = new Set(seats.filter(p => p.alive).map(p => p.user_id));
-  const other = recent.find(m => m.sender_user_id !== speaker && living.has(m.sender_user_id));
+  const livingHuman = new Set(seats.filter(p => p.alive && !p.is_ai).map(p => p.user_id));
+  const other = recent.find(m => livingHuman.has(m.sender_user_id)) ??
+    recent.find(m => m.sender_user_id !== speaker && living.has(m.sender_user_id));
   const input = other?.message.slice(0, 2000) ?? "";
   const topic = /(?:투표|찬성|반대|처형|표를)/.test(input) ? 0
     : /(?:의심|수상|악마|범인)/.test(input) ? 1

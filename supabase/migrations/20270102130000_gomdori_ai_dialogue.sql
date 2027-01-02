@@ -61,3 +61,22 @@ end;
 $$;
 revoke all on function mafia.append_match_ai_dialogue(uuid,uuid,uuid,uuid,text) from public,anon,authenticated;
 grant execute on function mafia.append_match_ai_dialogue(uuid,uuid,uuid,uuid,text) to service_role;
+
+-- Atomic merge avoids lose-update between dialogue and pace/neutral patches.
+create or replace function mafia.patch_match_lobby_settings(p_match_id uuid,p_host_id uuid,p_patch jsonb)
+returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
+declare v_match mafia.matches%rowtype;
+begin
+  if jsonb_typeof(p_patch) <> 'object' or p_patch - array['neutral','pace','aiDialogue'] <> '{}'::jsonb or
+     (p_patch ? 'aiDialogue' and jsonb_typeof(p_patch->'aiDialogue') <> 'boolean') then
+    raise exception 'invalid settings patch';
+  end if;
+  update mafia.matches set settings=coalesce(settings,'{}'::jsonb)||p_patch
+    where id=p_match_id and status='lobby' and host_user_id=p_host_id returning * into v_match;
+  if not found then return null; end if;
+  insert into mafia.match_events(match_id,event_type,visibility,payload) values
+    (p_match_id,'settings_updated','public',jsonb_build_object('byUserId',p_host_id,'patch',p_patch));
+  return to_jsonb(v_match);
+end; $$;
+revoke all on function mafia.patch_match_lobby_settings(uuid,uuid,jsonb) from public,anon,authenticated;
+grant execute on function mafia.patch_match_lobby_settings(uuid,uuid,jsonb) to service_role;

@@ -63,26 +63,13 @@ Deno.serve((req: Request) => {
     }
 
     const supabase = getSupabaseAdmin();
-    const { data: updated, error: updateError } = await supabase
-      .from("matches")
-      .update({ settings: { ...match.settings, ...patch } })
-      .eq("id", matchId)
-      .eq("status", "lobby") // 레이스 가드: 그 사이 시작됐으면 0행 갱신
-      .eq("host_user_id", claims.sub)
-      .select("*")
-      .maybeSingle();
+    const { data: updated, error: updateError } = await supabase.rpc("patch_match_lobby_settings", {
+      p_match_id: matchId, p_host_id: claims.sub, p_patch: patch,
+    });
     if (updateError) throw updateError;
     if (!updated) {
       throw conflict("not_lobby", "로비에서만 설정을 바꿀 수 있습니다.");
     }
-
-    const { error: eventError } = await supabase.from("match_events").insert({
-      match_id: matchId,
-      event_type: "settings_updated",
-      visibility: "public",
-      payload: { byUserId: claims.sub, patch },
-    });
-    if (eventError) throw eventError;
 
     return jsonResponse(
       { success: true, match: toMatchSummary(updated as Record<string, unknown>) },

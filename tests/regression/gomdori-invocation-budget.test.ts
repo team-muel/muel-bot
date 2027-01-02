@@ -193,6 +193,7 @@ assert.equal(nextSpeaker([{user_id:"dead",is_ai:true,alive:false}],new Set(),1),
 const syntheticSecret="SECRET_SYNTHETIC_123";
 const line=townDialogue(seats,[{sender_user_id:"human",message:"투표할까? "+syntheticSecret}],"bot1",1);
 assert.match(line,/표|찬반/);
+assert.equal(line,townDialogue(seats,[{sender_user_id:"bot2",message:"밤에 죽었어"},{sender_user_id:"human",message:"투표할까? "+syntheticSecret}],"bot1",1));
 assert.ok(!line.includes(syntheticSecret));
 assert.notEqual(line,townDialogue(seats,[{sender_user_id:"human",message:"밤에 죽었어"}],"bot1",1));
 assert.match(townDialogue(seats,[],"bot1",1),/생존|탈락/);
