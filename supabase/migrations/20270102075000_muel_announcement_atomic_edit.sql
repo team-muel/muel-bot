@@ -137,6 +137,25 @@ create trigger muel_announcement_direct_edit_guard before update or delete on pu
   for each row execute function public.muel_announcement_direct_edit_guard();
 revoke all on function public.muel_announcement_direct_edit_guard() from public,anon,authenticated,service_role;
 revoke update,delete on public.muel_announcements from service_role;
+-- Original ledger grant was SELECT/INSERT/UPDATE only; permissive defaults
+-- may nonetheless have provided DELETE/TRUNCATE. Do not let an API client
+-- erase announcement history. Keep DBA-managed retention separate.
+create function public.muel_announcement_ledger_delete_guard()
+returns trigger language plpgsql set search_path = pg_catalog as $
+begin
+  if current_user='service_role' then
+    if tg_op='TRUNCATE' then raise exception 'direct ledger truncate forbidden'; end if;
+    if old.kind='announcement' then raise exception 'direct announcement ledger deletion forbidden'; end if;
+  end if;
+  if tg_op='DELETE' then return old; end if;
+  return null;
+end $;
+create trigger muel_announcement_ledger_delete_guard before delete on public.muel_scheduled_runs
+  for each row execute function public.muel_announcement_ledger_delete_guard();
+create trigger muel_announcement_ledger_truncate_guard before truncate on public.muel_scheduled_runs
+  for each statement execute function public.muel_announcement_ledger_delete_guard();
+revoke all on function public.muel_announcement_ledger_delete_guard() from public,anon,authenticated,service_role;
+revoke truncate on public.muel_scheduled_runs from service_role;
 revoke all on function public.muel_announcement_due(public.muel_announcements,timestamptz) from public,anon,authenticated,service_role;
 revoke all on function public.muel_announcement_legacy_write_guard() from public,anon,authenticated,service_role;
 revoke all on function public.muel_edit_announcement(text,bigint,timestamptz,jsonb,text) from public,anon,authenticated;
