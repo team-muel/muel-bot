@@ -32,3 +32,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: psql -v ON_ERROR_STOP=1 -f tests/regression/gomdori-ai-dialogue-db.sql
+      - name: Race two concurrent service writers against the same phase
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          for actor in 4 5; do
+            psql -v ON_ERROR_STOP=1 -Atqc "select mafia.append_match_ai_dialogue('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-00000000000$actor','race')" > "$d/$actor" &
+            if [ "$actor" = 4 ]; then first=$!; else second=$!; fi
+          done
+          wait "$first"
+          wait "$second"
+          test "$(cat "$d/4" "$d/5" | sort | tr '\n' ' ')" = 'f t '
+          test "$(psql -Atqc "select count(*) from mafia.match_chats where phase_id='00000000-0000-4000-8000-000000000002'")" = 1
+          test "$(psql -Atqc "select count(*) from mafia.match_actions where phase_id='00000000-0000-4000-8000-000000000002'")" = 1

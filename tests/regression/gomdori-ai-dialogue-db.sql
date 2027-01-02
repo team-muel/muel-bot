@@ -51,4 +51,39 @@ begin
  if (select settings from mafia.matches where id=m) <> '{"aiDialogue":false,"pace":{"preset":"fast"}}'::jsonb then raise exception 'settings lost update'; end if;
  raise notice 'dialogue ACL, lease, human exclusion, autonomous, pacing, marker, rollback, phase linkage, off, closure, deadline passed';
 end $$;
-rollback;
+-- All 11 distinct actors under a solo phase; simulate elapsed ticks by
+-- aging marker timestamps without sleeping, then reject multiplayer third
+-- opener until an actual human message exists.
+do $
+declare m uuid:=gen_random_uuid(); p uuid:=gen_random_uuid(); h uuid:=gen_random_uuid(); actor uuid; human uuid:=gen_random_uuid(); bot_ids uuid[]:='{}'; i int;
+begin
+ insert into mafia.matches values(m,'day','{}','{}',human);
+ insert into mafia.match_phases values(p,m,'day',clock_timestamp()-interval '10 sec',clock_timestamp()+interval '1 hour',null);
+ insert into mafia.match_ai_act_leases values(p,m,h,clock_timestamp()+interval '1 hour');
+ insert into mafia.match_players values(m,human,true,false);
+ for i in 1..11 loop
+   actor:=gen_random_uuid(); bot_ids:=array_append(bot_ids,actor);
+   insert into mafia.match_players values(m,actor,true,true);
+ end loop;
+ for i in 1..11 loop
+   if not mafia.append_match_ai_dialogue(m,p,h,bot_ids[i],'solo turn') then raise exception 'solo speaker %',i; end if;
+   update mafia.match_actions set submitted_at=clock_timestamp()-interval '5 sec' where phase_id=p;
+ end loop;
+ if (select count(distinct sender_user_id) from mafia.match_chats where phase_id=p) <> 11 then raise exception 'distinct speakers'; end if;
+ delete from mafia.match_actions where phase_id=p;
+ delete from mafia.match_chats where phase_id=p;
+ insert into mafia.match_players values(m,gen_random_uuid(),true,false);
+ for i in 1..2 loop
+   if not mafia.append_match_ai_dialogue(m,p,h,bot_ids[i],'multi opener') then raise exception 'multi opener'; end if;
+   update mafia.match_actions set submitted_at=clock_timestamp()-interval '5 sec' where phase_id=p;
+ end loop;
+ if mafia.append_match_ai_dialogue(m,p,h,bot_ids[3],'too many') then raise exception 'multi cap'; end if;
+ insert into mafia.match_chats values(m,p,'town',human,'question',clock_timestamp());
+ if not mafia.append_match_ai_dialogue(m,p,h,bot_ids[3],'reply') then raise exception 'multi response'; end if;
+end $;
+-- Isolated two-connection test seed only.
+insert into mafia.matches values('00000000-0000-4000-8000-000000000001','day','{}','{}','00000000-0000-4000-8000-000000000006');
+insert into mafia.match_phases values('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001','day',clock_timestamp()-interval '10 sec',clock_timestamp()+interval '1 hour',null);
+insert into mafia.match_ai_act_leases values('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000003',clock_timestamp()+interval '1 hour');
+insert into mafia.match_players values('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000004',true,true),('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000005',true,true),('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000006',true,false);
+commit;
