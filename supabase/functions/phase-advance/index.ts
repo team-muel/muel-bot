@@ -1,6 +1,7 @@
 import { preflight, jsonResponse } from "../_shared/cors.ts";
 import { withErrorHandling } from "../_shared/errors.ts";
 import { getSupabaseAdmin } from "../_shared/supabase-admin.ts";
+import { reassignLobbyHostOrAbort } from "../_shared/game.ts";
 import {
   TAG_SUSPECTED,
   checkTimeoutWinner,
@@ -357,6 +358,7 @@ async function performPresenceSweep(supabase: ReturnType<typeof getSupabaseAdmin
       .from("match_players")
       .select("user_id")
       .eq("match_id", matchId)
+      .eq("is_ai", false)
       .lt("last_seen_at", threshold);
 
     if (expiredError || !expiredPlayers || expiredPlayers.length === 0) continue;
@@ -367,6 +369,7 @@ async function performPresenceSweep(supabase: ReturnType<typeof getSupabaseAdmin
       .from("match_players")
       .delete()
       .eq("match_id", matchId)
+      .eq("is_ai", false)
       .in("user_id", expiredUserIds);
 
     if (deleteError) continue;
@@ -380,21 +383,7 @@ async function performPresenceSweep(supabase: ReturnType<typeof getSupabaseAdmin
       });
     }
 
-    const { count, error: countError } = await supabase
-      .from("match_players")
-      .select("user_id", { count: "exact", head: true })
-      .eq("match_id", matchId);
-
-    if (!countError && count === 0) {
-      await supabase
-        .from("matches")
-        .update({
-          status: "aborted",
-          abort_reason: "empty_table",
-          ended_at: new Date().toISOString(),
-        })
-        .eq("id", matchId);
-    }
+    await reassignLobbyHostOrAbort(matchId, expiredUserIds);
   }
 }
 
@@ -452,10 +441,10 @@ Deno.serve((req: Request) => {
       );
     }
 
-    // H-2: optional shared-secret gate for this public (verify_jwt=false) endpoint.
+    // H-2: required shared-secret gate for this public (verify_jwt=false) endpoint.
     // Set PHASE_ADVANCE_CRON_SECRET and send it as x-cron-key from pg_cron to enforce.
     const cronSecret = Deno.env.get("PHASE_ADVANCE_CRON_SECRET");
-    if (cronSecret && req.headers.get("x-cron-key") !== cronSecret) {
+    if (!cronSecret || req.headers.get("x-cron-key") !== cronSecret) {
       return jsonResponse(
         { error: { code: "forbidden", message: "Invalid cron key." } },
         { status: 403, origin },
