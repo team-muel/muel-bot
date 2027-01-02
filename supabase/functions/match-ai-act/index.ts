@@ -11,7 +11,7 @@ import {
   submitMatchAction,
 } from "../_shared/match-action-core.ts";
 import { decideChoice } from "../_shared/ai-decide.ts";
-import { dialogueEnabled, nextSpeaker, townDialogue } from "../_shared/ai-dialogue.ts";
+import { dialogueEnabled, planDialogue, DIALOGUE_LIMITS } from "../_shared/ai-dialogue.ts";
 import { GOMDORI_RULES } from "../_shared/gomdori-rules.ts";
 const NIGHT_LLM_WINDOW_MS = 4_000;
 
@@ -242,16 +242,20 @@ async function processMatch(
       if (!error && m && dialogueEnabled(m.settings)) {
         if (status === "day") {
           const spoken = new Set([...actedByActor].filter(([, types]) => types.has("ai_day_chat")).map(([id]) => id));
-          const speaker = nextSpeaker(allPlayers, spoken, Number(phase.phase_number));
-          if (!speaker) return 0;
+          if (spoken.size >= DIALOGUE_LIMITS.perDay) return 0;
           const { data: town, error: townError } = await supabase.from("match_chats")
-            .select("sender_user_id, message").eq("match_id", matchId).eq("channel", "town")
+            .select("sender_user_id, message, created_at").eq("match_id", matchId).eq("channel", "town")
             .gte("created_at", phase.started_at).order("created_at", { ascending: false }).limit(32);
           if (townError) throw townError;
-          const publicSeats = allPlayers.map(({ user_id, alive, is_ai }) => ({ user_id, alive, is_ai }));
-          const line = townDialogue(publicSeats, town ?? [], speaker, Number(phase.phase_number));
+          const { data: priorAi, error: priorError } = await supabase.from("match_chats")
+            .select("sender_user_id, message, created_at").eq("match_id", matchId).eq("phase_id", phase.id).eq("channel", "town")
+            .in("sender_user_id", allPlayers.filter(p => p.is_ai).map(p => p.user_id)).order("created_at", { ascending: false }).limit(DIALOGUE_LIMITS.perDay);
+          if (priorError) throw priorError;
+          const publicSeats = allPlayers.map(({ user_id, display_name, alive, is_ai }) => ({ user_id, display_name, alive, is_ai }));
+          const next = planDialogue(publicSeats, [...(town ?? []), ...(priorAi ?? [])], spoken, Number(phase.phase_number), Date.parse(String(phase.started_at)), Date.now());
+          if (!next) return 0;
           const { data: sent, error: sendError } = await supabase.rpc("append_match_ai_dialogue", {
-            p_match_id: matchId, p_phase_id: phase.id, p_holder: leaseHolder, p_actor_id: speaker, p_text: line,
+            p_match_id: matchId, p_phase_id: phase.id, p_holder: leaseHolder, p_actor_id: next.speaker, p_text: next.line,
           });
           if (sendError) throw sendError;
           return sent === true ? 1 : 0;

@@ -175,29 +175,45 @@ assert.match(migration, /for update/i);
 assert.match(migration, /revoke all on function mafia.invite_mercenaries\(uuid,uuid,integer\) from public,anon,authenticated/i);
 for (const reason of ['manifest_execution','savage_roar','annihilation','deepsleep']) assert.ok(migration.includes(reason));
 
-// Local dialogue: deterministic speakers, no personal/secret text reflection.
-const { dialogueEnabled, nextSpeaker, townDialogue } = await import("../../supabase/functions/_shared/ai-dialogue.ts");
+// Local dialogue: deterministic cap/pacing, public human context, no repeated text.
+const { dialogueEnabled, planDialogue, DIALOGUE_LIMITS } = await import("../../supabase/functions/_shared/ai-dialogue.ts");
 assert.equal(dialogueEnabled({}), true);
 assert.equal(dialogueEnabled({aiDialogue:false}), false);
 assert.equal(dialogueEnabled({aiDialogue:"true"}), false);
-const seats = [{ user_id:"human", alive:true,is_ai:false }, ...Array.from({length:11}, (_,i)=>({user_id:"bot"+i,alive:true,is_ai:true}))];
-const spoken = new Set<string>();
-for(let i=0;i<11;i++){
-  const speaker=nextSpeaker(seats,spoken,1);
-  assert.ok(speaker && !spoken.has(speaker));
-  spoken.add(speaker);
-}
-assert.equal(nextSpeaker(seats,spoken,1),null);
-assert.notEqual(nextSpeaker(seats,new Set(),1),nextSpeaker(seats,new Set(),2));
-assert.equal(nextSpeaker([{user_id:"dead",is_ai:true,alive:false}],new Set(),1),null);
-const syntheticSecret="SECRET_SYNTHETIC_123";
-const line=townDialogue(seats,[{sender_user_id:"human",message:"투표할까? "+syntheticSecret}],"bot1",1);
-assert.match(line,/표|찬반/);
-assert.equal(line,townDialogue(seats,[{sender_user_id:"bot2",message:"밤에 죽었어"},{sender_user_id:"human",message:"투표할까? "+syntheticSecret}],"bot1",1));
-assert.ok(!line.includes(syntheticSecret));
-assert.notEqual(line,townDialogue(seats,[{sender_user_id:"human",message:"밤에 죽었어"}],"bot1",1));
-assert.match(townDialogue(seats,[],"bot1",1),/생존|탈락/);
+const seats = [{ user_id:"human", display_name:"Human", alive:true,is_ai:false }, ...Array.from({length:11}, (_,i)=>({user_id:"bot"+i,display_name:"용병 "+(i+1),alive:true,is_ai:true}))];
+const epoch=Date.parse("2027-01-01T00:00:00Z");
+type Chat = {sender_user_id:string,message:string,created_at:string};
+const msg=(sender_user_id:string,message:string,ms:number): Chat=>({sender_user_id,message,created_at:new Date(epoch+ms).toISOString()});
+const simulate=(multi:boolean,chatty:boolean)=>{
+  const roster=multi?[...seats,{user_id:"human2",display_name:"Human 2",alive:true,is_ai:false}]:seats;
+  const town:Chat[]=[];const spoken=new Set<string>();const times:number[]=[];const lines:string[]=[];
+  for(let ms=0;ms<=180000;ms+=2000){
+    if(chatty && ms%6000===0)town.push(msg("human","투표 근거부터 볼까요?",ms));
+    const res=planDialogue(roster,town,spoken,2,epoch,epoch+ms);
+    if(res){spoken.add(res.speaker);town.push(msg(res.speaker,res.line,ms));times.push(ms);lines.push(res.line);}
+  }
+  assert.equal(new Set(lines).size,lines.length);
+  assert.ok(times.every((x,i)=>i===0||x-times[i-1]>=DIALOGUE_LIMITS.betweenMs));
+  assert.ok(times.length<=3);
+  return times;
+};
+assert.deepEqual(simulate(false,false),[26000,52000]);
+assert.deepEqual(simulate(true,false),[26000]);
+assert.equal(simulate(false,true).length,3);
+assert.equal(simulate(true,true).length,3);
+const secret="SECRET_SYNTHETIC_123";
+const human=msg("human","용병 5 투표할까? "+secret,1000);
+assert.equal(planDialogue(seats,[human],new Set(),1,epoch,epoch+3999),null);
+const reply=planDialogue(seats,[human],new Set(),1,epoch,epoch+4000);
+assert.equal(reply?.speaker,"bot4");
+assert.match(reply?.line??"",/표|찬반/);
+assert.ok(!reply?.line.includes(secret));
+const noAiPrompt=planDialogue(seats,[msg("bot1","밤에 죽었어",0),human],new Set(),1,epoch,epoch+8000);
+assert.equal(noAiPrompt?.line,reply?.line);
+assert.equal(planDialogue(seats,[msg("unknown","용병 5",1000)],new Set(),1,epoch,epoch+4000),null);
+const used=msg("bot4",reply!.line,4000);
+assert.equal(planDialogue(seats,[human,used],new Set(["bot4"]),1,epoch,epoch+12000),null);
 assert.doesNotMatch(aiSource,/generateChatLine/);
 assert.match(aiSource,/eq\("channel", "town"\)/);
 assert.match(aiSource,/rpc\("append_match_ai_dialogue"/);
-console.log("Local public dialogue tests passed.");
+console.log("Local public dialogue pacing tests passed.");
