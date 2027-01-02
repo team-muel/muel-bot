@@ -44,6 +44,12 @@ Deno.serve((req: Request) => {
       // 매니페스트 기준 정제(유효 프리셋 + tunable 페이즈 오버라이드만, clamp 적용).
       patch.pace = sanitizePaceSettings(body.pace);
     }
+    if ("aiDialogue" in body) {
+      if (typeof body.aiDialogue !== "boolean") {
+        throw badRequest("invalid_ai_dialogue", "aiDialogue 는 true 또는 false 여야 합니다.");
+      }
+      patch.aiDialogue = body.aiDialogue;
+    }
     if (Object.keys(patch).length === 0) {
       throw badRequest("no_settings", "변경할 설정이 없습니다.");
     }
@@ -62,6 +68,7 @@ Deno.serve((req: Request) => {
       .update({ settings: { ...match.settings, ...patch } })
       .eq("id", matchId)
       .eq("status", "lobby") // 레이스 가드: 그 사이 시작됐으면 0행 갱신
+      .eq("host_user_id", claims.sub)
       .select("*")
       .maybeSingle();
     if (updateError) throw updateError;

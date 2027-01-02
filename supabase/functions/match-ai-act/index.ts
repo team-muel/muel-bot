@@ -10,7 +10,8 @@ import {
   SELF_ACTIONS,
   submitMatchAction,
 } from "../_shared/match-action-core.ts";
-import { decideChoice, generateChatLine } from "../_shared/ai-decide.ts";
+import { decideChoice } from "../_shared/ai-decide.ts";
+import { dialogueEnabled, nextSpeaker, townDialogue } from "../_shared/ai-dialogue.ts";
 import { GOMDORI_RULES } from "../_shared/gomdori-rules.ts";
 const NIGHT_LLM_WINDOW_MS = 4_000;
 
@@ -19,20 +20,9 @@ const NIGHT_LLM_WINDOW_MS = 4_000;
 // best-effort 다. LLM 이 없거나 실패하면 합법 휴리스틱으로 폴백하므로 게임은 항상
 // 정상적으로 진행/완주된다. pg_cron(run_phase_advance_tick)이 2초마다 호출하며,
 // 페이즈별 갱신형 lease가 겹친 invocation의 중복 LLM 호출을 막는다.
-// day(토론): AI 가 채팅으로 한마디 한다(LLM 자유발언, 실패 시 캔드 라인). 토론당 1회.
+// day/defense dialogue is local, bounded, and phase-atomic. No external chat requests.
 
 const ACTIVE_AI_PHASES = ["night", "night_suspect", "vote", "verdict", "day"];
-
-// LLM 실패 시 폴백 발언 — 그래도 "말은 한다". 정체 비노출·범용.
-const CANNED_LINES = [
-  "음… 아직은 누가 수상한지 확신이 안 서네요.",
-  "조용히 있는 사람이 제일 신경 쓰이는데요.",
-  "근거 없이 몰아가지는 맙시다. 천천히 봅시다.",
-  "어젯밤 정황을 다시 맞춰볼 필요가 있어요.",
-  "저는 떳떳합니다. 의심되면 이유를 말해주세요.",
-  "표를 급하게 던지면 악마만 이득이에요.",
-  "지금까지 행동이 가장 어색한 사람은 누구죠?",
-];
 
 // #6b 최후의 반론(처형 후보) 폴백 발언 — LLM 실패 시.
 const DEFENSE_LINES = [
@@ -41,28 +31,6 @@ const DEFENSE_LINES = [
   "근거가 약합니다. 제 행동 어디가 악마였는지 말해보세요.",
   "저를 살리면 다음 밤 진짜 악마가 드러납니다.",
 ];
-
-// #2 AI 채팅은 항상 인간보다 적게(도배 방지): 이번 페이즈(낮)의 town 메시지를 인간/AI 로 세서
-// AI 누적이 인간 누적 이상이면 발화를 보류한다. 인간이 침묵하면 AI 도 침묵한다.
-async function aiUnderHumanQuota(
-  // deno-lint-ignore no-explicit-any
-  supabase: any,
-  matchId: string,
-  players: PlayerRow[],
-  sinceIso: string | null,
-): Promise<boolean> {
-  let q = supabase.from("match_chats").select("sender_user_id").eq("match_id", matchId).eq("channel", "town");
-  if (sinceIso) q = q.gte("created_at", sinceIso);
-  const { data } = await q;
-  const aiSet = new Set(players.filter((p) => p.is_ai).map((p) => p.user_id));
-  let human = 0;
-  let ai = 0;
-  for (const r of (data ?? []) as { sender_user_id: string }[]) {
-    if (aiSet.has(r.sender_user_id)) ai += 1;
-    else human += 1;
-  }
-  return ai < human;
-}
 
 type PlayerRow = {
   user_id: string;
@@ -255,10 +223,11 @@ async function processMatch(
     const aiPlayers = (players as PlayerRow[]).filter((p) => p.is_ai && p.alive);
     if (aiPlayers.length === 0) return 0;
 
-    const { data: actions } = await supabase
+    const { data: actions, error: actionsError } = await supabase
       .from("match_actions")
       .select("actor_user_id, action_type")
       .eq("phase_id", phase.id);
+    if (actionsError) throw actionsError;
     const actedByActor = new Map<string, Set<string>>();
     for (const a of (actions ?? []) as { actor_user_id: string; action_type: string }[]) {
       if (!actedByActor.has(a.actor_user_id)) actedByActor.set(a.actor_user_id, new Set());
@@ -266,6 +235,40 @@ async function processMatch(
     }
 
     const allPlayers = players as PlayerRow[];
+    // Only this public dialogue route reads town chat; never send it to a provider.
+    if (status === "day" || status === "verdict") {
+      const { data: m, error } = await supabase.from("matches").select("settings").eq("id", matchId).maybeSingle();
+      if (error && status === "day") throw error;
+      if (!error && m && dialogueEnabled(m.settings)) {
+        if (status === "day") {
+          const spoken = new Set([...actedByActor].filter(([, types]) => types.has("ai_day_chat")).map(([id]) => id));
+          const speaker = nextSpeaker(allPlayers, spoken, Number(phase.phase_number));
+          if (!speaker) return 0;
+          const { data: town, error: townError } = await supabase.from("match_chats")
+            .select("sender_user_id, message").eq("match_id", matchId).eq("channel", "town")
+            .gte("created_at", phase.started_at).order("created_at", { ascending: false }).limit(32);
+          if (townError) throw townError;
+          const publicSeats = allPlayers.map(({ user_id, alive, is_ai }) => ({ user_id, alive, is_ai }));
+          const line = townDialogue(publicSeats, town ?? [], speaker, Number(phase.phase_number));
+          const { data: sent, error: sendError } = await supabase.rpc("append_match_ai_dialogue", {
+            p_match_id: matchId, p_phase_id: phase.id, p_holder: leaseHolder, p_actor_id: speaker, p_text: line,
+          });
+          if (sendError) throw sendError;
+          return sent === true ? 1 : 0;
+        }
+        if (verdictCandidateId && aiPlayers.some(p => p.user_id === verdictCandidateId) &&
+            !actedByActor.get(verdictCandidateId)?.has("ai_day_chat")) {
+          try {
+          const { error: sendError } = await supabase.rpc("append_match_ai_dialogue", {
+            p_match_id: matchId, p_phase_id: phase.id, p_holder: leaseHolder, p_actor_id: verdictCandidateId,
+            p_text: pick(DEFENSE_LINES) ?? "판결 전에 공개 근거를 다시 확인해 주세요.",
+          });
+          if (sendError) console.error("AI defense dialogue write failed");
+          } catch { console.error("AI defense dialogue write failed"); }
+        }
+      }
+      if (status === "day") return 0;
+    }
     const runForAi = async (ai: PlayerRow): Promise<{ current: boolean; ok: boolean }> => {
       const phaseState = await readPhaseLeaseState(
         supabase,
@@ -288,10 +291,7 @@ async function processMatch(
       if (!renewed) return { current: false, ok: false };
 
       const did = actedByActor.get(ai.user_id) ?? new Set<string>();
-      const needsDefenseAndBallot = status === "verdict" &&
-        verdictCandidateId === ai.user_id &&
-        !did.has("ai_day_chat");
-      const llmBudgetMs = needsDefenseAndBallot ? 17_000 : 9_000;
+      const llmBudgetMs = 9_000;
       const ok = await actForAi(
         supabase,
         matchId,
@@ -300,23 +300,11 @@ async function processMatch(
         allPlayers,
         did,
         phase.id,
-        phase.started_at ?? null,
-        verdictCandidateId,
         phaseState.remainingMs > llmBudgetMs && allPlayers.filter((p) => p.is_ai).length <= 3 && (status !== "night" || Date.now() - Date.parse(String(phase.started_at)) <= NIGHT_LLM_WINDOW_MS),
         Number(phase.phase_number),
       );
       return { current: true, ok };
     };
-
-    if (status === "day") {
-      // 낮 발화는 인간 메시지 사이에 한 명씩만 넣어 도배를 막는다.
-      for (const ai of aiPlayers) {
-        const result = await runForAi(ai);
-        if (!result.current) return 0;
-        if (result.ok) return 1;
-      }
-      return 0;
-    }
 
     // Voting and night actions are independent per actor. Start them together
     // so short supported phases do not serialize three eight-second LLM waits.
@@ -362,40 +350,12 @@ async function actForAi(
   players: PlayerRow[],
   did: Set<string>,
   phaseId: string,
-  phaseStartedAt: string | null,
-  verdictCandidateId: string | null,
   useLlm: boolean,
   phaseNumber: number,
 ): Promise<boolean> {
   const aliveOthers = players.filter((p) => p.alive && p.user_id !== ai.user_id);
   const dead = players.filter((p) => !p.alive);
   const selfHint = `너는 '${ai.role}' 직업(${effectiveFaction(ai)} 진영)이다.`;
-
-  // 낮 토론: AI 가 채팅으로 한마디 한다(LLM 자유발언, 실패 시 캔드). 토론(=이 day 페이즈)당 1회.
-  if (status === "day") {
-    if (did.has("ai_day_chat")) return false;
-    // #2 AI 채팅은 항상 인간보다 적게 — 이번 낮 town 누적이 인간 이상이면 발화 보류(도배 방지).
-    if (!(await aiUnderHumanQuota(supabase, matchId, players, phaseStartedAt))) return false;
-    const aliveNames = aliveOthers.map((p) => p.display_name).join(", ") || "없음";
-    const deadNames = dead.map((p) => p.display_name).join(", ") || "없음";
-    const context = `생존자: ${aliveNames}. 탈락자: ${deadNames}. 지금은 낮 토론 — 마을은 악마를 찾아 처형하려 한다.`;
-    const res = useLlm
-      ? await generateChatLine({
-        provider: ai.ai_provider ?? "gemini",
-        systemHint: selfHint,
-        context,
-      })
-      : null;
-    const text = (res?.ok ? res.text : (pick(CANNED_LINES) ?? "…")).slice(0, 2000);
-    try {
-      await supabase.from("match_chats").insert({ match_id: matchId, channel: "town", sender_user_id: ai.user_id, message: text });
-      // 토론당 1회 가드 마커(게임 액션 아님). action_type CHECK 에 ai_day_chat 추가됨.
-      await supabase.from("match_actions").insert({ phase_id: phaseId, match_id: matchId, actor_user_id: ai.user_id, action_type: "ai_day_chat", target_user_id: null, submitted_at: new Date().toISOString() });
-      return true;
-    } catch {
-      return false;
-    }
-  }
 
   const submit = async (actionType: string, targetUserId: string | null): Promise<boolean> => {
     try {
@@ -449,27 +409,9 @@ async function actForAi(
   }
 
   if (status === "verdict") {
-    // #6b 후보 AI 는 최후의 반론을 한 번 발언한다(채팅 마커는 ai_day_chat 재사용 — 페이즈별이라
-    // 낮 발언과 겹치지 않는다). 발언 후 아래 찬반 표결을 그대로 진행한다.
-    if (verdictCandidateId === ai.user_id && !did.has("ai_day_chat")) {
-      const dres = useLlm
-        ? await generateChatLine({
-          provider: ai.ai_provider ?? "gemini",
-          systemHint: selfHint,
-          context: "너는 지금 처형 후보로 최후의 반론 차례다. 살아남기 위해 결백을 짧고 설득력 있게 호소하라.",
-        })
-        : null;
-      const dtext = (dres?.ok ? dres.text : (pick(DEFENSE_LINES) ?? "저는 결백합니다.")).slice(0, 2000);
-      try {
-        await supabase.from("match_chats").insert({ match_id: matchId, channel: "town", sender_user_id: ai.user_id, message: dtext });
-        await supabase.from("match_actions").insert({ phase_id: phaseId, match_id: matchId, actor_user_id: ai.user_id, action_type: "ai_day_chat", target_user_id: null, submitted_at: new Date().toISOString() });
-        did.add("ai_day_chat");
-      } catch { /* 발언 실패는 무시 — 표결은 계속 */ }
-    }
     if (did.has("verdict_approve") || did.has("verdict_reject")) return false;
 
-    // A candidate may already have spent up to eight seconds on the defense.
-    // Recheck the phase and reserve a fresh ballot budget before another LLM.
+    // Recheck the phase and reserve a fresh ballot budget.
     const ballotPhaseState = await readPhaseLeaseState(
       supabase,
       matchId,
