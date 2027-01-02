@@ -64,11 +64,11 @@ where current_user = 'service_role' or mafia_private.is_match_participant(mp.mat
 
 revoke all on mafia.match_players_visible from public, anon, authenticated, service_role;
 -- Owner-executed view must not inherit previous client write grants.
-do $ declare cols text; begin
+do $$ declare cols text; begin
  select string_agg(quote_ident(attname), ', ' order by attnum) into cols
  from pg_catalog.pg_attribute where attrelid = 'mafia.match_players_visible'::regclass and attnum > 0 and not attisdropped;
  execute format('revoke all (%s) on mafia.match_players_visible from public, anon, authenticated, service_role', cols);
-end $;
+end $$;
 grant select on mafia.match_players_visible to authenticated, service_role;
 
 -- The raw table is not a client API. Revoke both table AND explicit column ACLs.
