@@ -6,6 +6,8 @@
 //   2. the pg_cron tick must gate its HTTP calls on the existence of a live
 //      match, so an idle project produces zero scheduler invocations.
 import assert from 'node:assert/strict';
+import { verifyCronHeader } from '../../supabase/functions/_shared/cron-auth.ts';
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -135,7 +137,34 @@ console.log('Results: heartbeat/GC and latest gate assertions passed; 8/8 negati
 
 // MUE-53: focused contract checks (not a DB concurrency proof).
 const aiSource = readFileSync(join(functionsRoot, 'match-ai-act', 'index.ts'), 'utf8');
-assert.match(aiSource, /!cronSecret \|\| req.headers.get\("x-cron-key"\) !== cronSecret/);
+const phaseSource = readFileSync(join(functionsRoot, 'phase-advance', 'index.ts'), 'utf8');
+for (const source of [aiSource,phaseSource]) {
+  assert.match(source, /verifyCronHeader\(req.headers.get\("x-cron-key"\)/);
+  assert.match(source, /rpc\("verify_phase_advance_cron_digest", \{ p_digest: digest \}\).abortSignal\(signal\)/);
+  assert.doesNotMatch(source, /PHASE_ADVANCE_CRON_SECRET/);
+  assert.ok(source.indexOf('await verifyCronHeader') < source.indexOf('const supabase = getSupabaseAdmin();', source.indexOf('Deno.serve')));
+}
+const testHeader = 'a'.repeat(64); // synthetic only
+let called = 0;
+const expectedDigest = createHash('sha256').update(testHeader).digest('hex');
+const verifying = async (digest: string) => {
+  called += 1;
+  assert.equal(digest, expectedDigest);
+  assert.notEqual(digest, testHeader);
+  return {data:true,error:null};
+};
+for (const invalid of [null,'','g'.repeat(64),'a'.repeat(63),'a'.repeat(65),'A'.repeat(64),testHeader+'\n']) {
+  assert.equal(await verifyCronHeader(invalid,verifying),false);
+}
+assert.equal(called,0);
+assert.equal(await verifyCronHeader(testHeader,verifying),true);
+assert.equal(called,1);
+assert.equal(await verifyCronHeader(testHeader,async()=>({data:false,error:null})),false);
+assert.equal(await verifyCronHeader(testHeader,async()=>({data:true,error:new Error('synthetic')})),false);
+assert.equal(await verifyCronHeader(testHeader,async()=>({data:'true',error:null})),false);
+assert.equal(await verifyCronHeader(testHeader,async()=>{throw new Error('synthetic')}),false);
+assert.equal(await verifyCronHeader(testHeader,async(_digest, signal)=>new Promise(resolve=>signal.addEventListener('abort',()=>resolve({data:true,error:null}))),10),false);
+
 assert.match(aiSource, /allPlayers.filter\(\(p\) => p.is_ai\).length <= 3/);
 const inviteSource = readFileSync(join(functionsRoot, 'match-invite-ai', 'index.ts'), 'utf8');
 assert.match(inviteSource, /rpc\("invite_mercenaries"/);
