@@ -2,6 +2,7 @@
 begin;
 create role anon; create role authenticated; create role service_role;
 create schema mafia;
+grant usage on schema mafia to service_role, anon, authenticated;
 create table mafia.matches(id uuid primary key,status text,settings jsonb,engine_state jsonb,host_user_id uuid);
 create table mafia.match_phases(id uuid primary key,match_id uuid,phase_type text,started_at timestamptz,expected_ended_at timestamptz,ended_at timestamptz);
 create table mafia.match_players(match_id uuid,user_id uuid,alive boolean,is_ai boolean);

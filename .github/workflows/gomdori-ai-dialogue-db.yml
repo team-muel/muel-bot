@@ -39,7 +39,7 @@ jobs:
           d=$(mktemp -d)
           trap 'rm -rf "$d"' EXIT
           for actor in 4 5; do
-            psql -v ON_ERROR_STOP=1 -Atqc "select mafia.append_match_ai_dialogue('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-00000000000$actor','race')" > "$d/$actor" &
+            psql -v ON_ERROR_STOP=1 -Atqc "set role service_role; select mafia.append_match_ai_dialogue('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-00000000000$actor','race')" > "$d/$actor" &
             if [ "$actor" = 4 ]; then first=$!; else second=$!; fi
           done
           wait "$first"
