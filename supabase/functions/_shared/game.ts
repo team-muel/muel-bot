@@ -1,4 +1,5 @@
-import { badRequest, notFound } from "./errors.ts";
+import { badRequest, conflict, notFound } from "./errors.ts";
+import { LIVE_STATUSES, OPEN_STATUSES, ReconnectConflict, resolveReconnect } from "./match-reconnect.ts";
 import { getSupabaseAdmin } from "./supabase-admin.ts";
 import { GOMDORI_RULES } from "./gomdori-rules.ts";
 
@@ -237,25 +238,27 @@ export async function findMyActiveMatch(
   instanceId: string | null,
 ): Promise<MatchSummary | null> {
   const supabase = getSupabaseAdmin();
-  let query = supabase
-    .from("matches")
-    .select("*, match_players!inner(*)")
-    .eq("match_players.user_id", userId)
-    .not("status", "in", '("ended","aborted")');
-
-  if (instanceId) {
-    query = query.eq("instance_id", instanceId);
-  } else {
-    query = query.eq("context_type", "discord_voice").eq("context_id", discordChannelId);
+  try {
+    const row = await resolveReconnect(userId, discordChannelId, instanceId, async (scope) => {
+      // Explicit projection: no engine_state, player role, faction, or hidden payloads.
+      let query = supabase
+        .from("matches")
+        .select("id,status,host_user_id,context_type,context_id,max_players,winner,created_at,started_at,ended_at,settings,table_label,instance_id,match_players!inner(user_id)")
+        .eq("context_type", "discord_voice")
+        .eq("context_id", scope.channelId)
+        .eq("match_players.user_id", scope.userId)
+        .is("ended_at", null)
+        .in("status", scope.liveOnly ? [...LIVE_STATUSES] : OPEN_STATUSES);
+      if (scope.instanceId) query = query.eq("instance_id", scope.instanceId);
+      const {data, error} = await query.limit(2);
+      if (error) throw error;
+      return (data ?? []) as Record<string, unknown>[];
+    });
+    return row ? toMatchSummary(row) : null;
+  } catch (error) {
+    if (error instanceof ReconnectConflict) throw conflict("match_resume_conflict", error.message);
+    throw error;
   }
-
-  const { data, error } = await query
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (error) throw error;
-  return data ? toMatchSummary(data as Record<string, unknown>) : null;
 }
 
 export async function getNextTableNumber(
