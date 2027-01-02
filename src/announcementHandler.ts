@@ -26,8 +26,8 @@ import {
   ANNOUNCEMENT_TITLE_MAX_LENGTH,
   buildAnnouncementPayload,
 } from './scheduledPosts/content.js';
-import { announcementRule, occurrenceToSkip, type AnnouncementRow } from './scheduledPosts/engine.js';
-import { isMissingRelationError, skipAnnouncementOccurrence } from './scheduledPosts/runtime.js';
+import { announcementRule, type AnnouncementRow } from './scheduledPosts/engine.js';
+import { isMissingRelationError, editAnnouncement } from './scheduledPosts/runtime.js';
 import {
   DAY_CHOICES,
   DEFAULT_TIME_ZONE,
@@ -74,7 +74,7 @@ const FIELD_TITLE = 'title';
 const FIELD_BODY = 'body';
 // A form must be the first answer, within Discord's 3 seconds.
 const FORM_READ_DEADLINE_MS = 2_000;
-const COLUMNS = 'id,guild_id,channel_id,title,body,days_mask,post_hour,post_minute,timezone,mention_role_id,enabled,created_at';
+const COLUMNS = 'id,guild_id,channel_id,title,body,days_mask,post_hour,post_minute,timezone,mention_role_id,enabled,created_at,updated_at';
 
 export type StoredAnnouncement = AnnouncementRow & { enabled: boolean };
 type RowAction = 'edit' | 'pause' | 'resume' | 'delete' | 'confirm-delete' | 'open' | 'role';
@@ -218,21 +218,12 @@ const loadRow = async (guildId: string, id: number): Promise<StoredAnnouncement 
   return data as StoredAnnouncement | null;
 };
 
-const updateRow = async (guildId: string, id: number, patch: Record<string, unknown>): Promise<StoredAnnouncement | null> => {
-  const { data, error } = await getSupabaseClient().from('muel_announcements')
-    .update({ ...patch, updated_at: new Date().toISOString() })
-    .eq('guild_id', guildId).eq('id', id).select(COLUMNS).maybeSingle();
-  if (error) throw error;
-  return data as StoredAnnouncement | null;
-};
-
-/** For changes to when or whether it posts: never let the change itself trigger a late post. */
-const reschedule = async (guildId: string, id: number, patch: Partial<StoredAnnouncement>): Promise<StoredAnnouncement | null> => {
+const CONFLICT = '공지가 변경됐거나 게시 중이야. 목록을 새로 열고 다시 시도해 줘.';
+const mutateRow = async (guildId: string, id: number, patch: Record<string, unknown> | null): Promise<StoredAnnouncement | null> => {
   const before = await loadRow(guildId, id);
   if (!before) return null;
-  const skip = occurrenceToSkip(before, { ...before, ...patch }, Date.now());
-  if (skip) await skipAnnouncementOccurrence(getSupabaseClient(), before, skip);
-  return updateRow(guildId, id, patch);
+  if (!await editAnnouncement(getSupabaseClient(), before, patch)) throw new Error(CONFLICT);
+  return patch === null ? before : loadRow(guildId, id);
 };
 
 const GONE = '그 공지는 이미 없어.';
@@ -284,17 +275,15 @@ export const handleAnnouncementControl = async (interaction: ComponentInteractio
     }
 
     if (control.action === 'confirm-delete') {
-      const { data, error } = await getSupabaseClient().from('muel_announcements').delete()
-        .eq('guild_id', guildId).eq('id', control.id).select('id');
-      if (error) throw error;
-      await interaction.editReply(buildAnnouncementPanel(await loadRows(guildId), data?.length ? '공지를 지웠어.' : GONE));
+      const deleted = await mutateRow(guildId, control.id, null);
+      await interaction.editReply(buildAnnouncementPanel(await loadRows(guildId), deleted ? '공지를 지웠어.' : GONE));
       return;
     }
 
     let notice: string | undefined;
     let row: StoredAnnouncement | null;
     if (control.action === 'pause' || control.action === 'resume') {
-      row = await reschedule(guildId, control.id, { enabled: control.action === 'resume' });
+      row = await mutateRow(guildId, control.id, { enabled: control.action === 'resume' });
       notice = control.action === 'resume' ? '다시 켰어.' : '멈췄어. 다시 켤 때까지 올리지 않아.';
     } else if (control.action === 'role' && interaction.isRoleSelectMenu()) {
       const roleId = interaction.values[0] ?? null;
@@ -302,7 +291,7 @@ export const handleAnnouncementControl = async (interaction: ComponentInteractio
         row = await loadRow(guildId, control.id);
         notice = '@everyone 알림은 쓸 수 없어. 다른 역할을 골라 줘.';
       } else {
-        row = await updateRow(guildId, control.id, { mention_role_id: roleId });
+        row = await mutateRow(guildId, control.id, { mention_role_id: roleId });
         notice = roleId ? `올릴 때 <@&${roleId}> 역할에 알릴게.` : '이제 알림 없이 올릴게.';
       }
     } else {
@@ -361,7 +350,7 @@ export const handleAnnouncementForm = async (interaction: ModalSubmitInteraction
 
   try {
     if (match[1] !== 'new') {
-      const row = await reschedule(guildId, Number(match[1]), values);
+      const row = await mutateRow(guildId, Number(match[1]), values);
       if (!row) return refuse('저장하지 못했어', GONE);
       await interaction.editReply(buildAnnouncementDetail(row, '고쳤어. 아래 카드가 그대로 올라가.'));
       return;
@@ -387,9 +376,7 @@ export const handleAnnouncementForm = async (interaction: ModalSubmitInteraction
     if (error) throw error;
     // Two admins can pass the first count together, so count again and give way.
     if (await countRows() > MAX_ANNOUNCEMENTS_PER_GUILD) {
-      const { error: undoError } = await supabase.from('muel_announcements').delete()
-        .eq('guild_id', guildId).eq('id', (data as StoredAnnouncement).id);
-      if (undoError) throw undoError;
+      if (!await editAnnouncement(supabase, data as StoredAnnouncement, null)) throw new Error(CONFLICT);
       return await refuseFull();
     }
     await interaction.editReply(buildAnnouncementDetail(
