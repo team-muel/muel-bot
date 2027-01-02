@@ -60,3 +60,55 @@ do $$ declare a public.muel_announcements; begin
  end;
 end $$;
 reset role;
+
+-- Same SQL helper as the runtime scheduler, before/after midnight and
+-- exact 30-minute last chance (not a wall-clock date approximation).
+do $$ declare a public.muel_announcements; begin
+ select * into a from public.muel_announcements;
+ a.timezone:='Asia/Seoul'; a.post_hour:=23; a.post_minute:=50; a.created_at:='2026-01-01';
+ if public.muel_announcement_due(a,'2026-12-21T15:20:00Z') is distinct from '2026-12-21T23:50' then raise exception 'midnight boundary'; end if;
+ if public.muel_announcement_due(a,'2026-12-21T15:20:00.001Z') is not null then raise exception 'late due'; end if;
+end $$;
+-- Fault injection after skip insert: an edit error must roll back the new ledger row.
+-- First remove the fixture legacy row and schedule, then create a paused row already due.
+delete from public.muel_scheduled_runs;
+delete from public.muel_announcements;
+insert into public.muel_announcements(guild_id,channel_id,body,days_mask,post_hour,post_minute,timezone,created_at,enabled)
+ select '100000000000000001','100000000000000002','rollback',127,
+ extract(hour from clock_timestamp() at time zone 'UTC'),extract(minute from clock_timestamp() at time zone 'UTC'),
+ 'UTC',clock_timestamp()-interval '2 days',false;
+create function public.fixture_fail_skip() returns trigger language plpgsql as $$
+begin raise exception 'fixture skip failure'; end $$;
+create trigger fixture_fail_skip before insert on public.muel_scheduled_runs for each row execute function public.fixture_fail_skip();
+set role service_role;
+do $$ declare a public.muel_announcements; b public.muel_announcements; begin
+ select * into a from public.muel_announcements;
+ begin
+   perform public.muel_edit_announcement(a.guild_id,a.id,a.updated_at,'{"enabled":true,"body":"not saved"}',null);
+   raise exception 'expected failure missing';
+ exception when raise_exception then if sqlerrm<>'fixture skip failure' then raise; end if; end;
+ select * into b from public.muel_announcements;
+ if to_jsonb(a)<>to_jsonb(b) or exists(select 1 from public.muel_scheduled_runs) then raise exception 'skip failure changed state'; end if;
+end $$;
+reset role;
+drop trigger fixture_fail_skip on public.muel_scheduled_runs;
+create trigger fixture_fail_edit before update on public.muel_announcements for each row execute function public.fixture_fail_skip();
+set role service_role;
+do $$ declare a public.muel_announcements; b public.muel_announcements; begin
+ select * into a from public.muel_announcements;
+ begin
+   perform public.muel_edit_announcement(a.guild_id,a.id,a.updated_at,'{"enabled":true,"body":"not saved"}',null);
+   raise exception 'expected failure missing';
+ exception when raise_exception then if sqlerrm<>'fixture skip failure' then raise; end if; end;
+ select * into b from public.muel_announcements;
+ if to_jsonb(a)<>to_jsonb(b) or exists(select 1 from public.muel_scheduled_runs) then raise exception 'edit failure did not rollback skip'; end if;
+end $$;
+reset role;
+drop trigger fixture_fail_edit on public.muel_announcements;
+drop function public.fixture_fail_skip();
+-- Direct QOTD claim/settlement unaffected.
+set role service_role;
+insert into public.muel_scheduled_runs(kind,ref_id,guild_id,channel_id,occurrence_key,status)
+ values('qotd','100000000000000001','100000000000000001','100000000000000002','2026-12-21','pending');
+update public.muel_scheduled_runs set status='posted' where kind='qotd';
+reset role;
