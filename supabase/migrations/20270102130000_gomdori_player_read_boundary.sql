@@ -6,6 +6,8 @@
 -- This does NOT attest secrecy of matches.engine_state, match_events, or action RPCs.
 begin;
 set local lock_timeout = '3s';
+-- Freeze new starts while checking the no-active-match guard.
+lock table mafia.matches in share mode;
 do $$ begin
  if exists(select 1 from mafia.matches where status not in ('ended','aborted')) then
    raise exception 'MUE-53 role boundary cutover requires no active match';
