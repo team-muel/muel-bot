@@ -132,3 +132,16 @@ for (const [name, mutated] of mutations) {
 }
 
 console.log('Results: heartbeat/GC and latest gate assertions passed; 8/8 negative gate mutations rejected; quoted/same-line discovery, stale fixture and ambiguous definition checks passed.');
+
+// MUE-53: focused contract checks (not a DB concurrency proof).
+const aiSource = readFileSync(join(functionsRoot, 'match-ai-act', 'index.ts'), 'utf8');
+assert.match(aiSource, /!cronSecret \|\| req.headers.get\("x-cron-key"\) !== cronSecret/);
+assert.match(aiSource, /allPlayers.filter\(\(p\) => p.is_ai\).length <= 3/);
+const inviteSource = readFileSync(join(functionsRoot, 'match-invite-ai', 'index.ts'), 'utf8');
+assert.match(inviteSource, /rpc\("invite_mercenaries"/);
+const removeSource = readFileSync(join(functionsRoot, 'match-remove-ai', 'index.ts'), 'utf8');
+assert.match(removeSource, /rpc\("remove_mercenaries"/);
+const migration = readFileSync(join(migrationsRoot, '20270102100000_gomdori_solo_mercenaries.sql'), 'utf8');
+assert.match(migration, /for update/i);
+assert.match(migration, /revoke all on function mafia.invite_mercenaries\(uuid,uuid,integer\) from public,anon,authenticated/i);
+for (const reason of ['manifest_execution','savage_roar','annihilation','deepsleep']) assert.ok(migration.includes(reason));
