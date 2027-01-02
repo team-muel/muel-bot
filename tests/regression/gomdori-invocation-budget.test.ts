@@ -174,3 +174,30 @@ const migration = readFileSync(join(migrationsRoot, '20270102100000_gomdori_solo
 assert.match(migration, /for update/i);
 assert.match(migration, /revoke all on function mafia.invite_mercenaries\(uuid,uuid,integer\) from public,anon,authenticated/i);
 for (const reason of ['manifest_execution','savage_roar','annihilation','deepsleep']) assert.ok(migration.includes(reason));
+
+// Local dialogue: deterministic speakers, no personal/secret text reflection.
+const { dialogueEnabled, nextSpeaker, townDialogue } = await import("../../supabase/functions/_shared/ai-dialogue.ts");
+assert.equal(dialogueEnabled({}), true);
+assert.equal(dialogueEnabled({aiDialogue:false}), false);
+assert.equal(dialogueEnabled({aiDialogue:"true"}), false);
+const seats = [{ user_id:"human", alive:true,is_ai:false }, ...Array.from({length:11}, (_,i)=>({user_id:"bot"+i,alive:true,is_ai:true}))];
+const spoken = new Set<string>();
+for(let i=0;i<11;i++){
+  const speaker=nextSpeaker(seats,spoken,1);
+  assert.ok(speaker && !spoken.has(speaker));
+  spoken.add(speaker);
+}
+assert.equal(nextSpeaker(seats,spoken,1),null);
+assert.notEqual(nextSpeaker(seats,new Set(),1),nextSpeaker(seats,new Set(),2));
+assert.equal(nextSpeaker([{user_id:"dead",is_ai:true,alive:false}],new Set(),1),null);
+const syntheticSecret="SECRET_SYNTHETIC_123";
+const line=townDialogue(seats,[{sender_user_id:"human",message:"투표할까? "+syntheticSecret}],"bot1",1);
+assert.match(line,/표|찬반/);
+assert.equal(line,townDialogue(seats,[{sender_user_id:"bot2",message:"밤에 죽었어"},{sender_user_id:"human",message:"투표할까? "+syntheticSecret}],"bot1",1));
+assert.ok(!line.includes(syntheticSecret));
+assert.notEqual(line,townDialogue(seats,[{sender_user_id:"human",message:"밤에 죽었어"}],"bot1",1));
+assert.match(townDialogue(seats,[],"bot1",1),/생존|탈락/);
+assert.doesNotMatch(aiSource,/generateChatLine/);
+assert.match(aiSource,/eq\("channel", "town"\)/);
+assert.match(aiSource,/rpc\("append_match_ai_dialogue"/);
+console.log("Local public dialogue tests passed.");

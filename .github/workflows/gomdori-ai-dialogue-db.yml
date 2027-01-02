@@ -1,0 +1,49 @@
+name: Gomdori dialogue isolated DB
+on:
+  pull_request:
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/functions/match-ai-act/**'
+      - 'tests/regression/gomdori-ai-dialogue-db.sql'
+      - '.github/workflows/gomdori-ai-dialogue-db.yml'
+permissions:
+  contents: read
+jobs:
+  db:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: gomdori_dialogue_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: synthetic
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGDATABASE: gomdori_dialogue_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: psql -v ON_ERROR_STOP=1 -f tests/regression/gomdori-ai-dialogue-db.sql
+      - name: Race two concurrent service writers against the same phase
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          for actor in 4 5; do
+            psql -v ON_ERROR_STOP=1 -Atqc "set role service_role; select mafia.append_match_ai_dialogue('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-00000000000$actor','race')" > "$d/$actor" &
+            if [ "$actor" = 4 ]; then first=$!; else second=$!; fi
+          done
+          wait "$first"
+          wait "$second"
+          test "$(cat "$d/4" "$d/5" | sort | tr '\n' ' ')" = 'f t '
+          test "$(psql -Atqc "select count(*) from mafia.match_chats where phase_id='00000000-0000-4000-8000-000000000002'")" = 1
+          test "$(psql -Atqc "select count(*) from mafia.match_actions where phase_id='00000000-0000-4000-8000-000000000002'")" = 1

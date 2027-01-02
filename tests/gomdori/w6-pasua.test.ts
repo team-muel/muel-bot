@@ -179,6 +179,9 @@ assert.match(sharedGame, /return "auto"/, "기본은 auto(존재를 알 수 없�
 assert.match(matchSettings, /invalid_neutral_mode/, "neutral 값 검증");
 assert.match(matchSettings, /not_host/, "호스트 전용 가드");
 assert.match(matchSettings, /not_lobby/, "로비 전용 가드");
-assert.match(matchSettings, /\.eq\("status", "lobby"\)/, "갱신 시 로비 상태 레이스 가드");
+assert.match(matchSettings, /rpc\("patch_match_lobby_settings",/);
+const dialogueMigration = read("supabase/migrations/20270102130000_gomdori_ai_dialogue.sql");
+assert.match(dialogueMigration, /where id=p_match_id and status='lobby' and host_user_id=p_host_id returning/);
+assert.match(dialogueMigration, /settings=coalesce\(settings,'\{\}'::jsonb\)\|\|p_patch/);
 
 console.log("Gomdori W6 파스아 checks passed");
