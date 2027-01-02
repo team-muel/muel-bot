@@ -1,0 +1,39 @@
+name: Announcement atomic edit isolated DB
+on:
+  pull_request:
+    paths:
+      - 'src/scheduledPosts/**'
+      - 'src/announcementHandler.ts'
+      - 'supabase/migrations/20270102075000_muel_announcement_atomic_edit.sql'
+      - 'tests/regression/announcement-atomic-db.sql'
+      - '.github/workflows/announcement-atomic-db.yml'
+permissions:
+  contents: read
+jobs:
+  db:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: announcement_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: synthetic
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGDATABASE: announcement_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create role service_role bypassrls; alter default privileges grant execute on functions to anon,authenticated,service_role; alter default privileges grant select,insert,update,delete on tables to anon,authenticated,service_role;"
+      - run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261220090000_muel_qotd_announcements.sql
+      - run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261226233129_announcement_local_day_guard.sql
+      - run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20270102075000_muel_announcement_atomic_edit.sql
+      - run: psql -v ON_ERROR_STOP=1 -f tests/regression/announcement-atomic-db.sql
