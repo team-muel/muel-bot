@@ -13,6 +13,7 @@ jobs:
   db:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         creator: [postgres, supabase_admin]
     services:
@@ -45,7 +46,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -c "alter system set cron.use_background_workers='on';"
           docker restart "$PG_CONTAINER"
           for i in $(seq 1 30); do pg_isready && break; sleep 1; done
-          psql -v ON_ERROR_STOP=1 -c "create extension pg_cron;"
+          psql -v ON_ERROR_STOP=1 -c "create extension pg_cron; select version(), extversion from pg_extension where extname='pg_cron';"
       - name: Reproduce creator-specific permissive ACLs
         run: |
           psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create role service_role bypassrls; create role supabase_admin login;"
