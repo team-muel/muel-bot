@@ -1,0 +1,33 @@
+name: Gomdori player boundary isolated DB
+on:
+  pull_request:
+    paths:
+      - 'supabase/migrations/20270102130000_gomdori_player_read_boundary.sql'
+      - 'tests/regression/gomdori-player-read-boundary.sql'
+      - '.github/workflows/gomdori-player-boundary.yml'
+permissions:
+  contents: read
+jobs:
+  db:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: player_boundary_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: synthetic
+      PGDATABASE: player_boundary_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: psql -v ON_ERROR_STOP=1 -f tests/regression/gomdori-player-read-boundary.sql
