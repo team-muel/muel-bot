@@ -41,15 +41,19 @@ select pg_temp.denied('select public.muel_admin_auth_purge()');
 -- Byte limits count bytes, not characters, and an overlong expiry is clamped.
 do $$ begin
   assert pg_temp.tx(1, repeat('x', 4096)) = 'ok';
-  assert pg_temp.tx(2, repeat('x', 4097)) = 'invalid';
-  assert pg_temp.tx(2, repeat('가', 1366)) = 'invalid';
+  assert pg_temp.tx(2, repeat('x', 4097)) = 'payload_too_large';
+  assert pg_temp.tx(2, repeat('가', 1366)) = 'payload_too_large';
   assert pg_temp.tx(2, 'x', '-1 second') = 'invalid';
+  assert pg_temp.tx(1) = 'duplicate';
+  assert public.muel_admin_auth_admit_transaction('bad',pg_temp.h(0),'x',now()+interval '1 minute')='invalid';
   assert pg_temp.ses(1, 1, repeat('x', 8192)) = 'ok';
-  assert pg_temp.ses(2, 1, repeat('x', 8193)) = 'invalid';
+  assert pg_temp.ses(2, 1, repeat('x', 8193)) = 'payload_too_large';
+  assert pg_temp.ses(1,1)='duplicate';
+  assert public.muel_admin_auth_admit_session(pg_temp.h(2),'bad','x',now()+interval '1 minute')='invalid';
   assert pg_temp.tx(3, 'x', '1 day') = 'ok';
   assert pg_temp.ses(3, 3, 'x', '1 day') = 'ok';
-  assert (select expires_at <= now() + interval '5 minutes' from public.muel_admin_oauth_transactions where handle_hash = pg_temp.h(3));
-  assert (select expires_at <= now() + interval '30 minutes' from public.muel_admin_sessions where session_id_hash = pg_temp.h(3));
+  assert (select expires_at <= created_at + interval '5 minutes' from public.muel_admin_oauth_transactions where handle_hash = pg_temp.h(3));
+  assert (select expires_at <= created_at + interval '30 minutes' from public.muel_admin_sessions where session_id_hash = pg_temp.h(3));
 end $$;
 
 -- Two sessions per account, then refusal without eviction; logout frees a place.
