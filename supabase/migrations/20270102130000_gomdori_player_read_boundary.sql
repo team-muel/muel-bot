@@ -62,16 +62,22 @@ select
 from mafia.match_players mp
 where current_user = 'service_role' or mafia_private.is_match_participant(mp.match_id);
 
-revoke all on mafia.match_players_visible from public, anon;
+revoke all on mafia.match_players_visible from public, anon, authenticated, service_role;
+-- Owner-executed view must not inherit previous client write grants.
+do $ declare cols text; begin
+ select string_agg(quote_ident(attname), ', ' order by attnum) into cols
+ from pg_catalog.pg_attribute where attrelid = 'mafia.match_players_visible'::regclass and attnum > 0 and not attisdropped;
+ execute format('revoke all (%s) on mafia.match_players_visible from public, anon, authenticated, service_role', cols);
+end $;
 grant select on mafia.match_players_visible to authenticated, service_role;
 
 -- The raw table is not a client API. Revoke both table AND explicit column ACLs.
-revoke select on mafia.match_players from public, anon, authenticated;
+revoke all on mafia.match_players from public, anon, authenticated;
 do $$ declare cols text; begin
  select string_agg(quote_ident(attname), ', ' order by attnum) into cols
  from pg_catalog.pg_attribute
  where attrelid = 'mafia.match_players'::regclass and attnum > 0 and not attisdropped;
- execute format('revoke select (%s) on mafia.match_players from public, anon, authenticated', cols);
+ execute format('revoke all (%s) on mafia.match_players from public, anon, authenticated', cols);
  if exists (select 1 from pg_catalog.pg_publication_tables where pubname='supabase_realtime' and schemaname='mafia' and tablename='match_players') then
    execute 'alter publication supabase_realtime drop table mafia.match_players';
  end if;
