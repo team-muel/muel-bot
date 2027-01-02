@@ -6,6 +6,8 @@
 //   2. the pg_cron tick must gate its HTTP calls on the existence of a live
 //      match, so an idle project produces zero scheduler invocations.
 import assert from 'node:assert/strict';
+import { verifyCronHeader } from '../../supabase/functions/_shared/cron-auth.ts';
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -132,3 +134,86 @@ for (const [name, mutated] of mutations) {
 }
 
 console.log('Results: heartbeat/GC and latest gate assertions passed; 8/8 negative gate mutations rejected; quoted/same-line discovery, stale fixture and ambiguous definition checks passed.');
+
+// MUE-53: focused contract checks (not a DB concurrency proof).
+const aiSource = readFileSync(join(functionsRoot, 'match-ai-act', 'index.ts'), 'utf8');
+const phaseSource = readFileSync(join(functionsRoot, 'phase-advance', 'index.ts'), 'utf8');
+for (const source of [aiSource,phaseSource]) {
+  assert.match(source, /verifyCronHeader\(req.headers.get\("x-cron-key"\)/);
+  assert.match(source, /rpc\("verify_phase_advance_cron_digest", \{ p_digest: digest \}\).abortSignal\(signal\)/);
+  assert.doesNotMatch(source, /PHASE_ADVANCE_CRON_SECRET/);
+  assert.ok(source.indexOf('await verifyCronHeader') < source.indexOf('const supabase = getSupabaseAdmin();', source.indexOf('Deno.serve')));
+}
+const testHeader = 'a'.repeat(64); // synthetic only
+let called = 0;
+const expectedDigest = createHash('sha256').update(testHeader).digest('hex');
+const verifying = async (digest: string) => {
+  called += 1;
+  assert.equal(digest, expectedDigest);
+  assert.notEqual(digest, testHeader);
+  return {data:true,error:null};
+};
+for (const invalid of [null,'','g'.repeat(64),'a'.repeat(63),'a'.repeat(65),'A'.repeat(64),testHeader+'\n']) {
+  assert.equal(await verifyCronHeader(invalid,verifying),false);
+}
+assert.equal(called,0);
+assert.equal(await verifyCronHeader(testHeader,verifying),true);
+assert.equal(called,1);
+assert.equal(await verifyCronHeader(testHeader,async()=>({data:false,error:null})),false);
+assert.equal(await verifyCronHeader(testHeader,async()=>({data:true,error:new Error('synthetic')})),false);
+assert.equal(await verifyCronHeader(testHeader,async()=>({data:'true',error:null})),false);
+assert.equal(await verifyCronHeader(testHeader,async()=>{throw new Error('synthetic')}),false);
+assert.equal(await verifyCronHeader(testHeader,async(_digest, signal)=>new Promise(resolve=>signal.addEventListener('abort',()=>resolve({data:true,error:null}))),10),false);
+
+assert.match(aiSource, /allPlayers.filter\(\(p\) => p.is_ai\).length <= 3/);
+const inviteSource = readFileSync(join(functionsRoot, 'match-invite-ai', 'index.ts'), 'utf8');
+assert.match(inviteSource, /rpc\("invite_mercenaries"/);
+const removeSource = readFileSync(join(functionsRoot, 'match-remove-ai', 'index.ts'), 'utf8');
+assert.match(removeSource, /rpc\("remove_mercenaries"/);
+const migration = readFileSync(join(migrationsRoot, '20270102100000_gomdori_solo_mercenaries.sql'), 'utf8');
+assert.match(migration, /for update/i);
+assert.match(migration, /revoke all on function mafia.invite_mercenaries\(uuid,uuid,integer\) from public,anon,authenticated/i);
+for (const reason of ['manifest_execution','savage_roar','annihilation','deepsleep']) assert.ok(migration.includes(reason));
+
+// Local dialogue: deterministic cap/pacing, public human context, no repeated text.
+const { dialogueEnabled, planDialogue, DIALOGUE_LIMITS } = await import("../../supabase/functions/_shared/ai-dialogue.ts");
+assert.equal(dialogueEnabled({}), true);
+assert.equal(dialogueEnabled({aiDialogue:false}), false);
+assert.equal(dialogueEnabled({aiDialogue:"true"}), false);
+const seats = [{ user_id:"human", display_name:"Human", alive:true,is_ai:false }, ...Array.from({length:11}, (_,i)=>({user_id:"bot"+i,display_name:"용병 "+(i+1),alive:true,is_ai:true}))];
+const epoch=Date.parse("2027-01-01T00:00:00Z");
+type Chat = {sender_user_id:string,message:string,created_at:string};
+const msg=(sender_user_id:string,message:string,ms:number): Chat=>({sender_user_id,message,created_at:new Date(epoch+ms).toISOString()});
+const simulate=(multi:boolean,chatty:boolean)=>{
+  const roster=multi?[...seats,{user_id:"human2",display_name:"Human 2",alive:true,is_ai:false}]:seats;
+  const town:Chat[]=[];const spoken=new Set<string>();const times:number[]=[];const lines:string[]=[];
+  for(let ms=0;ms<=180000;ms+=2000){
+    if(chatty && ms%6000===0)town.push(msg("human","투표 근거부터 볼까요?",ms));
+    const res=planDialogue(roster,town,spoken,2,epoch,epoch+ms);
+    if(res){spoken.add(res.speaker);town.push(msg(res.speaker,res.line,ms));times.push(ms);lines.push(res.line);}
+  }
+  assert.equal(new Set(lines).size,lines.length);
+  assert.ok(times.every((x,i)=>i===0||x-times[i-1]>=DIALOGUE_LIMITS.betweenMs));
+  assert.ok(times.length<=3);
+  return times;
+};
+assert.deepEqual(simulate(false,false),[26000,52000]);
+assert.deepEqual(simulate(true,false),[26000]);
+assert.equal(simulate(false,true).length,3);
+assert.equal(simulate(true,true).length,3);
+const secret="SECRET_SYNTHETIC_123";
+const human=msg("human","용병 5 투표할까? "+secret,1000);
+assert.equal(planDialogue(seats,[human],new Set(),1,epoch,epoch+3999),null);
+const reply=planDialogue(seats,[human],new Set(),1,epoch,epoch+4000);
+assert.equal(reply?.speaker,"bot4");
+assert.match(reply?.line??"",/표|찬반/);
+assert.ok(!reply?.line.includes(secret));
+const noAiPrompt=planDialogue(seats,[msg("bot1","밤에 죽었어",0),human],new Set(),1,epoch,epoch+8000);
+assert.equal(noAiPrompt?.line,reply?.line);
+assert.equal(planDialogue(seats,[msg("unknown","용병 5",1000)],new Set(),1,epoch,epoch+4000),null);
+const used=msg("bot4",reply!.line,4000);
+assert.equal(planDialogue(seats,[human,used],new Set(["bot4"]),1,epoch,epoch+12000),null);
+assert.doesNotMatch(aiSource,/generateChatLine/);
+assert.match(aiSource,/eq\("channel", "town"\)/);
+assert.match(aiSource,/rpc\("append_match_ai_dialogue"/);
+console.log("Local public dialogue pacing tests passed.");

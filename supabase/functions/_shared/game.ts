@@ -1,5 +1,7 @@
-import { badRequest, notFound } from "./errors.ts";
+import { badRequest, conflict, notFound } from "./errors.ts";
+import { LIVE_STATUSES, OPEN_STATUSES, ReconnectConflict, resolveReconnect } from "./match-reconnect.ts";
 import { getSupabaseAdmin } from "./supabase-admin.ts";
+import { GOMDORI_RULES } from "./gomdori-rules.ts";
 
 export type MatchSummary = {
   id: string;
@@ -35,27 +37,45 @@ export type PlayerSummary = {
   aiProvider: string | null;
 };
 
-// --- AI 용병 플레이어 (ADR-005) ---
-// 봇 유저 슬롯 3개 — FK 충족용 고정 행(마이그레이션 20260615120000 가 시드). 모델 정체는
-// 매치별 match_players(ai_provider/display_name)에 실린다.
-export const AI_BOT_USER_IDS = [
-  "aaaa0001-0000-4000-8000-000000000001",
-  "aaaa0002-0000-4000-8000-000000000002",
-  "aaaa0003-0000-4000-8000-000000000003",
-] as const;
+// --- AI 용병 플레이어 (ADR-005, 2027-01-02 개정: 혼자서도 12인) ---
+// 한 매치당 최대 AI 수 = 정원 - 사람 1명.
+export const MAX_AI_PLAYERS = GOMDORI_RULES.playerCount.max - 1;
+
+// 봇 유저 슬롯 — FK 충족용 고정 행(1~3: 20260615120000, 4~11: 20270102100000 이 시드).
+export const AI_BOT_USER_IDS: readonly string[] = Array.from({ length: MAX_AI_PLAYERS }, (_, i) => {
+  const n = String(i + 1);
+  return `aaaa${n.padStart(4, "0")}-0000-4000-8000-${n.padStart(12, "0")}`;
+});
 
 export type AiProvider = "chatgpt" | "gemini" | "claude";
 
+// 어느 모델 페르소나로 결정하는지(내부 값). 플레이어에게 보이는 이름에는 쓰지 않는다.
 export const AI_PROVIDERS: readonly AiProvider[] = ["chatgpt", "gemini", "claude"];
 
-export const AI_PROVIDER_LABEL: Record<AiProvider, string> = {
-  chatgpt: "ChatGPT",
-  gemini: "Gemini",
-  claude: "Claude",
-};
+// 슬롯 번호가 곧 이름 — 한 매치 안에서 겹치지 않고, 모델·제공자 이름이 드러나지 않는다.
+export function aiDisplayName(botUserId: string): string {
+  return `용병 ${AI_BOT_USER_IDS.indexOf(botUserId) + 1}`;
+}
 
-// 한 매치당 최대 AI 수 = 서로 다른 모델 3개.
-export const MAX_AI_PLAYERS = AI_PROVIDERS.length;
+/** 로비의 빈자리 수와 남은 슬롯 안에서, 요청한 수만큼 용병 자리를 고른다(순수 함수). */
+export function planMercenaries(
+  seated: readonly { user_id: string; is_ai: boolean }[],
+  requested: number,
+  seats: number,
+): { userId: string; displayName: string; provider: AiProvider }[] {
+  const used = new Set(seated.map((p) => p.user_id));
+  const aiCount = seated.filter((p) => p.is_ai).length;
+  const room = Math.max(0, Math.min(requested, seats - seated.length, (seated.length - aiCount === 1 ? MAX_AI_PLAYERS : 3) - aiCount));
+  return AI_BOT_USER_IDS
+    .map((userId, slot) => ({ userId, slot }))
+    .filter(({ userId }) => !used.has(userId))
+    .slice(0, room)
+    .map(({ userId, slot }) => ({
+      userId,
+      displayName: aiDisplayName(userId),
+      provider: AI_PROVIDERS[slot % AI_PROVIDERS.length],
+    }));
+}
 
 // --- 중립(파스아) 등장 모드 (M3-1, 결정 잠금 #2) ---
 // 기본은 "auto" = 존재 여부를 알 수 없는 확률 스폰. 호스트는 로비 게임 설정에서
@@ -218,25 +238,27 @@ export async function findMyActiveMatch(
   instanceId: string | null,
 ): Promise<MatchSummary | null> {
   const supabase = getSupabaseAdmin();
-  let query = supabase
-    .from("matches")
-    .select("*, match_players!inner(*)")
-    .eq("match_players.user_id", userId)
-    .not("status", "in", '("ended","aborted")');
-
-  if (instanceId) {
-    query = query.eq("instance_id", instanceId);
-  } else {
-    query = query.eq("context_type", "discord_voice").eq("context_id", discordChannelId);
+  try {
+    const row = await resolveReconnect(userId, discordChannelId, instanceId, async (scope) => {
+      // Explicit projection: no engine_state, player role, faction, or hidden payloads.
+      let query = supabase
+        .from("matches")
+        .select("id,status,host_user_id,context_type,context_id,max_players,winner,created_at,started_at,ended_at,settings,table_label,instance_id,match_players!inner(user_id)")
+        .eq("context_type", "discord_voice")
+        .eq("context_id", scope.channelId)
+        .eq("match_players.user_id", scope.userId)
+        .is("ended_at", null)
+        .in("status", scope.liveOnly ? [...LIVE_STATUSES] : OPEN_STATUSES);
+      if (scope.instanceId) query = query.eq("instance_id", scope.instanceId);
+      const {data, error} = await query.limit(2);
+      if (error) throw error;
+      return (data ?? []) as Record<string, unknown>[];
+    });
+    return row ? toMatchSummary(row) : null;
+  } catch (error) {
+    if (error instanceof ReconnectConflict) throw conflict("match_resume_conflict", error.message);
+    throw error;
   }
-
-  const { data, error } = await query
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (error) throw error;
-  return data ? toMatchSummary(data as Record<string, unknown>) : null;
 }
 
 export async function getNextTableNumber(

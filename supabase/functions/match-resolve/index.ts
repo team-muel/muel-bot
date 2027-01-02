@@ -7,8 +7,8 @@ import {
 } from "../_shared/game.ts";
 
 // Resolve an open match for the caller's Discord Activity context.
-// Prefers the Activity instance_id (one match per Activity instance); falls back
-// to the voice channel id for backward compatibility with older clients.
+// Authenticated member + Discord channel are required; exact instance is preferred.
+// A fresh instance can resume a unique existing running match in that channel.
 Deno.serve((req: Request) => {
   return withErrorHandling(req, async () => {
     const origin = req.headers.get("Origin");
@@ -31,11 +31,11 @@ Deno.serve((req: Request) => {
         ? body.discordChannelId.trim()
         : null;
 
-    if (!instanceId && !discordChannelId) {
-      throw badRequest("missing_field", "instanceId 또는 discordChannelId 가 필요합니다.");
+    if (!discordChannelId) {
+      throw badRequest("missing_field", "discordChannelId 가 필요합니다.");
     }
 
-    const match = await findMyActiveMatch(claims.sub, discordChannelId ?? "", instanceId);
+    const match = await findMyActiveMatch(claims.sub, discordChannelId, instanceId);
 
     return jsonResponse(match, { origin });
   });

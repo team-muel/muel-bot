@@ -21,7 +21,8 @@ Deno.serve((req: Request) => {
     const claims = await requireGameAuth(req);
     const body = readJsonObject(await req.json().catch(() => null));
     const matchId = readRequiredString(body, "matchId");
-    const userId = readRequiredString(body, "userId");
+    const removeAll = body.all === true;
+    const userId = removeAll ? null : readRequiredString(body, "userId");
 
     const match = await getMatch(matchId);
     if (match.status !== "lobby") {
@@ -33,32 +34,11 @@ Deno.serve((req: Request) => {
 
     const supabase = getSupabaseAdmin();
 
-    const { data: target, error: targetError } = await supabase
-      .from("match_players")
-      .select("user_id, is_ai")
-      .eq("match_id", matchId)
-      .eq("user_id", userId)
-      .maybeSingle();
-    if (targetError) throw targetError;
-    if (!target || !target.is_ai) {
-      throw badRequest("not_ai_player", "내보낼 수 있는 AI 참가자가 아닙니다.");
-    }
-
-    const { error: deleteError } = await supabase
-      .from("match_players")
-      .delete()
-      .eq("match_id", matchId)
-      .eq("user_id", userId);
-    if (deleteError) throw deleteError;
-
-    const { error: eventError } = await supabase.from("match_events").insert({
-      match_id: matchId,
-      event_type: "player_left",
-      visibility: "public",
-      payload: { userId, isAi: true },
+    const { data: removed, error } = await supabase.rpc("remove_mercenaries", {
+      p_match_id: matchId, p_actor_id: claims.sub, p_user_id: userId,
     });
-    if (eventError) throw eventError;
-
-    return jsonResponse({ success: true }, { origin });
+    if (error) throw error;
+    if (!removed) throw badRequest("not_ai_player", "내보낼 수 있는 AI 참가자가 아닙니다.");
+    return jsonResponse({ success: true, removed }, { origin });
   });
 });
