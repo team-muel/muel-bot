@@ -50,7 +50,7 @@ create or replace function public.muel_admin_auth_admit_transaction(
 ) returns text
 language plpgsql security definer
 set search_path = '' set lock_timeout = '3s'
-as $
+as $$
 declare v_now timestamptz;
 begin
   if current_setting('transaction_isolation') <> 'read committed' then
@@ -82,7 +82,7 @@ create or replace function public.muel_admin_auth_admit_session(
 ) returns text
 language plpgsql security definer
 set search_path = '' set lock_timeout = '3s'
-as $
+as $$
 declare v_now timestamptz;
 begin
   if current_setting('transaction_isolation') <> 'read committed' then
