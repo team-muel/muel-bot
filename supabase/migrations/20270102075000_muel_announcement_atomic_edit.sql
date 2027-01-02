@@ -127,12 +127,12 @@ create trigger muel_announcement_legacy_write_guard
   for each row execute function public.muel_announcement_legacy_write_guard();
 -- Belt-and-suspenders even if an inherited role later grants table writes.
 create function public.muel_announcement_direct_edit_guard()
-returns trigger language plpgsql set search_path = pg_catalog as $
+returns trigger language plpgsql set search_path = pg_catalog as $$
 begin
   if current_user='service_role' then raise exception 'announcement edit must use RPC'; end if;
   if tg_op='DELETE' then return old; end if;
   return new;
-end $;
+end $$;
 create trigger muel_announcement_direct_edit_guard before update or delete on public.muel_announcements
   for each row execute function public.muel_announcement_direct_edit_guard();
 revoke all on function public.muel_announcement_direct_edit_guard() from public,anon,authenticated,service_role;
@@ -141,7 +141,7 @@ revoke update,delete on public.muel_announcements from service_role;
 -- may nonetheless have provided DELETE/TRUNCATE. Do not let an API client
 -- erase announcement history. Keep DBA-managed retention separate.
 create function public.muel_announcement_ledger_delete_guard()
-returns trigger language plpgsql set search_path = pg_catalog as $
+returns trigger language plpgsql set search_path = pg_catalog as $$
 begin
   if current_user='service_role' then
     if tg_op='TRUNCATE' then raise exception 'direct ledger truncate forbidden'; end if;
@@ -149,7 +149,7 @@ begin
   end if;
   if tg_op='DELETE' then return old; end if;
   return null;
-end $;
+end $$;
 create trigger muel_announcement_ledger_delete_guard before delete on public.muel_scheduled_runs
   for each row execute function public.muel_announcement_ledger_delete_guard();
 create trigger muel_announcement_ledger_truncate_guard before truncate on public.muel_scheduled_runs
