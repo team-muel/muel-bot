@@ -45,6 +45,7 @@ begin
  if mafia.append_match_ai_dialogue(m,p,h,b,'closed') then raise exception 'closed'; end if;
  update mafia.match_phases set ended_at=null,expected_ended_at=clock_timestamp()-interval '1 sec' where id=p;
  if mafia.append_match_ai_dialogue(m,p,h,b,'expired') then raise exception 'deadline'; end if;
+ if mafia.patch_match_lobby_settings(m,c,'{"aiDialogue":false}') is not null then raise exception 'not lobby patch'; end if;
  update mafia.matches set status='lobby' where id=m;
  if mafia.patch_match_lobby_settings(m,a,'{"aiDialogue":false}') is not null then raise exception 'nonhost patch'; end if;
  if mafia.patch_match_lobby_settings(m,c,'{"aiDialogue":false}') is null then raise exception 'host patch'; end if;
@@ -55,7 +56,7 @@ end $$;
 -- All 11 distinct actors under a solo phase; simulate elapsed ticks by
 -- aging marker timestamps without sleeping, then reject multiplayer third
 -- opener until an actual human message exists.
-do $
+do $$
 declare m uuid:=gen_random_uuid(); p uuid:=gen_random_uuid(); h uuid:=gen_random_uuid(); actor uuid; human uuid:=gen_random_uuid(); bot_ids uuid[]:='{}'; i int;
 begin
  insert into mafia.matches values(m,'day','{}','{}',human);
@@ -81,7 +82,7 @@ begin
  if mafia.append_match_ai_dialogue(m,p,h,bot_ids[3],'too many') then raise exception 'multi cap'; end if;
  insert into mafia.match_chats values(m,p,'town',human,'question',clock_timestamp());
  if not mafia.append_match_ai_dialogue(m,p,h,bot_ids[3],'reply') then raise exception 'multi response'; end if;
-end $;
+end $$;
 -- Isolated two-connection test seed only.
 insert into mafia.matches values('00000000-0000-4000-8000-000000000001','day','{}','{}','00000000-0000-4000-8000-000000000006');
 insert into mafia.match_phases values('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001','day',clock_timestamp()-interval '10 sec',clock_timestamp()+interval '1 hour',null);
